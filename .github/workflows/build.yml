@@ -303,7 +303,7 @@ jobs:
   e2e_test:
     runs-on: self-hosted
     timeout-minutes: 10
-    needs: [build]
+    needs: [build, build_devicekit]
 
     steps:
     - uses: actions/checkout@v5
@@ -320,6 +320,25 @@ jobs:
       run: |
         mv mobilecli-darwin-arm64 mobilecli
         chmod +x mobilecli
+
+    # a tagged binary downloads its agent from its own release, which publish only
+    # creates after this job. preinstall this run's runner so agent install finds
+    # the matching version and skips the download
+    - name: Download devicekit artifacts
+      if: github.ref_type == 'tag'
+      uses: actions/download-artifact@v8
+      with:
+        name: devicekit-ios
+        path: ${{ runner.temp }}/devicekit
+
+    - name: Preinstall devicekit runner on booted simulators
+      if: github.ref_type == 'tag'
+      working-directory: ${{ runner.temp }}/devicekit
+      run: |
+        unzip -q -o devicekit-ios-Sim-arm64.zip
+        for udid in $(xcrun simctl list devices booted | grep -oE '[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}'); do
+          xcrun simctl install "$udid" devicekit-iosUITests-Runner.app
+        done
 
     - name: npm install
       run: |
