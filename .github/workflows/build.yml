@@ -74,6 +74,48 @@ jobs:
           internal/agentassets/data/ios/agent-dev.dylib
         retention-days: 1
 
+  build_devicekit:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    outputs:
+      sha_runner_ipa: ${{ steps.checksums.outputs.sha_runner_ipa }}
+      sha_sim_arm64: ${{ steps.checksums.outputs.sha_sim_arm64 }}
+      sha_sim_x86_64: ${{ steps.checksums.outputs.sha_sim_x86_64 }}
+    steps:
+    - uses: actions/checkout@v5
+      with:
+        persist-credentials: false
+
+    - name: Build unsigned IPA (real device)
+      run: make -C agents/ios/devicekit ipa-unsigned
+      env:
+        VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        IPHONEOS_DEPLOYMENT_TARGET: "14.0"
+
+    - name: Build simulator zips (arm64 + x86_64)
+      run: make -C agents/ios/devicekit sim-zip
+      env:
+        VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        IPHONEOS_DEPLOYMENT_TARGET: "14.0"
+
+    # these exact files go to the release, so mobilecli pins their hashes
+    - name: Compute checksums
+      id: checksums
+      working-directory: agents/ios/devicekit/build/export
+      run: |
+        echo "sha_runner_ipa=$(shasum -a 256 devicekit-ios-runner.ipa | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+        echo "sha_sim_arm64=$(shasum -a 256 devicekit-ios-Sim-arm64.zip | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+        echo "sha_sim_x86_64=$(shasum -a 256 devicekit-ios-Sim-x86_64.zip | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+    - name: Upload devicekit artifacts
+      uses: actions/upload-artifact@v7
+      with:
+        name: devicekit-ios
+        path: |
+          agents/ios/devicekit/build/export/*.ipa
+          agents/ios/devicekit/build/export/*-Sim-*.zip
+        retention-days: 4
+
   test:
     runs-on: macos-latest
     timeout-minutes: 15
@@ -159,7 +201,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-    needs: [build_linux_agents, build_ios_agents]
+    needs: [build_linux_agents, build_ios_agents, build_devicekit]
     steps:
     - uses: actions/checkout@v5
       with:
@@ -190,6 +232,28 @@ jobs:
           exit 1
         fi
         sed -i 's/Version = \"dev\"/Version = \"'"$GITHUB_REF_NAME"'\"/' internal/utils/version.go
+
+    # tagged builds download the devicekit agent built in this run from this release
+    - name: Pin devicekit agent to this release
+      if: github.ref_type == 'tag'
+      env:
+        SHA_RUNNER_IPA: ${{ needs.build_devicekit.outputs.sha_runner_ipa }}
+        SHA_SIM_ARM64: ${{ needs.build_devicekit.outputs.sha_sim_arm64 }}
+        SHA_SIM_X86_64: ${{ needs.build_devicekit.outputs.sha_sim_x86_64 }}
+      run: |
+        f=internal/commands/agent.go
+        sed -i -E \
+          -e 's|(agentVersionIOS += )"[^"]*"|\1"'"$GITHUB_REF_NAME"'"|' \
+          -e 's|(agentReleaseURL += )"[^"]*"|\1"https://github.com/mobile-next/mobilecli/releases/download"|' \
+          -e 's|("devicekit-ios-runner.ipa": +)"[0-9a-f]{64}"|\1"'"$SHA_RUNNER_IPA"'"|' \
+          -e 's|("devicekit-ios-Sim-arm64.zip": +)"[0-9a-f]{64}"|\1"'"$SHA_SIM_ARM64"'"|' \
+          -e 's|("devicekit-ios-Sim-x86_64.zip": +)"[0-9a-f]{64}"|\1"'"$SHA_SIM_X86_64"'"|' \
+          "$f"
+        # fail loudly if agent.go drifted and a pattern stopped matching
+        for want in "\"$GITHUB_REF_NAME\"" "mobile-next/mobilecli/releases/download" "$SHA_RUNNER_IPA" "$SHA_SIM_ARM64" "$SHA_SIM_X86_64"; do
+          grep -qF "$want" "$f" || { echo "::error::failed to pin $want in $f"; exit 1; }
+        done
+        git diff "$f"
 
     - name: Build
       env:
@@ -239,7 +303,7 @@ jobs:
   e2e_test:
     runs-on: self-hosted
     timeout-minutes: 10
-    needs: [build]
+    needs: [build, build_devicekit]
 
     steps:
     - uses: actions/checkout@v5
@@ -256,6 +320,25 @@ jobs:
       run: |
         mv mobilecli-darwin-arm64 mobilecli
         chmod +x mobilecli
+
+    # a tagged binary downloads its agent from its own release, which publish only
+    # creates after this job. preinstall this run's runner so agent install finds
+    # the matching version and skips the download
+    - name: Download devicekit artifacts
+      if: github.ref_type == 'tag'
+      uses: actions/download-artifact@v8
+      with:
+        name: devicekit-ios
+        path: ${{ runner.temp }}/devicekit
+
+    - name: Preinstall devicekit runner on booted simulators
+      if: github.ref_type == 'tag'
+      working-directory: ${{ runner.temp }}/devicekit
+      run: |
+        unzip -q -o devicekit-ios-Sim-arm64.zip
+        for udid in $(xcrun simctl list devices booted | grep -oE '[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}'); do
+          xcrun simctl install "$udid" devicekit-iosUITests-Runner.app
+        done
 
     - name: npm install
       run: |
@@ -360,6 +443,12 @@ jobs:
         ls -l *.zip
         rm -rf dist
 
+    - name: Download devicekit artifacts
+      uses: actions/download-artifact@v8
+      with:
+        name: devicekit-ios
+        path: .
+
     - name: Extract release notes from CHANGELOG.md
       run: awk -v tag="$GITHUB_REF_NAME" '/^## \[/{f = ($0 ~ "^## \\[" tag "\\]")} f' CHANGELOG.md > release-notes.md
 
@@ -372,6 +461,8 @@ jobs:
         body_path: release-notes.md
         files: |
           mobilecli-*.zip
+          devicekit-ios*.ipa
+          devicekit-ios-Sim-*.zip
 
     - name: Publish
       run: |

@@ -19,8 +19,11 @@ type AgentInstallRequest struct {
 	ProvisioningProfile string `json:"provisioningProfile,omitempty"`
 }
 
+// release builds rewrite agentVersionIOS, agentReleaseURL and agentChecksums
+// (see .github/workflows/build.yml) to the agent built and published with that tag
 const (
 	agentVersionIOS   = "0.0.38"
+	agentReleaseURL   = "https://github.com/mobile-next/devicekit-ios/releases/download"
 	iosRunnerBundleID = "com.mobilenext.devicekit-iosUITests.xctrunner"
 	noAgentForAndroid = "no agent needed for android devices"
 )
@@ -242,7 +245,7 @@ func installAgentOnSimulator(device devices.ControllableDevice) error {
 	}
 
 	filename := fmt.Sprintf("devicekit-ios-Sim-%s.zip", arch)
-	agentURL := fmt.Sprintf("https://github.com/mobile-next/devicekit-ios/releases/download/%s/%s", agentVersionIOS, filename)
+	agentURL := fmt.Sprintf("%s/%s/%s", agentReleaseURL, agentVersionIOS, filename)
 
 	tmpDir, err := os.MkdirTemp("", "mobilecli-agent-*")
 	if err != nil {
@@ -257,7 +260,7 @@ func installAgentOnSimulator(device devices.ControllableDevice) error {
 // provisioning profile and its bundle identifier, and installs it on the device.
 func installAgentOnRealIOS(device devices.ControllableDevice, provisioningProfile string) error {
 	filename := "devicekit-ios-runner.ipa"
-	agentURL := fmt.Sprintf("https://github.com/mobile-next/devicekit-ios/releases/download/%s/%s", agentVersionIOS, filename)
+	agentURL := fmt.Sprintf("%s/%s/%s", agentReleaseURL, agentVersionIOS, filename)
 
 	tmpDir, err := os.MkdirTemp("", "mobilecli-agent-*")
 	if err != nil {
