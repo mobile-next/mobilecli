@@ -86,6 +86,34 @@ func convertFromDisk(t *testing.T, data []byte) ([]byte, *ConvertResult, error) 
 	return mp4, result, err
 }
 
+// boxesStampedWithWallClock are the headers the muxer stamps with time.Now()
+// as their creation and modification times
+var boxesStampedWithWallClock = []string{"mvhd", "tkhd", "mdhd"}
+
+// withoutWallClockTimes zeroes the creation and modification times, so two
+// conversions that straddle a second boundary still compare equal
+func withoutWallClockTimes(mp4 []byte) []byte {
+	out := bytes.Clone(mp4)
+	for _, name := range boxesStampedWithWallClock {
+		for start := 0; ; {
+			i := bytes.Index(out[start:], []byte(name))
+			if i < 0 {
+				break
+			}
+			fields := start + i + len(name)
+			// version 1 boxes carry 64-bit times, version 0 boxes 32-bit
+			timeSize := 4
+			if out[fields] == 1 {
+				timeSize = 8
+			}
+			times := fields + 4 // skip version and flags
+			clear(out[times : times+2*timeSize])
+			start = times
+		}
+	}
+	return out
+}
+
 func TestConvertFileWritesTheSameMp4AsConvert(t *testing.T) {
 	stream := recordedStream(95)
 
@@ -95,7 +123,7 @@ func TestConvertFileWritesTheSameMp4AsConvert(t *testing.T) {
 		t.Fatalf("ConvertFile failed: %v", err)
 	}
 
-	if !bytes.Equal(got, want) {
+	if !bytes.Equal(withoutWallClockTimes(got), withoutWallClockTimes(want)) {
 		t.Fatalf("mp4 differs: %d bytes from disk, %d bytes in memory", len(got), len(want))
 	}
 	if *gotResult != *wantResult {
