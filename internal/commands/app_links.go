@@ -13,35 +13,6 @@ type AppLinksRequest struct {
 	Domains  string `json:"domains"`
 }
 
-// ParseAppLinksApproval reads "all", "none" or a comma-separated list of
-// domains. Entries are trimmed and de-duplicated; empty entries, and "all" or
-// "none" inside a list or in another case, are rejected.
-func ParseAppLinksApproval(s string) (devices.AppLinksApproval, error) {
-	switch s {
-	case "all":
-		return devices.AppLinksApproval{All: true}, nil
-	case "none":
-		return devices.AppLinksApproval{}, nil
-	}
-
-	var domains []string
-	seen := make(map[string]bool)
-	for _, entry := range strings.Split(s, ",") {
-		domain := strings.TrimSpace(entry)
-		if domain == "" {
-			return devices.AppLinksApproval{}, fmt.Errorf("invalid domains %q, expected all, none or a comma-separated list of domains", s)
-		}
-		if strings.EqualFold(domain, "all") || strings.EqualFold(domain, "none") {
-			return devices.AppLinksApproval{}, fmt.Errorf("invalid domains %q, all and none must be given alone and in lowercase", s)
-		}
-		if !seen[domain] {
-			seen[domain] = true
-			domains = append(domains, domain)
-		}
-	}
-	return devices.AppLinksApproval{Domains: domains}, nil
-}
-
 // describeAppLinksApproval is the success message for an approval applied to bundleID.
 func describeAppLinksApproval(bundleID string, approval devices.AppLinksApproval) string {
 	if approval.All {
@@ -58,7 +29,7 @@ func AppLinksCommand(req AppLinksRequest) *CommandResponse {
 		return NewErrorResponse(fmt.Errorf("bundle ID is required"))
 	}
 
-	approval, err := ParseAppLinksApproval(req.Domains)
+	approval, err := devices.ParseAppLinksApproval(req.Domains)
 	if err != nil {
 		return NewErrorResponse(err)
 	}
@@ -81,7 +52,7 @@ func AppLinksCommand(req AppLinksRequest) *CommandResponse {
 func findAppLinksApprovableDevice(deviceID string) (devices.AppLinksApprovable, error) {
 	device, err := FindDeviceOrAutoSelect(deviceID)
 	if err != nil {
-		return nil, fmt.Errorf("error finding device: %w", err)
+		return nil, err
 	}
 	return appLinksApprovable(device)
 }
@@ -89,7 +60,7 @@ func findAppLinksApprovableDevice(deviceID string) (devices.AppLinksApprovable, 
 func appLinksApprovable(device devices.ControllableDevice) (devices.AppLinksApprovable, error) {
 	approvable, ok := device.(devices.AppLinksApprovable)
 	if !ok {
-		return nil, fmt.Errorf("app links approval is only supported on Android, not on %s %s devices", device.Platform(), device.DeviceType())
+		return nil, fmt.Errorf("app links approval is not supported on %s %s devices", device.Platform(), device.DeviceType())
 	}
 	return approvable, nil
 }

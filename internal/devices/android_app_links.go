@@ -25,6 +25,9 @@ const domainVerificationStateHeader = "Domain verification state:"
 // SetAppLinksApproval replaces the set of approved app-link domains of an app.
 // `pm set-app-links` silently skips domains the app does not declare, so a
 // listed domain is checked against the declared ones before anything changes.
+// A list is applied in two steps: the listed domains are approved first, then
+// the other declared domains are reset. A failure in the second step leaves
+// extra domains approved, never fewer.
 func (d *AndroidDevice) SetAppLinksApproval(bundleID string, approval AppLinksApproval) error {
 	if err := d.requireAppLinksSupport(); err != nil {
 		return err
@@ -49,14 +52,34 @@ func (d *AndroidDevice) SetAppLinksApproval(bundleID string, approval AppLinksAp
 	if approval.All {
 		return d.setAppLinksState(bundleID, appLinkStateApproved, appLinksAllDomains)
 	}
+	if len(approval.Domains) == 0 {
+		return d.setAppLinksState(bundleID, appLinkStateNoResponse, appLinksAllDomains)
+	}
 
-	if err := d.setAppLinksState(bundleID, appLinkStateNoResponse, appLinksAllDomains); err != nil {
+	if err := d.setAppLinksState(bundleID, appLinkStateApproved, approval.Domains...); err != nil {
 		return err
 	}
-	if len(approval.Domains) == 0 {
+	toReset := appLinkDomainsToReset(declared, approval.Domains)
+	if len(toReset) == 0 {
 		return nil
 	}
-	return d.setAppLinksState(bundleID, appLinkStateApproved, approval.Domains...)
+	return d.setAppLinksState(bundleID, appLinkStateNoResponse, toReset...)
+}
+
+// appLinkDomainsToReset is the declared domains a list approval leaves out.
+// Domains are host names, so they are compared without regard to case.
+func appLinkDomainsToReset(declared, approved []string) []string {
+	var toReset []string
+	for _, domain := range declared {
+		if !containsDomain(approved, domain) {
+			toReset = append(toReset, domain)
+		}
+	}
+	return toReset
+}
+
+func containsDomain(domains []string, domain string) bool {
+	return slices.ContainsFunc(domains, func(d string) bool { return strings.EqualFold(d, domain) })
 }
 
 func (d *AndroidDevice) requireAppLinksSupport() error {
@@ -81,7 +104,7 @@ func checkAppLinksSdk(sdk, version string) error {
 }
 
 func (d *AndroidDevice) declaredAppLinkDomains(bundleID string) ([]string, error) {
-	output, err := d.runAdbShell("pm", "get-app-links", bundleID)
+	output, err := d.runAdbShell(getAppLinksArgv(bundleID)...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read app-link domains of %s: %w\nOutput: %s", bundleID, err, strings.TrimSpace(string(output)))
 	}
@@ -127,7 +150,7 @@ func checkAppLinksApproval(bundleID string, approval AppLinksApproval, declared 
 
 	var undeclared []string
 	for _, domain := range approval.Domains {
-		if !slices.Contains(declared, domain) {
+		if !containsDomain(declared, domain) {
 			undeclared = append(undeclared, domain)
 		}
 	}
@@ -138,10 +161,17 @@ func checkAppLinksApproval(bundleID string, approval AppLinksApproval, declared 
 }
 
 func (d *AndroidDevice) setAppLinksState(bundleID, state string, domains ...string) error {
-	argv := append([]string{"pm", "set-app-links", "--package", bundleID, state}, domains...)
-	output, err := d.runAdbShell(argv...)
+	output, err := d.runAdbShell(setAppLinksArgv(bundleID, state, domains...)...)
 	if err != nil {
 		return fmt.Errorf("failed to set app-link domains of %s: %w\nOutput: %s", bundleID, err, strings.TrimSpace(string(output)))
 	}
 	return nil
+}
+
+func getAppLinksArgv(bundleID string) []string {
+	return []string{"pm", "get-app-links", bundleID}
+}
+
+func setAppLinksArgv(bundleID, state string, domains ...string) []string {
+	return append([]string{"pm", "set-app-links", "--package", bundleID, state}, domains...)
 }

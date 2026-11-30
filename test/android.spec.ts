@@ -38,6 +38,9 @@ import {
 	PLAYGROUND_PACKAGE,
 } from './playground';
 
+// an `apps` command up to and including the package name, given that name
+type AppsCommandFor = (packageName: string) => string[];
+
 const mobilecliBinary = path.join(__dirname, '..', 'mobilecli');
 
 // settings is present on every android image, unlike chrome or play store
@@ -363,31 +366,21 @@ test.describe('Android Tests', () => {
 			test(`apps ${subcommand} should not run the command on the device`, () => {
 				test.skip(!device, 'No Android device found');
 
-				const marker = `mobilecli-smuggled-by-apps-${subcommand}`;
-				const packageName = packageNameSmuggling(`touch ${SMUGGLED_MARKER_DIR}/${marker}`);
-				runIgnoringItsOutcome(['apps', subcommand, packageName, '--device', device!.id]);
-
-				const smuggledCommandRan = fileNamesIn(device!.id, SMUGGLED_MARKER_DIR).includes(marker);
-				if (smuggledCommandRan) {
-					// a leftover marker would fail the next run even once the bug is gone
-					fsRm(device!.id, `${SMUGGLED_MARKER_DIR}/${marker}`, false);
-				}
+				const smuggledCommandRan = commandSmuggledIntoThePackageNameRan(device!.id, `mobilecli-smuggled-by-apps-${subcommand}`,
+					packageName => ['apps', subcommand, packageName]);
 
 				expect(smuggledCommandRan, `apps ${subcommand} ran a command smuggled into the package name`).toBe(false);
 			});
 		}
 
+		// the package is not installed, so this only reaches the `pm path` check;
+		// the quoting of `pm get-app-links` and `pm set-app-links` is unit-tested
+		// in internal/devices/android_app_links_test.go
 		test('apps permissions links should not run the command on the device', () => {
 			test.skip(!device, 'No Android device found');
 
-			const marker = 'mobilecli-smuggled-by-apps-permissions-links';
-			const packageName = packageNameSmuggling(`touch ${SMUGGLED_MARKER_DIR}/${marker}`);
-			runIgnoringItsOutcome(['apps', 'permissions', 'links', packageName, 'none', '--device', device!.id]);
-
-			const smuggledCommandRan = fileNamesIn(device!.id, SMUGGLED_MARKER_DIR).includes(marker);
-			if (smuggledCommandRan) {
-				fsRm(device!.id, `${SMUGGLED_MARKER_DIR}/${marker}`, false);
-			}
+			const smuggledCommandRan = commandSmuggledIntoThePackageNameRan(device!.id, 'mobilecli-smuggled-by-apps-permissions-links',
+				packageName => ['apps', 'permissions', 'links', packageName, 'none']);
 
 			expect(smuggledCommandRan, 'apps permissions links ran a command smuggled into the package name').toBe(false);
 		});
@@ -1141,6 +1134,20 @@ function packageNameSmuggling(command: string): string {
 	return `${ABSENT_PACKAGE}; ${command}`;
 }
 
+// runs the command with a package name that carries `touch <marker>`, and tells
+// whether that touch ran on the device
+function commandSmuggledIntoThePackageNameRan(deviceId: string, marker: string, appsCommandFor: AppsCommandFor): boolean {
+	const packageName = packageNameSmuggling(`touch ${SMUGGLED_MARKER_DIR}/${marker}`);
+	runIgnoringItsOutcome([...appsCommandFor(packageName), '--device', deviceId]);
+
+	const smuggledCommandRan = fileNamesIn(deviceId, SMUGGLED_MARKER_DIR).includes(marker);
+	if (smuggledCommandRan) {
+		// a leftover marker would fail the next run even once the bug is gone
+		fsRm(deviceId, `${SMUGGLED_MARKER_DIR}/${marker}`, false);
+	}
+	return smuggledCommandRan;
+}
+
 // some commands reject a bogus package and others accept it; either is fine for a
 // test that only cares about what reached the device shell
 function runIgnoringItsOutcome(args: string[]): void {
@@ -1235,7 +1242,20 @@ async function appThatOpensUrlFromSettings(deviceId: string, url: string): Promi
 	mobilecli(['url', url, '--device', deviceId]);
 	await eventually(() => getForegroundApp(deviceId).data.packageName,
 		'nothing opened the url').not.toBe(SETTINGS_PACKAGE);
-	return getForegroundApp(deviceId).data.packageName;
+	return await foregroundAppOnceItSettles(deviceId);
+}
+
+// a url can pass through a transient screen on its way to the app that opens it,
+// so the foreground app only counts once two polls in a row agree on it
+async function foregroundAppOnceItSettles(deviceId: string): Promise<string> {
+	let previous = '';
+	await eventually(() => {
+		const current = getForegroundApp(deviceId).data.packageName;
+		const sameAsLastPoll = current === previous;
+		previous = current;
+		return sameAsLastPoll;
+	}, 'the foreground app never settled').toBe(true);
+	return previous;
 }
 
 function clearSettingsTask(deviceId: string): void {
