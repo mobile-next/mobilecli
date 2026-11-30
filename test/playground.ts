@@ -5,7 +5,7 @@ import * as path from 'path';
 // the playground app is the one app both specs can install and uninstall freely:
 // it is ours, it is not part of any system image, and its bundle id is identical
 // on both platforms. bump this one constant to move every spec to a new build.
-export const PLAYGROUND_VERSION = 'v1.0.6';
+export const PLAYGROUND_VERSION = 'v1.0.10';
 export const PLAYGROUND_PACKAGE = 'com.mobilenext.playground';
 
 // values the release is built with, asserted so a regression that drops a field

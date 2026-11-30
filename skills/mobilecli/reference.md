@@ -67,6 +67,12 @@ All commands support the global `--device <id>` flag to specify the target devic
   # Uninstall
   mobilecli apps uninstall <bundle-id> --device <device-id>
   ```
+* **App Links (Android 12+)**: replaces the set of approved app-link domains, so their links open in the app instead of the browser. Domains must be declared by the app with autoVerify.
+  ```bash
+  mobilecli apps permissions links <bundle-id> all --device <device-id>
+  mobilecli apps permissions links <bundle-id> none --device <device-id>
+  mobilecli apps permissions links <bundle-id> example.com,www.example.com --device <device-id>
+  ```
 
 ### 3. Screen & Media
 * **Take Screenshot**:

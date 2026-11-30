@@ -486,6 +486,10 @@ func (r *RemoteDevice) ClearApp(bundleID string) error {
 	return r.fireRPC("device.apps.clear", params{"bundleId": bundleID})
 }
 
+func (r *RemoteDevice) SetAppLinksApproval(bundleID string, approval AppLinksApproval) error {
+	return r.fireRPC("device.apps.permissions.links", params{"bundleId": bundleID, "domains": approval.String()})
+}
+
 // ScreenRecordCallbacks provides optional progress callbacks for screen recording
 type ScreenRecordCallbacks struct {
 	OnRecordingEnded   func()

@@ -1478,6 +1478,44 @@
       }
     },
     {
+      "name": "device.apps.permissions.links",
+      "summary": "Approve app-link domains",
+      "description": "Replaces the set of approved app-link domains of an application, so links to those domains open in the app instead of the browser. Listed domains must be declared by the app with autoVerify; if any is not, nothing is changed. Supported on Android 12 and later. Not supported on iOS.",
+      "params": [
+        {
+          "name": "deviceId",
+          "description": "ID of the target device",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "bundleId",
+          "description": "Package name of the application",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "domains",
+          "description": "\"all\" to approve every declared domain, \"none\" to approve none, or a comma-separated list of domains to approve exactly those",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "success",
+        "description": "Operation result",
+        "schema": {
+          "$ref": "#/components/schemas/SuccessResult"
+        }
+      }
+    },
+    {
       "name": "device.apps.path",
       "summary": "Get app data container path",
       "description": "Returns the on-device path to an app's data container. Currently supported on Android and iOS real devices.",

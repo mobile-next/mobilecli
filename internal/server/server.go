@@ -904,6 +904,12 @@ type AppsClearParams struct {
 	BundleID string `json:"bundleId"`
 }
 
+type AppsPermissionsLinksParams struct {
+	DeviceID string `json:"deviceId"`
+	BundleID string `json:"bundleId"`
+	Domains  string `json:"domains"`
+}
+
 type ScreenRecordParams struct {
 	DeviceID  string `json:"deviceId"`
 	Output    string `json:"output"`
@@ -1423,6 +1429,34 @@ func handleAppsClear(params json.RawMessage) (any, error) {
 	}
 
 	response := commands.ClearAppCommand(req)
+	return commandResult(response)
+}
+
+func handleAppsPermissionsLinks(params json.RawMessage) (any, error) {
+	if len(params) == 0 {
+		return nil, fmt.Errorf("'params' is required with fields: deviceId, bundleId, domains")
+	}
+
+	var p AppsPermissionsLinksParams
+	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, fmt.Errorf("invalid parameters: %w. Expected fields: deviceId, bundleId, domains", err)
+	}
+
+	if p.BundleID == "" {
+		return nil, fmt.Errorf("'bundleId' is required")
+	}
+
+	if p.Domains == "" {
+		return nil, fmt.Errorf("'domains' is required")
+	}
+
+	req := commands.AppLinksRequest{
+		DeviceID: p.DeviceID,
+		BundleID: p.BundleID,
+		Domains:  p.Domains,
+	}
+
+	response := commands.AppLinksCommand(req)
 	return commandResult(response)
 }
 
