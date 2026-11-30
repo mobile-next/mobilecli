@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // androidAppLinksMinSdk is Android 12, the first release with `pm set-app-links`.
@@ -22,6 +23,25 @@ const appLinksAllDomains = "all"
 
 const domainVerificationStateHeader = "Domain verification state:"
 
+var (
+	appLinksLocks   = map[string]*sync.Mutex{}
+	appLinksLocksMu sync.Mutex
+)
+
+// appLinksLock serializes approvals per device and package: a list approval is
+// several pm calls, and two of them interleaving can leave neither list approved.
+func appLinksLock(deviceID, bundleID string) *sync.Mutex {
+	appLinksLocksMu.Lock()
+	defer appLinksLocksMu.Unlock()
+	key := deviceID + "\x00" + bundleID
+	lock, ok := appLinksLocks[key]
+	if !ok {
+		lock = &sync.Mutex{}
+		appLinksLocks[key] = lock
+	}
+	return lock
+}
+
 // SetAppLinksApproval replaces the set of approved app-link domains of an app.
 // `pm set-app-links` silently skips domains the app does not declare, so a
 // listed domain is checked against the declared ones before anything changes.
@@ -32,6 +52,10 @@ func (d *AndroidDevice) SetAppLinksApproval(bundleID string, approval AppLinksAp
 	if err := d.requireAppLinksSupport(); err != nil {
 		return err
 	}
+
+	lock := appLinksLock(d.ID(), bundleID)
+	lock.Lock()
+	defer lock.Unlock()
 
 	installed, err := d.isPackageInstalled(bundleID)
 	if err != nil {
@@ -128,9 +152,12 @@ func (d *AndroidDevice) declaredAppLinkDomains(bundleID string) ([]string, error
 // parseDeclaredAppLinkDomains reads the domains of the first package in the
 // output of `pm get-app-links <package>`, which lists them as "domain: state"
 // lines indented under a "Domain verification state:" header. A package that
-// declares no app-link domains prints nothing.
+// declares no app-link domains prints nothing. pm wraps its output at 120
+// columns, so one "domain: state" entry can span lines; they are joined until
+// the entry has a state after its ':', which a domain never contains.
 func parseDeclaredAppLinkDomains(output string) []string {
 	var domains []string
+	var entry string
 	headerIndent := -1
 	for _, line := range strings.Split(output, "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -147,8 +174,10 @@ func parseDeclaredAppLinkDomains(output string) []string {
 		if indent <= headerIndent {
 			break
 		}
-		if domain, _, found := strings.Cut(trimmed, ": "); found {
-			domains = append(domains, domain)
+		entry += trimmed
+		if domain, state, found := strings.Cut(entry, ":"); found && strings.TrimSpace(state) != "" {
+			domains = append(domains, strings.TrimSpace(domain))
+			entry = ""
 		}
 	}
 	return domains

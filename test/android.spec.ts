@@ -536,6 +536,11 @@ test.describe('Android Tests', () => {
 		// playground declares both domains with autoVerify, and neither serves an
 		// assetlinks.json, so only an explicit approval lets their links open the app
 
+		test.beforeAll(async () => {
+			if (!device) return;
+			await installPlaygroundUnlessInstalled(device.id);
+		});
+
 		test.afterAll(() => {
 			if (!device) return;
 			approveAppLinks(device.id, 'none');
@@ -1120,6 +1125,12 @@ function findInstalledApp(deviceId: string, packageName: string): InstalledApp |
 
 // uninstalling an app that is not installed is not an error worth failing on: the
 // point of this call is only to reach a known-clean starting state
+async function installPlaygroundUnlessInstalled(deviceId: string): Promise<void> {
+	if (findInstalledApp(deviceId, PLAYGROUND_PACKAGE)) return;
+	const apkPath = await downloadPlayground('android');
+	mobilecliJson(['apps', 'install', apkPath, '--device', deviceId]);
+}
+
 function uninstallPlaygroundIfPresent(deviceId: string): void {
 	try {
 		mobilecliJson(['apps', 'uninstall', PLAYGROUND_PACKAGE, '--device', deviceId]);

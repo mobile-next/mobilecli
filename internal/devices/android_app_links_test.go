@@ -1,6 +1,7 @@
 package devices
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -39,6 +40,41 @@ func TestDeclaredAppLinkDomainsAcceptNumericStates(t *testing.T) {
 	output := "  com.example:\n    Domain verification state:\n      example.com: 1024\n"
 
 	assert.Equal(t, []string{"example.com"}, parseDeclaredAppLinkDomains(output))
+}
+
+// pm prints `get-app-links` through an IndentingPrintWriter that wraps at 120
+// columns: 114 characters after the 6-space indent of a domain line. These are
+// the lines it writes for entries that do not fit, continuations indented alike.
+func appLinksOutputWithDomainLines(lines ...string) string {
+	output := "  com.example:\n    Domain verification state:\n"
+	for _, line := range lines {
+		output += "      " + line + "\n"
+	}
+	return output + "    User 0:\n      Verification link handling allowed: true\n"
+}
+
+func TestADomainLongerThanTheWrapIsJoinedAcrossLines(t *testing.T) {
+	longDomain := strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + ".com"
+	output := appLinksOutputWithDomainLines(longDomain[:114], longDomain[114:]+": approved", "short.example.com: none")
+
+	assert.Equal(t, []string{longDomain, "short.example.com"}, parseDeclaredAppLinkDomains(output))
+}
+
+func TestAStateWrappedOntoTheNextLineKeepsItsDomain(t *testing.T) {
+	colonWrapped := strings.Repeat("c", 100) + ".example.com"
+	stateWrapped := strings.Repeat("d", 99) + ".example.com"
+	output := appLinksOutputWithDomainLines(colonWrapped, ": none", stateWrapped+": ", "none", "short.example.com: none")
+
+	assert.Equal(t, []string{colonWrapped, stateWrapped, "short.example.com"}, parseDeclaredAppLinkDomains(output))
+}
+
+func TestEachDeviceAndPackageHasItsOwnAppLinksLock(t *testing.T) {
+	firstLookup := appLinksLock("device-a", "com.example")
+	secondLookup := appLinksLock("device-a", "com.example")
+
+	assert.Same(t, firstLookup, secondLookup, "one device and package must always get the same lock")
+	assert.NotSame(t, firstLookup, appLinksLock("device-b", "com.example"), "two devices must not wait for each other")
+	assert.NotSame(t, firstLookup, appLinksLock("device-a", "com.other"), "two packages must not wait for each other")
 }
 
 var playgroundDomains = []string{"playground-a.mobilenext.ai", "playground-b.mobilenext.ai"}
