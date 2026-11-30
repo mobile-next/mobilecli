@@ -1123,14 +1123,14 @@ function findInstalledApp(deviceId: string, packageName: string): InstalledApp |
 	return listApps(deviceId).find(app => app.packageName === packageName);
 }
 
-// uninstalling an app that is not installed is not an error worth failing on: the
-// point of this call is only to reach a known-clean starting state
 async function installPlaygroundUnlessInstalled(deviceId: string): Promise<void> {
 	if (findInstalledApp(deviceId, PLAYGROUND_PACKAGE)) return;
 	const apkPath = await downloadPlayground('android');
 	mobilecliJson(['apps', 'install', apkPath, '--device', deviceId]);
 }
 
+// uninstalling an app that is not installed is not an error worth failing on: the
+// point of this call is only to reach a known-clean starting state
 function uninstallPlaygroundIfPresent(deviceId: string): void {
 	try {
 		mobilecliJson(['apps', 'uninstall', PLAYGROUND_PACKAGE, '--device', deviceId]);
