@@ -61,6 +61,7 @@ func CLIRegistry() map[string]CLIHandler {
 		"cli.apps.clear":             adapt(ClearAppCommand),
 		"cli.apps.foreground":        adapt(ForegroundAppCommand),
 		"cli.apps.path":              adapt(AppPathCommand),
+		"cli.apps.permissions.links": adapt(AppLinksCommand),
 		"cli.io.tap":                 adapt(TapCommand),
 		"cli.io.doubletap":           adapt(DoubleTapCommand),
 		"cli.io.longpress":           adapt(LongPressCommand),

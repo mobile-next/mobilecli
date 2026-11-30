@@ -58,6 +58,11 @@ const LAUNCHER_PACKAGE_PATTERN = /launcher/i;
 // every `apps` subcommand that hands its package name to the device shell
 const APPS_COMMANDS_TAKING_A_PACKAGE = ['launch', 'terminate', 'path', 'clear'];
 
+// the hosts playground's AppLinkActivity declares with autoVerify
+const PLAYGROUND_LINK_DOMAIN_A = 'playground-a.mobilenext.ai';
+const PLAYGROUND_LINK_DOMAIN_B = 'playground-b.mobilenext.ai';
+const UNDECLARED_LINK_DOMAIN = 'undeclared.mobilenext.ai';
+
 // not installed anywhere, so the commands under test have nothing real to stop or clear
 const ABSENT_PACKAGE = 'com.mobilenext.notinstalled';
 
@@ -371,6 +376,21 @@ test.describe('Android Tests', () => {
 				expect(smuggledCommandRan, `apps ${subcommand} ran a command smuggled into the package name`).toBe(false);
 			});
 		}
+
+		test('apps permissions links should not run the command on the device', () => {
+			test.skip(!device, 'No Android device found');
+
+			const marker = 'mobilecli-smuggled-by-apps-permissions-links';
+			const packageName = packageNameSmuggling(`touch ${SMUGGLED_MARKER_DIR}/${marker}`);
+			runIgnoringItsOutcome(['apps', 'permissions', 'links', packageName, 'none', '--device', device!.id]);
+
+			const smuggledCommandRan = fileNamesIn(device!.id, SMUGGLED_MARKER_DIR).includes(marker);
+			if (smuggledCommandRan) {
+				fsRm(device!.id, `${SMUGGLED_MARKER_DIR}/${marker}`, false);
+			}
+
+			expect(smuggledCommandRan, 'apps permissions links ran a command smuggled into the package name').toBe(false);
+		});
 	});
 
 	test.describe('device server lifetime', () => {
@@ -516,6 +536,70 @@ test.describe('Android Tests', () => {
 			mobilecli(['url', playgroundLoginLinkFor('Alice'), '--device', device!.id]);
 
 			await expectTextOnScreen(device!.id, playgroundGreetingFor('Alice'));
+		});
+	});
+
+	test.describe.serial('apps permissions links', () => {
+		// playground declares both domains with autoVerify, and neither serves an
+		// assetlinks.json, so only an explicit approval lets their links open the app
+
+		test.afterAll(() => {
+			if (!device) return;
+			approveAppLinks(device.id, 'none');
+			terminateApp(device.id, PLAYGROUND_PACKAGE);
+			clearSettingsTask(device.id);
+		});
+
+		test('all should approve every domain playground declares, so its links open playground', async () => {
+			test.skip(!device, 'No Android device found');
+
+			const message = approveAppLinks(device!.id, 'all');
+
+			expect(message).toBe(`approved all app-link domains for ${PLAYGROUND_PACKAGE}`);
+			expect(approvedAppLinkDomains(device!)).toEqual([PLAYGROUND_LINK_DOMAIN_A, PLAYGROUND_LINK_DOMAIN_B]);
+			terminateApp(device!.id, PLAYGROUND_PACKAGE);
+			mobilecli(['url', appLinkTo(PLAYGROUND_LINK_DOMAIN_A), '--device', device!.id]);
+			await expectForegroundAppToBecome(device!.id, PLAYGROUND_PACKAGE);
+		});
+
+		test('none should un-approve every domain, so its links no longer open playground', async () => {
+			test.skip(!device, 'No Android device found');
+
+			const message = approveAppLinks(device!.id, 'none');
+
+			expect(message).toBe(`un-approved all app-link domains for ${PLAYGROUND_PACKAGE}`);
+			expect(approvedAppLinkDomains(device!)).toEqual([]);
+			terminateApp(device!.id, PLAYGROUND_PACKAGE);
+			const appThatOpened = await appThatOpensUrlFromSettings(device!.id, appLinkTo(PLAYGROUND_LINK_DOMAIN_A));
+			expect(appThatOpened).not.toBe(PLAYGROUND_PACKAGE);
+		});
+
+		test('a list should approve exactly the listed domains', () => {
+			test.skip(!device, 'No Android device found');
+			approveAppLinks(device!.id, 'all');
+
+			const message = approveAppLinks(device!.id, PLAYGROUND_LINK_DOMAIN_B);
+
+			expect(message).toBe(`approved ${PLAYGROUND_LINK_DOMAIN_B} for ${PLAYGROUND_PACKAGE}`);
+			expect(approvedAppLinkDomains(device!)).toEqual([PLAYGROUND_LINK_DOMAIN_B]);
+		});
+
+		test('a domain playground does not declare should fail, name it and change nothing', () => {
+			test.skip(!device, 'No Android device found');
+			approveAppLinks(device!.id, PLAYGROUND_LINK_DOMAIN_B);
+
+			const error = appLinksError(device!.id, PLAYGROUND_PACKAGE, `${PLAYGROUND_LINK_DOMAIN_A},${UNDECLARED_LINK_DOMAIN}`);
+
+			expect(error).toContain(`does not declare app-link domain ${UNDECLARED_LINK_DOMAIN}`);
+			expect(approvedAppLinkDomains(device!)).toEqual([PLAYGROUND_LINK_DOMAIN_B]);
+		});
+
+		test('a package that is not installed should fail', () => {
+			test.skip(!device, 'No Android device found');
+
+			const error = appLinksError(device!.id, ABSENT_PACKAGE, 'all');
+
+			expect(error).toContain(`${ABSENT_PACKAGE} not installed`);
 		});
 	});
 
@@ -1117,6 +1201,41 @@ function runAgentCommand(deviceId: string, subcommand: string): any {
 		env: coverageEnv(),
 	});
 	return JSON.parse(output);
+}
+
+// returns the success message of `apps permissions links`
+function approveAppLinks(deviceId: string, domains: string): string {
+	return mobilecli(['apps', 'permissions', 'links', PLAYGROUND_PACKAGE, domains, '--device', deviceId]).message;
+}
+
+function appLinksError(deviceId: string, packageName: string, domains: string): string {
+	return failingCommandError(['apps', 'permissions', 'links', packageName, domains, '--device', deviceId]);
+}
+
+// the playground domains the device reports as approved, read straight from the
+// package manager. a domain that is not approved reads as none or, once the device
+// failed to verify it, a failure code, so only approved is asserted on
+function approvedAppLinkDomains(device: Device): string[] {
+	const output = adb(['-s', adbSerialOf(device)], ['shell', 'pm', 'get-app-links', PLAYGROUND_PACKAGE]);
+	return output.split('\n')
+		.map(line => line.trim().split(': '))
+		.filter(([domain, state]) => domain.endsWith('.mobilenext.ai') && state === 'approved')
+		.map(([domain]) => domain)
+		.sort();
+}
+
+function appLinkTo(domain: string): string {
+	return `https://${domain}/hello`;
+}
+
+// opens the url on top of settings and returns the app that took settings' place
+async function appThatOpensUrlFromSettings(deviceId: string, url: string): Promise<string> {
+	launchApp(deviceId, SETTINGS_PACKAGE);
+	await expectForegroundAppToBecome(deviceId, SETTINGS_PACKAGE);
+	mobilecli(['url', url, '--device', deviceId]);
+	await eventually(() => getForegroundApp(deviceId).data.packageName,
+		'nothing opened the url').not.toBe(SETTINGS_PACKAGE);
+	return getForegroundApp(deviceId).data.packageName;
 }
 
 function clearSettingsTask(deviceId: string): void {

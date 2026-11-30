@@ -217,6 +217,12 @@ mobilecli apps uninstall <bundle-id> --device <device-id>
 # Clear app data (cache, preferences, databases) without uninstalling
 # Supported on Android and iOS Simulator
 mobilecli apps clear <bundle-id> --device <device-id>
+
+# Approve an app's app-link domains, so their links open in the app (Android 12+)
+# all: every declared domain, none: no domain, or a comma-separated list: exactly those
+mobilecli apps permissions links <bundle-id> all --device <device-id>
+mobilecli apps permissions links <bundle-id> none --device <device-id>
+mobilecli apps permissions links <bundle-id> example.com,www.example.com --device <device-id>
 ```
 
 ### 文件系统 📂

@@ -175,6 +175,36 @@ var appsForegroundCmd = &cobra.Command{
 	},
 }
 
+var appsPermissionsCmd = &cobra.Command{
+	Use:   "permissions",
+	Short: "Manage app permissions on a device",
+	Long:  `Change what an app is allowed to do on the specified device.`,
+}
+
+var appsPermissionsLinksCmd = &cobra.Command{
+	Use:   "links [bundle_id] [all | none | domain1,domain2,...]",
+	Short: "Approve an app's app-link domains",
+	Long: `Replaces the set of approved app-link domains of an app, so links to those domains open in the app instead of the browser. Supported on Android 12 and later.
+
+  all                    approve every app-link domain the app declares
+  none                   approve none of them
+  domain1,domain2,...    approve exactly these domains; every other declared domain is un-approved
+
+Listed domains must be declared by the app with autoVerify, otherwise nothing is changed.`,
+	Example: `  mobilecli apps permissions links --device <device-id> com.example.app all
+  mobilecli apps permissions links --device <device-id> com.example.app example.com,www.example.com`,
+	Args: cobra.ExactArgs(2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		req := commands.AppLinksRequest{
+			DeviceID: deviceId,
+			BundleID: args[0],
+			Domains:  args[1],
+		}
+
+		return runViaDaemon("cli.apps.permissions.links", req)
+	},
+}
+
 func init() {
 	rootCmd.AddCommand(appsCmd)
 
@@ -186,6 +216,9 @@ func init() {
 	appsCmd.AddCommand(appsClearCmd)
 	appsCmd.AddCommand(appsForegroundCmd)
 	appsCmd.AddCommand(appsPathCmd)
+	appsCmd.AddCommand(appsPermissionsCmd)
+
+	appsPermissionsCmd.AddCommand(appsPermissionsLinksCmd)
 
 	appsLaunchCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to launch app on")
 	appsLaunchCmd.Flags().StringVar(&locale, "locale", "", "Comma-separated BCP 47 locale tags (e.g., fr-FR,en-GB)")
@@ -202,4 +235,5 @@ func init() {
 	appsClearCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to clear app data on")
 	appsForegroundCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to get foreground app from")
 	appsPathCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device")
+	appsPermissionsLinksCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to approve app links on")
 }

@@ -304,6 +304,31 @@ type KeyboardControllable interface {
 	IsKeyboardVisible() (bool, error)
 }
 
+// AppLinksApproval is the set of an app's app-link domains to approve. When All
+// is false, exactly Domains are approved, and an empty Domains approves none.
+type AppLinksApproval struct {
+	All     bool
+	Domains []string
+}
+
+// String gives the approval back in the form the cli and json-rpc accept:
+// "all", "none" or a comma-separated list of domains.
+func (a AppLinksApproval) String() string {
+	if a.All {
+		return "all"
+	}
+	if len(a.Domains) == 0 {
+		return "none"
+	}
+	return strings.Join(a.Domains, ",")
+}
+
+// AppLinksApprovable is implemented by devices that can approve the app-link
+// domains an app declares. Devices that don't implement it report it as unsupported.
+type AppLinksApprovable interface {
+	SetAppLinksApproval(bundleID string, approval AppLinksApproval) error
+}
+
 // GetAllControllableDevices aggregates all known devices with options
 func GetAllControllableDevices(includeOffline bool) ([]ControllableDevice, error) {
 
