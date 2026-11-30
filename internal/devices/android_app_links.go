@@ -56,7 +56,8 @@ func (d *AndroidDevice) SetAppLinksApproval(bundleID string, approval AppLinksAp
 		return d.setAppLinksState(bundleID, appLinkStateNoResponse, appLinksAllDomains)
 	}
 
-	if err := d.setAppLinksState(bundleID, appLinkStateApproved, approval.Domains...); err != nil {
+	toApprove := declaredSpellingsOf(declared, approval.Domains)
+	if err := d.setAppLinksState(bundleID, appLinkStateApproved, toApprove...); err != nil {
 		return err
 	}
 	toReset := appLinkDomainsToReset(declared, approval.Domains)
@@ -76,6 +77,19 @@ func appLinkDomainsToReset(declared, approved []string) []string {
 		}
 	}
 	return toReset
+}
+
+// declaredSpellingsOf is the listed domains as the app declares them. pm matches
+// domains exactly, so a domain listed in another case must be sent in the
+// declared spelling, or pm silently skips it.
+func declaredSpellingsOf(declared, listed []string) []string {
+	var spellings []string
+	for _, domain := range declared {
+		if containsDomain(listed, domain) {
+			spellings = append(spellings, domain)
+		}
+	}
+	return spellings
 }
 
 func containsDomain(domains []string, domain string) bool {

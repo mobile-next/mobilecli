@@ -152,6 +152,12 @@ func TestDomainsToResetAreComparedIgnoringCase(t *testing.T) {
 	assert.Equal(t, []string{"playground-b.mobilenext.ai"}, appLinkDomainsToReset(declared, []string{"playground-a.mobilenext.ai"}))
 }
 
+func TestListedDomainsAreApprovedInTheirDeclaredSpelling(t *testing.T) {
+	declared := []string{"Playground-A.mobilenext.ai", "playground-b.mobilenext.ai"}
+
+	assert.Equal(t, []string{"Playground-A.mobilenext.ai"}, declaredSpellingsOf(declared, []string{"playground-a.mobilenext.ai"}))
+}
+
 // adb joins everything after `shell` with spaces and lets the device's sh parse
 // it, so the whole command must arrive as one pre-quoted argument
 func TestAHostileBundleIDStaysOneArgumentOfGetAppLinks(t *testing.T) {
