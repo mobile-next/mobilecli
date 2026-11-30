@@ -241,6 +241,11 @@ public class AvcServer {
 		// constrained viewer link; a static screen still idles low.
 		format.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
 		format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
+		// KEY_FRAME_RATE only tells the rate control what to expect. The mirror
+		// hands over every frame the screen draws, and a 120 Hz screen in motion
+		// draws four times the 30 the bitrate was budgeted for: the stream then
+		// ran at four times its bitrate. Have the surface drop the extra frames.
+		format.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps);
 		format.setInteger(MediaFormat.KEY_CAPTURE_RATE, fps);
 		format.setFloat(MediaFormat.KEY_OPERATING_RATE, fps);
 		format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL);
