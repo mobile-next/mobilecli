@@ -190,7 +190,9 @@ var appsPermissionsLinksCmd = &cobra.Command{
   none                   approve none of them
   domain1,domain2,...    approve exactly these domains; every other declared domain is un-approved
 
-Listed domains must be declared by the app with autoVerify, otherwise nothing is changed.`,
+Listed domains must be declared by the app with autoVerify, otherwise nothing is changed.
+
+Links still open in the browser if "Open supported links" is turned off for the app in the device's settings; this command does not change that setting.`,
 	Example: `  mobilecli apps permissions links --device <device-id> com.example.app all
   mobilecli apps permissions links --device <device-id> com.example.app example.com,www.example.com`,
 	Args: cobra.ExactArgs(2),

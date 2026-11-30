@@ -538,7 +538,7 @@ test.describe('Android Tests', () => {
 
 		test.beforeAll(async () => {
 			if (!device) return;
-			await installPlaygroundUnlessInstalled(device.id);
+			await installExpectedPlayground(device.id);
 		});
 
 		test.afterAll(() => {
@@ -1123,8 +1123,9 @@ function findInstalledApp(deviceId: string, packageName: string): InstalledApp |
 	return listApps(deviceId).find(app => app.packageName === packageName);
 }
 
-async function installPlaygroundUnlessInstalled(deviceId: string): Promise<void> {
-	if (findInstalledApp(deviceId, PLAYGROUND_PACKAGE)) return;
+// installs over any build already there: every playground build reports the same
+// version, so an older one that lacks what a test needs cannot be told apart
+async function installExpectedPlayground(deviceId: string): Promise<void> {
 	const apkPath = await downloadPlayground('android');
 	mobilecliJson(['apps', 'install', apkPath, '--device', deviceId]);
 }
