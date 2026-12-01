@@ -249,7 +249,15 @@ func centerOfRef(elements []types.ScreenElement, ref string) (int, int, error) {
 		return 0, 0, fmt.Errorf("ref %s not found on current screen; refs come from the latest 'dump ui'", ref)
 	}
 
-	return element.Rect.X + element.Rect.Width/2, element.Rect.Y + element.Rect.Height/2, nil
+	x, y := element.Rect.X+element.Rect.Width/2, element.Rect.Y+element.Rect.Height/2
+	if x < 0 || y < 0 {
+		// android can report views of a window that is going away, or scrolled
+		// out of view, with bounds above or left of the screen; tapping there
+		// would only fail later with a negative-coordinate agent error
+		return 0, 0, fmt.Errorf("ref %s is off-screen (center %d,%d, bounds %d,%d %dx%d); run 'dump ui' again and pick a visible element", ref, x, y, element.Rect.X, element.Rect.Y, element.Rect.Width, element.Rect.Height)
+	}
+
+	return x, y, nil
 }
 
 func findElementByRef(elements []types.ScreenElement, ref string) *types.ScreenElement {
