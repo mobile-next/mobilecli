@@ -410,22 +410,22 @@ jobs:
         mkdir dist
         cd dist
         # macos-arm64
-        cp ../mobilecli-darwin/mobilecli-darwin-arm64 mobilecli
+        install -m 755 ../mobilecli-darwin/mobilecli-darwin-arm64 mobilecli
         zip -9 "../mobilecli-$GITHUB_REF_NAME-macos-arm64.zip" mobilecli
         rm -f mobilecli
 
         # macos-amd64
-        cp ../mobilecli-darwin/mobilecli-darwin-amd64 mobilecli
+        install -m 755 ../mobilecli-darwin/mobilecli-darwin-amd64 mobilecli
         zip -9 "../mobilecli-$GITHUB_REF_NAME-macos-amd64.zip" mobilecli
         rm -f mobilecli
 
         # linux-amd64
-        cp ../mobilecli-linux/mobilecli-linux-amd64 mobilecli
+        install -m 755 ../mobilecli-linux/mobilecli-linux-amd64 mobilecli
         zip -9 "../mobilecli-$GITHUB_REF_NAME-linux-amd64.zip" mobilecli
         rm -f mobilecli
 
         # linux-arm64
-        cp ../mobilecli-linux/mobilecli-linux-arm64 mobilecli
+        install -m 755 ../mobilecli-linux/mobilecli-linux-arm64 mobilecli
         zip -9 "../mobilecli-$GITHUB_REF_NAME-linux-arm64.zip" mobilecli
         rm -f mobilecli
 
