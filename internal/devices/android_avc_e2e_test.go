@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
 	"time"
 
@@ -77,42 +76,29 @@ func TestARecordingThatStartsTheAndroidStreamMuxesEveryPicture(t *testing.T) {
 	require.Equal(t, 2*time.Second, result.Duration)
 }
 
-func TestARecordingThatJoinsALiveAndroidStreamStartsDecodableAtTheNextKeyFrame(t *testing.T) {
+func TestARecordingThatJoinsALiveAndroidStreamStartsDecodableAtTheLastKeyFrame(t *testing.T) {
 	launcher := newFakeAvcLauncher()
 	hub := &avcHub{}
-	// this source answers the joiner's key frame request with nothing, so the
-	// joiner starts at the encoder's own next key frame (picture 30)
 	src := sharedAndroidSource(launcher, time.Second)
-	// The hub asks for a key frame only once the joiner is registered, so the
-	// first request also says the recording is attached.
-	keyFrameAsked := make(chan struct{})
-	var askedOnce sync.Once
-	src.requestKeyFrame = func() error {
-		askedOnce.Do(func() { close(keyFrameAsked) })
-		return nil
-	}
 	live := startCapture(hub, src)
 	server := launcher.waitForLaunch(t)
 	server.print(concat(androidSPS, androidPPS, androidPictures(0, 10)))
 	live.waitForBytes(t, 1)
 
+	// the joiner starts at the cached key frame (picture 0), not the next one
 	recording := startCapture(hub, src)
-	select {
-	case <-keyFrameAsked:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the joining recording never asked for a key frame")
-	}
+	recording.waitForBytes(t, 1)
 	server.print(androidPictures(10, 91))
-	recording.waitForBytes(t, len(androidSPS)+len(androidPPS)+len(androidPictures(30, 91))-len(androidPicture(90, 0)))
+	recording.waitForBytes(t, len(androidSPS)+len(androidPPS)+len(androidPictures(0, 91))-len(androidPicture(90, 0)))
 	recording.interrupt()
 	require.NoError(t, recording.waitUntilFinished(t))
 	live.interrupt()
 	require.NoError(t, live.waitUntilFinished(t))
 
 	got := recording.bytes()
-	require.True(t, bytes.HasPrefix(got, concat(androidSPS, androidPPS, androidTimecode(5_000_000+30*1_000_000/androidFramesPerSecond))),
+	require.True(t, bytes.HasPrefix(got, concat(androidSPS, androidPPS, androidTimecode(5_000_000))),
 		"the joiner must start with the cached SPS/PPS and the key frame's timecode")
 	result := muxCapturedBytes(t, got)
-	require.Equal(t, 61, result.FrameCount, "pictures 30..90")
-	require.Equal(t, 2*time.Second, result.Duration)
+	require.Equal(t, 91, result.FrameCount, "pictures 0..90")
+	require.Equal(t, 3*time.Second, result.Duration)
 }
