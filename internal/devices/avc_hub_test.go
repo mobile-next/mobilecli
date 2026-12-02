@@ -763,3 +763,39 @@ func TestALateJoinerOnAStaticScreenStartsAtTheLastKeyFrame(t *testing.T) {
 	expectBytes(t, late.waitForBytes(t, len(want)), want, "late joiner after the cached key frame")
 	expectBytes(t, first.waitForBytes(t, len(want)), want, "first subscriber")
 }
+
+// a key frame sent as several slices, split across reads, is cached whole
+func TestALateJoinerGetsEverySliceOfTheCachedKeyFrame(t *testing.T) {
+	hub, source := &avcHub{}, newFakeAvcSource()
+
+	first := startCapture(hub, source.source())
+	source.waitUntilStarted(t)
+	// the second slice is still incomplete when the first read ends
+	head := concat(spsNAL(), ppsNAL(), timecodeNAL(1), keyFrameNAL(1), keyFrameNAL(2))
+	rest := concat(deltaFrameNAL(3), deltaFrameNAL(4))
+	source.feed(head)
+	source.feed(rest)
+	first.waitForBytes(t, len(head)+len(rest))
+
+	late := startCapture(hub, source.source())
+	want := concat(head, rest)
+	expectBytes(t, late.waitForBytes(t, len(want)), want, "late joiner with both key frame slices")
+}
+
+// the cached key frame must reach a joiner with the parameter sets it was
+// encoded with, even after the encoder announced new ones
+func TestALateJoinerGetsTheParameterSetsOfTheCachedKeyFrame(t *testing.T) {
+	hub, source := &avcHub{}, newFakeAvcSource()
+
+	first := startCapture(hub, source.source())
+	source.waitUntilStarted(t)
+	source.feed(concat(spsNAL(), ppsNAL(), deltaFrameNAL(0)))
+	source.feed(concat(timecodeNAL(1), keyFrameNAL(1), deltaFrameNAL(2)))
+	newSets := concat(nal(nalTypeSPS, 0xcc), nal(nalTypePPS, 0xdd))
+	source.feed(concat(deltaFrameNAL(3), newSets))
+	first.waitForBytes(t, 1)
+
+	late := startCapture(hub, source.source())
+	got := late.waitForBytes(t, len(spsNAL())+len(ppsNAL())+len(timecodeNAL(1)))
+	expectBytes(t, got[:len(spsNAL())+len(ppsNAL())], concat(spsNAL(), ppsNAL()), "parameter sets in front of the cached key frame")
+}
