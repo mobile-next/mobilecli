@@ -349,14 +349,15 @@ func TestFirstSubscriberReceivesEveryByteFromTheStart(t *testing.T) {
 	expectBytes(t, first.waitForBytes(t, len(stream)), stream, "first subscriber")
 }
 
-func TestLateJoinerStartsAtTheParameterSetsAndNextKeyFrame(t *testing.T) {
+// a source that has not produced a key frame yet has nothing decodable to cache
+func TestLateJoinerBeforeAnyKeyFrameStartsAtTheNextOne(t *testing.T) {
 	hub, source := &avcHub{}, newFakeAvcSource()
 
 	first := startCapture(hub, source.source())
 	source.waitUntilStarted(t)
-	firstGOP := concat(spsNAL(), ppsNAL(), keyFrameNAL(1), deltaFrameNAL(2))
-	source.feed(firstGOP)
-	first.waitForBytes(t, len(firstGOP))
+	noKeyFrameYet := concat(spsNAL(), ppsNAL(), deltaFrameNAL(1), deltaFrameNAL(2))
+	source.feed(noKeyFrameYet)
+	first.waitForBytes(t, len(noKeyFrameYet))
 
 	late := startCapture(hub, source.source())
 	source.waitForKeyFrameRequest(t)
@@ -378,17 +379,16 @@ func TestBothSubscribersReceiveIdenticalBytesAfterTheJoin(t *testing.T) {
 	source.feed(beforeJoin)
 
 	late := startCapture(hub, source.source())
-	source.waitForKeyFrameRequest(t)
+	late.waitForBytes(t, len(beforeJoin))
 
 	afterJoin := concat(keyFrameNAL(3), deltaFrameNAL(4), deltaFrameNAL(5), deltaFrameNAL(6))
 	source.feed(afterJoin)
 
-	parameterSets := concat(spsNAL(), ppsNAL())
 	firstBytes := first.waitForBytes(t, len(beforeJoin)+len(afterJoin))
-	lateBytes := late.waitForBytes(t, len(parameterSets)+len(afterJoin))
+	lateBytes := late.waitForBytes(t, len(beforeJoin)+len(afterJoin))
 
 	expectBytes(t, firstBytes, concat(beforeJoin, afterJoin), "first subscriber")
-	expectBytes(t, lateBytes[len(parameterSets):], afterJoin, "late joiner from the key frame on")
+	expectBytes(t, lateBytes, concat(beforeJoin, afterJoin), "late joiner from the cached key frame on")
 }
 
 func TestLastSubscriberLeavingStopsTheSource(t *testing.T) {
@@ -531,7 +531,8 @@ func TestLateJoinerReceivesTheTimecodeThatPrecedesItsKeyFrame(t *testing.T) {
 
 	first := startCapture(hub, source.source())
 	source.waitUntilStarted(t)
-	source.feed(concat(spsNAL(), ppsNAL(), timecodeNAL(1), keyFrameNAL(1), timecodeNAL(2), deltaFrameNAL(2)))
+	// no key frame yet, so the joiner waits for the next one
+	source.feed(concat(spsNAL(), ppsNAL(), timecodeNAL(1), deltaFrameNAL(1), timecodeNAL(2), deltaFrameNAL(2)))
 	first.waitForBytes(t, 1)
 
 	late := startCapture(hub, source.source())
@@ -558,22 +559,23 @@ func TestARecordingRestartedWhileTheLiveViewStaysStartsDecodable(t *testing.T) {
 	liveView.waitForBytes(t, 1)
 
 	recording := startCapture(hub, source.source())
-	source.waitForKeyFrameRequest(t)
-	source.feed(concat(timecodeNAL(3), keyFrameNAL(3), timecodeNAL(4)))
 	recording.waitForBytes(t, 1)
+	source.feed(concat(timecodeNAL(3), keyFrameNAL(3), timecodeNAL(4)))
 	recording.interrupt()
 	if err := recording.waitUntilFinished(t); err != nil {
 		t.Fatalf("stopped recording returned %v, want nil", err)
 	}
 	source.expectStillRunning(t)
 
+	// the cached stream starts at key frame 3, which came without SPS/PPS
 	restarted := startCapture(hub, source.source())
-	source.waitForKeyFrameRequest(t)
-	source.feed(deltaFrameNAL(4)) // mid-GOP, undecodable on its own
+	restarted.waitForBytes(t, 1)
+	source.feed(deltaFrameNAL(4))
 	source.feed(concat(timecodeNAL(5), keyFrameNAL(5), timecodeNAL(6)))
 	source.feed(deltaFrameNAL(6)) // completes the trailing NAL unit
 
-	want := concat(spsNAL(), ppsNAL(), timecodeNAL(5), keyFrameNAL(5), timecodeNAL(6), deltaFrameNAL(6))
+	want := concat(spsNAL(), ppsNAL(), timecodeNAL(3), keyFrameNAL(3), timecodeNAL(4),
+		deltaFrameNAL(4), timecodeNAL(5), keyFrameNAL(5), timecodeNAL(6), deltaFrameNAL(6))
 	expectBytes(t, restarted.waitForBytes(t, len(want)), want, "restarted recording")
 }
 
@@ -633,7 +635,7 @@ func TestALateJoinerGivesUpWhenNoKeyFrameEverArrives(t *testing.T) {
 
 	staying := startCapture(hub, source.source())
 	source.waitUntilStarted(t)
-	source.feed(concat(spsNAL(), ppsNAL(), keyFrameNAL(1)))
+	source.feed(concat(spsNAL(), ppsNAL(), deltaFrameNAL(1), deltaFrameNAL(2)))
 	staying.waitForBytes(t, 1)
 
 	// no further key frame is ever produced, so the joiner must fail rather than
@@ -656,7 +658,7 @@ func TestALateJoinerIsOnlyReportedReadyOnceItsKeyFrameArrives(t *testing.T) {
 
 	startCapture(hub, source.source())
 	source.waitUntilStarted(t)
-	source.feed(concat(spsNAL(), ppsNAL(), keyFrameNAL(1)))
+	source.feed(concat(spsNAL(), ppsNAL(), deltaFrameNAL(1), deltaFrameNAL(2)))
 
 	late := startCapture(hub, source.source())
 	source.waitForKeyFrameRequest(t)
@@ -736,4 +738,28 @@ func TestConcurrentFirstSubscribersStartTheSourceOnce(t *testing.T) {
 	if got := source.startCount(); got != 1 {
 		t.Fatalf("source started %d times, want 1", got)
 	}
+}
+
+// a static screen gives the encoder nothing to encode, so a key frame request
+// may never be answered: the joiner must start from the last key frame instead
+func TestALateJoinerOnAStaticScreenStartsAtTheLastKeyFrame(t *testing.T) {
+	hub, source := hubWithQuickKeyFrameWait(), newFakeAvcSource()
+	source.neverProducesKeyFrames(errors.New("nothing changed on screen"))
+
+	first := startCapture(hub, source.source())
+	source.waitUntilStarted(t)
+	gop := concat(spsNAL(), ppsNAL(), timecodeNAL(1), keyFrameNAL(1), deltaFrameNAL(2), deltaFrameNAL(3))
+	source.feed(gop)
+	first.waitForBytes(t, len(gop))
+
+	late := startCapture(hub, source.source())
+	expectBytes(t, late.waitForBytes(t, len(gop)), gop, "late joiner from the cached key frame")
+	if !late.wasReportedReady() {
+		t.Fatal("a late joiner served from the cached key frame was never reported ready")
+	}
+
+	source.feed(deltaFrameNAL(4))
+	want := concat(gop, deltaFrameNAL(4))
+	expectBytes(t, late.waitForBytes(t, len(want)), want, "late joiner after the cached key frame")
+	expectBytes(t, first.waitForBytes(t, len(want)), want, "first subscriber")
 }

@@ -50,6 +50,7 @@ type avcHub struct {
 	epoch    uint64        // bumped per source, so a stopped source's leftovers are ignored
 	sps      []byte        // latest parameter sets, with their start codes, for late joiners
 	pps      []byte
+	gop      []byte // the stream from the latest key frame's head on, for late joiners
 	tail     []byte // incomplete NAL unit carried over from the previous chunk
 
 	// set before the hub is used, so tests can run the key frame wait in
@@ -73,6 +74,11 @@ const avcSubscriberQueue = 256
 // avcMaxPartialNAL bounds the incomplete NAL unit carried between chunks, so a
 // source that never emits another start code cannot grow the hub without limit.
 const avcMaxPartialNAL = 8 << 20
+
+// avcMaxCachedGOP bounds the cached stream since the last key frame.
+// ponytail: past 8MB (a long key frame interval on a busy screen) the cache is
+// dropped and late joiners wait for the next key frame, as they did before.
+const avcMaxCachedGOP = 8 << 20
 
 // How long a late joiner waits for its first key frame, and how often the
 // request is repeated meanwhile.
@@ -179,6 +185,11 @@ func (h *avcHub) attach(src avcSource, cancel <-chan struct{}) (*avcSubscriber, 
 			// and start its bytes at the next IDR
 			sub := &avcSubscriber{ch: make(chan []byte, avcSubscriberQueue), joined: make(chan struct{}), waiting: true}
 			h.subs[sub] = struct{}{}
+			// a static screen may never answer a key frame request, so start
+			// from the last key frame when there is one
+			if h.canJoinAtLocked(h.gop) {
+				h.joinAtLocked(sub, h.gop[:len(h.gop):len(h.gop)])
+			}
 			h.mu.Unlock()
 			utils.Info("screen capture joined a running stream; its scale, fps and bitrate are ignored, the first capture's apply")
 			return sub, nil
@@ -251,6 +262,13 @@ func (h *avcHub) startSource(src avcSource, sub *avcSubscriber, epoch uint64, st
 // gives up after avcKeyFrameTimeout, so a joiner is never stranded on an
 // encoder that ignored the request.
 func (h *avcHub) awaitFirstChunk(sub *avcSubscriber, src avcSource, cancel <-chan struct{}) error {
+	// joined from the cached key frame: nothing to ask the encoder for
+	select {
+	case <-sub.joined:
+		return nil
+	default:
+	}
+
 	giveUpAfter, retryEvery := h.keyFrameWaits()
 	timeout := time.NewTimer(giveUpAfter)
 	defer timeout.Stop()
@@ -312,24 +330,20 @@ func (h *avcHub) publish(epoch uint64, chunk []byte) {
 
 	buf, idrAt := h.scanLocked(chunk)
 	data := buf[len(buf)-len(chunk):]
-	sets := h.parameterSetsLocked()
+	h.cacheGOPLocked(buf, idrAt, data)
+
+	var fromKeyFrame []byte
+	if idrAt >= 0 {
+		fromKeyFrame = buf[idrAt:]
+	}
 	for sub := range h.subs {
 		if !sub.waiting {
 			h.sendLocked(sub, data)
 			continue
 		}
-		// never hand a late joiner a stream it cannot decode: both parameter
-		// sets must be cached and a key frame must have arrived
-		if idrAt < 0 || len(h.sps) == 0 || len(h.pps) == 0 {
-			continue
+		if h.canJoinAtLocked(fromKeyFrame) {
+			h.joinAtLocked(sub, fromKeyFrame)
 		}
-		// most encoders repeat SPS/PPS in front of every key frame; the cached
-		// copies are only for the ones that do not
-		if units := avc2mp4.ParseNALUnits(buf[idrAt:]); len(units) == 0 || units[0].Type != nalTypeSPS {
-			h.sendLocked(sub, sets)
-		}
-		h.sendLocked(sub, buf[idrAt:])
-		h.markJoinedLocked(sub)
 	}
 
 	stop, stopping := h.takeStopIfIdleLocked()
@@ -428,6 +442,40 @@ func (h *avcHub) keepTailLocked(buf []byte, pos, headAt int) {
 	}
 }
 
+// cacheGOPLocked keeps the stream from the latest key frame's head on: a new key
+// frame replaces it, every other chunk extends it.
+func (h *avcHub) cacheGOPLocked(buf []byte, idrAt int, data []byte) {
+	if idrAt >= 0 {
+		h.gop = bytes.Clone(buf[idrAt:])
+	} else if h.gop != nil {
+		h.gop = append(h.gop, data...)
+	}
+
+	if len(h.gop) > avcMaxCachedGOP {
+		utils.Verbose("avc hub: dropping %d cached bytes since the last key frame", len(h.gop))
+		h.gop = nil
+	}
+}
+
+// canJoinAtLocked tells whether a late joiner can start decoding at
+// fromKeyFrame: it must begin at a key frame's head and both parameter sets must
+// be known.
+func (h *avcHub) canJoinAtLocked(fromKeyFrame []byte) bool {
+	return len(fromKeyFrame) > 0 && len(h.sps) > 0 && len(h.pps) > 0
+}
+
+// joinAtLocked queues a late joiner's first bytes, the parameter sets and then
+// the stream from a key frame's head on, and marks it joined.
+func (h *avcHub) joinAtLocked(sub *avcSubscriber, fromKeyFrame []byte) {
+	// most encoders repeat SPS/PPS in front of every key frame; the cached
+	// copies are only for the ones that do not
+	if units := avc2mp4.ParseNALUnits(fromKeyFrame); len(units) == 0 || units[0].Type != nalTypeSPS {
+		h.sendLocked(sub, h.parameterSetsLocked())
+	}
+	h.sendLocked(sub, fromKeyFrame)
+	h.markJoinedLocked(sub)
+}
+
 // parameterSetsLocked returns the cached SPS and PPS a late joiner needs before
 // its first keyframe.
 func (h *avcHub) parameterSetsLocked() []byte {
@@ -513,6 +561,7 @@ func (h *avcHub) clearSourceLocked() {
 	h.stop = nil
 	h.sps = nil
 	h.pps = nil
+	h.gop = nil
 	h.tail = nil
 }
 
