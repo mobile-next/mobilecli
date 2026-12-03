@@ -1,5 +1,5 @@
 import {expect} from '@playwright/test';
-import {eventually} from './poll';
+import {eventually, eventuallyWithin} from './poll';
 import type {Point, UIDumpResponse, UIElement} from './types';
 
 // the playground webview loads this page, and the page reads its own query string:
@@ -87,7 +87,9 @@ export interface WebViewQueryResult {
 // is what actually proves the navigation landed, without a guessed sleep.
 // a read that lands mid-navigation throws, and eventually retries it on the new page.
 export async function expectWebViewUrlToBecome(readUrl: () => string, expected: string): Promise<void> {
-	await eventually(readUrl, `webview never navigated to ${expected}`).toBe(expected);
+	// a navigation waits on the network, which on a real device can take longer
+	// than the default 10s
+	await eventuallyWithin(30, readUrl, `webview never navigated to ${expected}`).toBe(expected);
 }
 
 // no webview ever has this id, so every command that takes one fails on it
