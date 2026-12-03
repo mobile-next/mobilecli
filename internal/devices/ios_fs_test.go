@@ -27,6 +27,7 @@ type fakeAfc struct {
 	failWriteOn    string // Write returns an error on this path after failAfterBytes bytes
 	failAfterBytes int
 	truncateOn     string // Write silently drops the second half of every chunk on this path
+	openWriteErr   error  // OpenWrite fails, before touching the destination
 }
 
 func newFakeAfc(dirs ...string) *fakeAfc {
@@ -97,6 +98,12 @@ func (f *fakeAfc) OpenRead(p string) (io.ReadCloser, error) {
 }
 
 func (f *fakeAfc) OpenWrite(p string) (io.WriteCloser, error) {
+	if f.openWriteErr != nil {
+		return nil, f.openWriteErr
+	}
+	if f.dirs[p] {
+		return nil, errors.New(p + " is a directory")
+	}
 	f.files[p] = nil
 	return &fakeWriter{f: f, p: p}, nil
 }
@@ -264,6 +271,31 @@ func TestAfcPushWriteFailureLeavesNoPartialFile(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAfcPushThatCannotOpenTheDestinationKeepsIt(t *testing.T) {
+	t.Run("existing file", func(t *testing.T) {
+		fs := newFakeAfc("/Downloads")
+		fs.files["/Downloads/a.txt"] = []byte("old content")
+		fs.openWriteErr = errors.New("permission denied")
+		l := writeLocal(t, t.TempDir(), "a.txt", []byte("new"))
+		if err := afcPush(fs, l, "/Downloads/a.txt"); err == nil {
+			t.Fatal("expected error")
+		}
+		if string(fs.files["/Downloads/a.txt"]) != "old content" {
+			t.Fatalf("existing destination damaged: %q", fs.files["/Downloads/a.txt"])
+		}
+	})
+	t.Run("directory named like the pushed file", func(t *testing.T) {
+		fs := newFakeAfc("/Downloads", "/Downloads/a")
+		l := writeLocal(t, t.TempDir(), "a", []byte("x"))
+		if err := afcPush(fs, l, "/Downloads"); err == nil {
+			t.Fatal("expected error")
+		}
+		if !fs.dirs["/Downloads/a"] || len(fs.removed) != 0 {
+			t.Fatalf("directory removed: dirs=%v removed=%v", fs.dirs, fs.removed)
+		}
+	})
 }
 
 func TestAfcPull(t *testing.T) {

@@ -279,21 +279,24 @@ func afcPush(fs afcFS, localPath, remotePath string) error {
 	defer func() { _ = src.Close() }()
 
 	// AFC has no rename, so an overwrite cannot be atomic. Like adb push and the
-	// simulator, write in place, and never leave a truncated file behind.
-	if err := afcCopyTo(fs, src, remote, st.Size()); err != nil {
-		_ = fs.Remove(remote)
-		return err
-	}
-	return nil
+	// simulator, write in place; afcCopyTo never leaves a truncated file behind.
+	return afcCopyTo(fs, src, remote, st.Size())
 }
 
 // afcCopyTo writes r to the remote path with bounded chunks, closes it and
 // verifies the resulting size.
-func afcCopyTo(fs afcFS, r io.Reader, remote string, size int64) error {
+func afcCopyTo(fs afcFS, r io.Reader, remote string, size int64) (err error) {
 	dst, err := fs.OpenWrite(remote)
 	if err != nil {
+		// the destination is untouched until it is opened, so keep it
 		return fmt.Errorf("open remote file: %w", err)
 	}
+	// the destination is now created or truncated: remove it on any later failure
+	defer func() {
+		if err != nil {
+			_ = fs.Remove(remote)
+		}
+	}()
 	// Wrap both ends so io.CopyBuffer uses our bounded buffer (no ReaderFrom/WriterTo shortcut).
 	_, copyErr := io.CopyBuffer(struct{ io.Writer }{dst}, struct{ io.Reader }{r}, make([]byte, afcChunkSize))
 	closeErr := dst.Close()
