@@ -14,7 +14,7 @@ A universal command-line tool for managing iOS and Android devices, simulators, 
   <a href="https://github.com/mobile-next/mobilecli/blob/main/LICENSE">
     <img src="https://img.shields.io/badge/license-FSL--1.1--Apache--2.0-blue.svg" alt="mobilecli is released under the FSL-1.1-Apache-2.0 License">
   </a>
-  <a href="http://mobilenext.ai/join-slack">
+  <a href="https://mobilenext.ai/join-slack?utm_source=github&utm_medium=readme&utm_campaign=mobilecli&utm_content=badge">
       <img src="https://img.shields.io/badge/join-Slack-blueviolet?logo=slack&style=flat" alt="Slack community channel" />
   </a>
 </p>
@@ -26,7 +26,7 @@ A universal command-line tool for managing iOS and Android devices, simulators, 
 - **Emulator/Simulator Control**: Boot and shutdown emulators and simulators programmatically
 - **Screenshot Capture**: Take screenshots from any connected device with format options
 - **Multiple Output Formats**: Save screenshots as PNG or JPEG with quality control
-- **Screencapture video streaming**: Stream mjpeg/h264 video directly from device
+- **Screencapture video streaming**: Stream mjpeg/avc (H.264) video directly from device
 - **Device Control**: Reboot devices, tap screen coordinates, press hardware buttons
 - **App Management**: Launch, terminate, install, uninstall, clear data, list, and get foreground apps
 - **Filesystem**: Push, pull, list, mkdir, and rm files on-device or in app containers (Android, iOS Simulator)
@@ -163,6 +163,9 @@ Note that screencapture is one way. You will have to use `io tap` commands to ta
 # Boot an offline emulator or simulator
 mobilecli device boot --device <device-id>
 
+# Boot it with a visible window
+mobilecli device boot --device <device-id> --headed
+
 # Shutdown a running emulator or simulator
 mobilecli device shutdown --device <device-id>
 
@@ -172,6 +175,13 @@ mobilecli device reboot --device <device-id>
 # Tap at coordinates (x,y)
 mobilecli io tap --device <device-id> 100,200
 
+# Double tap at coordinates (x,y)
+mobilecli io doubletap --device <device-id> 100,200
+
+# Drag from one point or element ref to another; --hold keeps the finger still before it moves
+mobilecli io drag --device <device-id> 100,200,300,400
+mobilecli io drag --device <device-id> @e1,@e2 --hold 500 --duration 1000
+
 # Long press at coordinates (x,y) with optional duration in milliseconds
 mobilecli io longpress --device <device-id> 100,200
 mobilecli io longpress --device <device-id> 100,200 --duration 2000
@@ -180,6 +190,12 @@ mobilecli io longpress --device <device-id> 100,200 --duration 2000
 mobilecli io button --device <device-id> HOME
 mobilecli io button --device <device-id> VOLUME_UP
 mobilecli io button --device <device-id> POWER
+
+# Check whether the on-screen keyboard is showing
+mobilecli io keyboard status --device <device-id>
+
+# Hide the on-screen keyboard (on real iOS devices only in debuggable apps, on simulators only in apps you installed)
+mobilecli io keyboard hide --device <device-id>
 
 # Send text
 mobilecli io text --device <device-id> 'hello world'
@@ -219,13 +235,39 @@ Caveats per platform:
 | Android Emulator | Uses the emulator console. It has no way to undo a fix, so `clear` sets the location back to the coordinates an emulator boots with (the Googleplex), not to a real one |
 | Android Real Device | Runs an on-device agent as a mock location provider, granting the `mock_location` appop to `com.android.shell`. Some OEM ROMs ignore mock providers, and apps checking `Location.isFromMockProvider()` or Play Integrity can tell |
 
+### VoiceOver ♿
+
+Drive VoiceOver and read what it speaks, to check an app's accessibility labels and focus order. Needs iOS 27 or later, on a simulator or a real device.
+
+```bash
+# Turn VoiceOver on or off, or read its state
+mobilecli device voiceover set --device <device-id> on
+mobilecli device voiceover get --device <device-id>
+
+# What VoiceOver speaks for the focused element, e.g. "Add Favorites, button"
+mobilecli device voiceover speech --device <device-id>
+
+# Move to the next or previous element and print what VoiceOver speaks there
+mobilecli device voiceover move --device <device-id> next
+mobilecli device voiceover move --device <device-id> previous
+
+mobilecli device voiceover set --device <device-id> off
+```
+
+VoiceOver stays on after mobilecli exits, so turn it off when done. While it is on, `io tap` focuses an element instead of activating it. `move in` and `move out` need VoiceOver's Navigation Style set to Groups.
+
 ### Supported Hardware Buttons
 
 - `HOME` - Home button
-- `BACK` - Back button (Android only)
-- `POWER` - Power button
+- `POWER` - Power (side) button. `LOCK` is an alias
 - `VOLUME_UP`, `VOLUME_DOWN` - Volume up and down
+- `ENTER` - Enter key
+- `BACK` - Back button (Android only)
+- `APP_SWITCH` - Recent apps (Android only)
+- `BACKSPACE` - Delete the character before the cursor (Android only)
 - `DPAD_UP`, `DPAD_DOWN`, `DPAD_LEFT`, `DPAD_RIGHT`, `DPAD_CENTER` - D-pad controls (Android only)
+
+Names are case-insensitive. `mobilecli io button --help` prints the list for each platform, and an unknown name fails with the supported names.
 
 ### App Management 📱
 
@@ -239,6 +281,12 @@ mobilecli apps foreground --device <device-id>
 # Launch an app
 mobilecli apps launch <bundle-id> --device <device-id>
 
+# Launch an app with arguments and environment variables (iOS)
+mobilecli apps launch <bundle-id> --device <device-id> --arg -FeatureX --arg YES --env API_URL=https://staging.example.com
+
+# Launch an app with string intent extras (Android, each --arg is key=value and becomes --es key value)
+mobilecli apps launch <package-name> --device <device-id> --arg featureX=true --arg apiUrl=https://staging.example.com
+
 # Terminate an app
 mobilecli apps terminate <bundle-id> --device <device-id>
 
@@ -251,6 +299,12 @@ mobilecli apps uninstall <bundle-id> --device <device-id>
 # Clear app data (cache, preferences, databases) and reset permissions, without uninstalling
 # Supported on Android and iOS Simulator
 mobilecli apps clear <bundle-id> --device <device-id>
+
+# Approve an app's app-link domains, so their links open in the app (Android 12+)
+# all: every declared domain, none: no domain, or a comma-separated list: exactly those
+mobilecli apps permissions links <bundle-id> all --device <device-id>
+mobilecli apps permissions links <bundle-id> none --device <device-id>
+mobilecli apps permissions links <bundle-id> example.com,www.example.com --device <device-id>
 ```
 
 ### Filesystem 📂
@@ -476,7 +530,7 @@ mobilecli remote allocate --platform ios --version ">=18" --name "iPhone*" --wai
 # Allocate a remote Android device (exact OS version)
 mobilecli remote allocate --platform android --version 14 --wait
 
-# List available remote devices
+# List remote device models
 mobilecli remote list-devices
 
 # Release an allocated remote device
@@ -524,10 +578,10 @@ For the full list of available JSON-RPC methods and their parameters, see the [O
 
 ```bash
 # Start the server (default port 12000)
-mobile server start
+mobilecli server start
 
-curl http://localhost:12000/rpc -XPOST -d '{"jsonrpc":"2.0", "id": 1, "method": "devices", "params": {}}'
-curl http://localhost:12000/rpc -XPOST -d '{"jsonrpc":"2.0", "id": 1, "method": "screenshot", "params": {"deviceId": "your-device-id"}}'
+curl http://localhost:12000/rpc -XPOST -d '{"jsonrpc":"2.0", "id": 1, "method": "devices.list", "params": {}}'
+curl http://localhost:12000/rpc -XPOST -d '{"jsonrpc":"2.0", "id": 1, "method": "device.screenshot", "params": {"deviceId": "your-device-id"}}'
 ```
 
 ## WebSocket Support 🔌
@@ -540,9 +594,9 @@ mobilecli server start
 
 # Connect and send requests using wscat
 wscat -c ws://localhost:12000/ws
-> {"jsonrpc":"2.0","id":1,"method":"devices","params":{}}
+> {"jsonrpc":"2.0","id":1,"method":"devices.list","params":{}}
 < {"jsonrpc":"2.0","id":1,"result":[...]}
-> {"jsonrpc":"2.0","id":2,"method":"screenshot","params":{"deviceId":"your-device-id"}}
+> {"jsonrpc":"2.0","id":2,"method":"device.screenshot","params":{"deviceId":"your-device-id"}}
 < {"jsonrpc":"2.0","id":2,"result":{...}}
 ```
 
@@ -551,13 +605,29 @@ wscat -c ws://localhost:12000/ws
 ## Platform-Specific Notes
 
 ### iOS Real Devices
-- Requires the on-device agent. Install it with `mobilecli agent install --device <device-id> --provisioning-profile /path/to/profile.mobileprovision`. A valid Apple provisioning profile is needed to re-sign the agent for your device.
+
+The on-device agent requires a valid development provisioning profile for your device and a corresponding signing certificate with its private key in your Mac's keychain:
+
+```bash
+mobilecli agent install --device <device-id> \
+  --provisioning-profile "/path/to/profile.mobileprovision"
+```
+
+Wildcard profiles (`TEAMID.*`) keep the agent's default bundle ID. Explicit App ID profiles (e.g. Xcode-managed) are supported too: the agent is renamed to the profile's bundle ID, which must end with `com.mobilenext.devicekit-iosUITests.xctrunner`.
 
 ## Development 👩‍💻
 
+### Repository layout
+
+- `main.go` is the executable entry point; `go.mod` stays at the repository root.
+- `internal/` contains the Go implementation and its unit tests, including the private `avc2mp4` package.
+- `agents/android/` and `agents/ios/injected/` contain native agent sources and their Makefiles.
+- `internal/agentassets/` embeds the generated binaries from its ignored `data/` directory. Run `make agents` before building or testing a fresh checkout; it requires the Android SDK/NDK, a JDK, and Xcode for the iOS agents.
+- `test/` contains the end-to-end tests, and `publish/` contains npm packaging.
+
 ### Building 🛠️
 
-Please refer to (docs/TESTING.md) for further instructions regarding testing *mobilecli* locally.
+Please refer to [docs/TESTING.md](docs/TESTING.md) for further instructions regarding testing *mobilecli* locally.
 
 ```bash
 make lint
@@ -571,7 +641,7 @@ Something not working? Check [docs/troubleshooting.md](docs/troubleshooting.md) 
 
 For issues and feature requests, please use the [GitHub Issues](https://github.com/mobile-next/mobilecli/issues) page.
 
-Be sure to <a href="http://mobilenext.ai/join-slack">join our slack channel</a> today 💜
+Be sure to <a href="https://mobilenext.ai/join-slack?utm_source=github&utm_medium=readme&utm_campaign=mobilecli&utm_content=contributing">join our slack channel</a> today 💜
 
-To learn more about <a href="https://mobilenext.ai/">Mobile Next</a> and what we're building.
+To learn more about <a href="https://mobilenext.ai/?utm_source=github&utm_medium=readme&utm_campaign=mobilecli&utm_content=part-of-mobile-next">Mobile Next</a> and what we're building.
 
