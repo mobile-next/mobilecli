@@ -18,8 +18,8 @@ CODE_SIGN_IDENTITY ?= Apple Development
 # Export method for IPA (development, ad-hoc, app-store, enterprise)
 EXPORT_METHOD ?= development
 
-# Minimum iOS version override. Unset uses the project's 15.0, the lowest Xcode 27 accepts;
-# the release workflow sets 14.0 so published builds keep running on iOS 14.
+# Minimum iOS version override. Unset uses the project's 15.0, the lowest Xcode 27 accepts.
+# Set 14.0 to build for iOS 14 with an older Xcode that still accepts it.
 IPHONEOS_DEPLOYMENT_TARGET ?=
 DEPLOYMENT_TARGET_SETTING = $(if $(IPHONEOS_DEPLOYMENT_TARGET),IPHONEOS_DEPLOYMENT_TARGET=$(IPHONEOS_DEPLOYMENT_TARGET))
 

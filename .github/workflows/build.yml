@@ -75,7 +75,8 @@ jobs:
         retention-days: 1
 
   build_devicekit:
-    runs-on: macos-latest
+    # Xcode 27 builds an agent that runs on iOS 27 devices
+    runs-on: xcode-27
     timeout-minutes: 30
     outputs:
       sha_runner_ipa: ${{ steps.checksums.outputs.sha_runner_ipa }}
@@ -90,13 +91,11 @@ jobs:
       run: make -C agents/ios/devicekit ipa-unsigned
       env:
         VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-        IPHONEOS_DEPLOYMENT_TARGET: "14.0"
 
     - name: Build simulator zips (arm64 + x86_64)
       run: make -C agents/ios/devicekit sim-zip
       env:
         VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-        IPHONEOS_DEPLOYMENT_TARGET: "14.0"
 
     # these exact files go to the release, so mobilecli pins their hashes
     - name: Compute checksums
