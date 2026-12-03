@@ -37,7 +37,7 @@ Control any iOS device or simulator over a simple JSON-RPC API. Tap, swipe, stre
 
 | Platform | Minimum Version |
 |----------|----------------|
-| iOS      | 14.0           |
+| iOS      | 15.0           |
 | Swift    | 5.9            |
 | Xcode    | 15.0+          |
 
@@ -71,13 +71,9 @@ make sim-zip
 | `make lint` | — | Run SwiftLint |
 | `make clean` | — | Remove build artifacts |
 
-### Building with Newer Xcode
+### Building
 
-The project targets iOS 15.0, the lowest Xcode 27 accepts, so local builds work out of the box. Release builds still support iOS 14: the build workflow sets `IPHONEOS_DEPLOYMENT_TARGET=14.0`, and the `ipa-unsigned` and `sim-zip*` targets pass it to `xcodebuild`. To reproduce a release build with an Xcode that still accepts 14.0:
-
-```bash
-make sim-zip IPHONEOS_DEPLOYMENT_TARGET=14.0
-```
+Release builds use Xcode 27 and target iOS 15.0, the lowest Xcode 27 accepts. Agents built with older Xcode do not run on iOS 27 devices.
 
 ## Quick Start
 
