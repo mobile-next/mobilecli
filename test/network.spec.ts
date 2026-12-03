@@ -5,8 +5,8 @@ import {coverageEnv} from './coverage';
 import {eventually} from './poll';
 import {centerOf, flattenElements} from './webview';
 import {expectErrorEnvelope} from './shapes';
-import type {UIElement, UIDumpResponse} from './types';
-import {downloadPlayground} from './playground';
+import type {InstalledApp, UIElement, UIDumpResponse} from './types';
+import {downloadPlayground, PLAYGROUND_PACKAGE} from './playground';
 
 type Device = {id: string; platform: string};
 
@@ -250,6 +250,13 @@ function fulfill(deviceId: string, event: PausedEvent, body: string): void {
 	runMobilecli(['network', 'fulfill', '--device', deviceId, '--id', event.requestId, '--status', '200', '--body', body]);
 }
 
+// the ios playground release is a simulator build, so a real iphone only has it
+// when someone has signed and installed it there by hand
+function isPlaygroundInstalled(deviceId: string): boolean {
+	const apps: InstalledApp[] = JSON.parse(runMobilecli(['apps', 'list', '--device', deviceId])).data;
+	return apps.some(app => app.packageName === PLAYGROUND_PACKAGE);
+}
+
 async function expectResultToContain(deviceId: string, text: string): Promise<void> {
 	await eventually(() => readNetworkResult(deviceId), `app never showed "${text}"`).toContain(text);
 }
@@ -259,20 +266,25 @@ for (const platform of ['android', 'ios'] as const) {
 
 	test.describe(`network (${platform})`, () => {
 		let device: Device | null;
+		let skipReason = `no ${platform} device`;
 		let isSimulator = false;
 
 		test.beforeAll(async ({deviceType}) => {
 			device = firstDevice(platform, deviceType);
 			isSimulator = deviceType === 'simulator';
+			if (device && !isPlaygroundInstalled(device.id)) {
+				skipReason = `playground is not installed on ${platform} ${deviceType} ${device.id}`;
+				device = null;
+			}
 			if (device) {
 				await downloadPlayground(platform);
 			}
 		});
 
-		// skips the test unless a device of this platform is attached
+		// skips the test unless a device of this platform has the playground app
 		function deviceOrSkip(): string {
 			if (!device) {
-				test.skip(true, `no ${platform} device`);
+				test.skip(true, skipReason);
 				throw new Error('unreachable: test.skip throws');
 			}
 			return device.id;
