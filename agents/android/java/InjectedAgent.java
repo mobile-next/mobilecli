@@ -16,7 +16,6 @@ public class InjectedAgent implements JsonRpcSocketServer.Dispatcher {
 	// entry point called by jvmti_agent.c once the app's main looper is up
 	public static void start() {
 		AndroidBridge.init();
-		OkHttpHook.install();
 		AndroidBridge.sMainHandler.postDelayed(InjectedAgent::startRpcServer, 500);
 	}
 
