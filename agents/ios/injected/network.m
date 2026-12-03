@@ -5,7 +5,8 @@
 static const NSTimeInterval kDecisionTimeout = 60;
 static const NSTimeInterval kPollTimeout = 30;
 static const NSTimeInterval kPollGrace = 15;
-static const NSUInteger kMaxEvents = 256;
+// Bounds requests paused and not yet answered; past it, requests proceed unchanged.
+static const NSUInteger kMaxPaused = 256;
 static const NSUInteger kMaxEventBody = 256 * 1024;
 static NSString *const kHandledKey = @"mobilecli.network.handled";
 static NSString *const kErrorDomain = @"mobilecli.network";
@@ -17,7 +18,7 @@ static NSString *const kErrorDomain = @"mobilecli.network";
 @implementation MobilePause
 @end
 
-@interface MobileURLProtocol : NSURLProtocol
+@interface MobileURLProtocol : NSURLProtocol <NSURLSessionDataDelegate>
 @property (atomic, assign) BOOL stopped;
 @property (atomic, strong) NSURLSession *forwardSession;
 @property (atomic, strong) NSURLSessionDataTask *forwardTask;
@@ -66,8 +67,11 @@ static BOOL matchesLocked(NSURLRequest *request) {
 }
 
 static void releaseAllLocked(void) {
+    // Keep an already-accepted fulfill/abort; release only undecided requests.
     for (MobilePause *pause in paused.allValues) {
-        pause.verdict = @{@"action": @"continue"};
+        if (!pause.verdict) {
+            pause.verdict = @{@"action": @"continue"};
+        }
     }
     [paused removeAllObjects];
     [stateLock broadcast];
@@ -210,7 +214,7 @@ static NSURLSession *interceptClone(NSURLSession *session) {
 
 + (nullable NSString *)pauseRequest:(NSURLRequest *)request {
     [stateLock lock];
-    if (!matchesLocked(request) || events.count >= kMaxEvents) {
+    if (!matchesLocked(request) || paused.count >= kMaxPaused) {
         [stateLock unlock];
         return nil;
     }
@@ -476,7 +480,12 @@ static NSURLRequest *materializeSmallBody(NSURLRequest *request) {
                 request.HTTPMethod = params[@"method"];
             }
             if ([params[@"headers"] isKindOfClass:[NSDictionary class]]) {
-                request.allHTTPHeaderFields = params[@"headers"];
+                // setValue:forHTTPHeaderField: replaces case-insensitively and keeps
+                // the other headers, so an override never drops e.g. Authorization.
+                NSDictionary *headers = params[@"headers"];
+                for (NSString *name in headers) {
+                    [request setValue:headers[name] forHTTPHeaderField:name];
+                }
             }
             if ([params[@"body"] isKindOfClass:[NSString class]]) {
                 request.HTTPBody = [[NSData alloc] initWithBase64EncodedString:params[@"body"] options:0];
@@ -496,32 +505,68 @@ static NSURLRequest *materializeSmallBody(NSURLRequest *request) {
     // carries the app's shared cookies and credentials and so Set-Cookie
     // responses are persisted — a plain `continue` must not change what reaches
     // the server. Remove MobileURLProtocol to avoid intercepting our own forward.
-    // (An NSURLProtocol cannot reach the originating session's own config, so a
-    // session with a private, non-shared cookie store is not covered here.)
+    // An NSURLProtocol cannot reach the originating session, so its private
+    // cookie store and its auth/server-trust delegate callbacks are not applied
+    // here; see docs/network-interception.md.
     NSURLSessionConfiguration *configuration = [NSURLSessionConfiguration defaultSessionConfiguration];
     NSMutableArray *classes = [configuration.protocolClasses mutableCopy] ?: [NSMutableArray array];
     [classes removeObject:[MobileURLProtocol class]];
     configuration.protocolClasses = classes;
-    self.forwardSession = [NSURLSession sessionWithConfiguration:configuration];
-    __weak typeof(self) weakSelf = self;
-    self.forwardTask = [self.forwardSession dataTaskWithRequest:marked
-        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-            MobileURLProtocol *owner = weakSelf;
-            if (!owner || owner.stopped) {
-                return;
-            }
-            if (error) {
-                [owner.client URLProtocol:owner didFailWithError:error];
-            } else {
-                [owner.client URLProtocol:owner didReceiveResponse:response cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-                if (data.length) {
-                    [owner.client URLProtocol:owner didLoadData:data];
-                }
-                [owner.client URLProtocolDidFinishLoading:owner];
-            }
-            [owner.forwardSession finishTasksAndInvalidate];
-        }];
+    // The session retains self as its delegate until it is invalidated, on
+    // completion or in stopLoading.
+    self.forwardSession = [NSURLSession sessionWithConfiguration:configuration delegate:self delegateQueue:nil];
+    self.forwardTask = [self.forwardSession dataTaskWithRequest:marked];
     [self.forwardTask resume];
+}
+
+// Response and data are relayed as they arrive, so streaming responses (SSE,
+// chunked downloads) reach the app incrementally rather than all at the end.
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)dataTask
+    didReceiveResponse:(NSURLResponse *)response
+    completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler {
+    if (!self.stopped) {
+        [self.client URLProtocol:self didReceiveResponse:response cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+    }
+    completionHandler(self.stopped ? NSURLSessionResponseCancel : NSURLSessionResponseAllow);
+}
+
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)dataTask didReceiveData:(NSData *)data {
+    if (!self.stopped) {
+        [self.client URLProtocol:self didLoadData:data];
+    }
+}
+
+// Hand a redirect back to the loading system rather than following it here, so
+// the originating session's delegate sees it and the new request is matched
+// against the routes on its own.
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+    willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)newRequest
+    completionHandler:(void (^)(NSURLRequest *))completionHandler {
+    NSMutableURLRequest *redirect = [newRequest mutableCopy];
+    [NSURLProtocol removePropertyForKey:kHandledKey inRequest:redirect];
+    completionHandler(nil);
+    if (self.stopped) {
+        return;
+    }
+    // Mark stopped first so the cancel's didCompleteWithError stays silent; the
+    // explicit cancelled error mirrors Apple's CustomHTTPProtocol sample.
+    self.stopped = YES;
+    [task cancel];
+    [self.client URLProtocol:self wasRedirectedToRequest:redirect redirectResponse:response];
+    [self.client URLProtocol:self didFailWithError:[NSError errorWithDomain:NSCocoaErrorDomain
+        code:NSUserCancelledError userInfo:nil]];
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    [session finishTasksAndInvalidate];
+    if (self.stopped) {
+        return;
+    }
+    if (error) {
+        [self.client URLProtocol:self didFailWithError:error];
+    } else {
+        [self.client URLProtocolDidFinishLoading:self];
+    }
 }
 
 - (void)fulfill:(NSDictionary *)params {

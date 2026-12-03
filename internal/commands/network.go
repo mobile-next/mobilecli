@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"github.com/mobile-next/mobilecli/internal/devices"
 )
@@ -46,16 +47,43 @@ type NetworkAbortRequest struct {
 
 // ─── Shared helper ────────────────────────────────────────────
 
+// networkRequestIDParam keys the paused request in every decision sent to the agent.
+const networkRequestIDParam = "requestId"
+
 func networkInterceptor(deviceID string) (devices.NetworkInterceptable, error) {
+	interceptor, _, err := networkInterceptorForDevice(deviceID)
+	return interceptor, err
+}
+
+// networkInterceptorForDevice also returns the resolved device id, which differs
+// from deviceID when the device was auto-selected.
+func networkInterceptorForDevice(deviceID string) (devices.NetworkInterceptable, string, error) {
 	device, err := FindDeviceOrAutoSelect(deviceID)
 	if err != nil {
-		return nil, fmt.Errorf("error finding device: %w", err)
+		return nil, "", fmt.Errorf("error finding device: %w", err)
 	}
 	provider, ok := device.(devices.NetworkInterceptorProvider)
 	if !ok {
-		return nil, fmt.Errorf("network interception is not supported on %s (%s)", device.ID(), device.Platform())
+		return nil, "", fmt.Errorf("network interception is not supported on %s (%s)", device.ID(), device.Platform())
 	}
-	return provider.NetworkInterceptor()
+	interceptor, err := provider.NetworkInterceptor()
+	return interceptor, device.ID(), err
+}
+
+// activeNetworkListeners holds the ids of devices with a running listener. The
+// in-app agent keeps one route set and one event queue, so a second listener
+// would replace the first one's routes, steal its events and, on exit, disable
+// interception under it.
+// ponytail: keyed by device, not app; a second listener on another app of the
+// same device is refused too.
+var activeNetworkListeners sync.Map
+
+// claimNetworkListener reserves deviceID for one listener; call release when done.
+func claimNetworkListener(deviceID string) (release func(), err error) {
+	if _, busy := activeNetworkListeners.LoadOrStore(deviceID, struct{}{}); busy {
+		return nil, fmt.Errorf("a network listener is already running on device %s", deviceID)
+	}
+	return func() { activeNetworkListeners.Delete(deviceID) }, nil
 }
 
 // ─── Commands ─────────────────────────────────────────────────
@@ -65,10 +93,15 @@ func networkInterceptor(deviceID string) (devices.NetworkInterceptable, error) {
 // Ctrl-C). On exit it disables interception, so any request still paused in the
 // app continues unchanged — the fail-open guarantee.
 func NetworkListenCommand(ctx context.Context, req NetworkListenRequest, notify func(any) error) *CommandResponse {
-	interceptor, err := networkInterceptor(req.DeviceID)
+	interceptor, deviceID, err := networkInterceptorForDevice(req.DeviceID)
 	if err != nil {
 		return NewErrorResponse(err)
 	}
+	release, err := claimNetworkListener(deviceID)
+	if err != nil {
+		return NewErrorResponse(err)
+	}
+	defer release()
 	if err := interceptor.NetworkEnable(req.Routes); err != nil {
 		return NewErrorResponse(fmt.Errorf("enable network interception: %w", err))
 	}
@@ -103,7 +136,7 @@ func NetworkContinueCommand(req NetworkContinueRequest) *CommandResponse {
 	if err != nil {
 		return NewErrorResponse(err)
 	}
-	params := map[string]any{"requestId": req.RequestID}
+	params := map[string]any{networkRequestIDParam: req.RequestID}
 	if req.URL != "" {
 		params["url"] = req.URL
 	}
@@ -131,7 +164,7 @@ func NetworkFulfillCommand(req NetworkFulfillRequest) *CommandResponse {
 	if err != nil {
 		return NewErrorResponse(err)
 	}
-	params := map[string]any{"requestId": req.RequestID, "status": req.Status}
+	params := map[string]any{networkRequestIDParam: req.RequestID, "status": req.Status}
 	if len(req.Headers) > 0 {
 		params["headers"] = req.Headers
 	}
@@ -153,7 +186,7 @@ func NetworkAbortCommand(req NetworkAbortRequest) *CommandResponse {
 	if err != nil {
 		return NewErrorResponse(err)
 	}
-	params := map[string]any{"requestId": req.RequestID}
+	params := map[string]any{networkRequestIDParam: req.RequestID}
 	if req.ErrorCode != "" {
 		params["errorCode"] = req.ErrorCode
 	}

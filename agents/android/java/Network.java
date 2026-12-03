@@ -19,7 +19,8 @@ final class Network {
 	private static final long REQUEST_TIMEOUT_MS = 60_000;
 	private static final long POLL_TIMEOUT_MS = 30_000;
 	private static final long POLL_GRACE_MS = 15_000;
-	private static final int MAX_EVENTS = 256;
+	// Bounds requests paused and not yet answered; past it, requests proceed unchanged.
+	private static final int MAX_PAUSED = 256;
 	private static final int MAX_BODY_BYTES = 256 * 1024;
 	private static final Object LOCK = new Object();
 	private static final AtomicLong IDS = new AtomicLong();
@@ -151,7 +152,7 @@ final class Network {
 	 */
 	static boolean shouldPause(String method, String url) {
 		synchronized (LOCK) {
-			return enabled && matchesLocked(url, method) && EVENTS.size() < MAX_EVENTS;
+			return enabled && matchesLocked(url, method) && PAUSED.size() < MAX_PAUSED;
 		}
 	}
 
@@ -160,7 +161,7 @@ final class Network {
 		Pause pause = new Pause();
 		String id;
 		synchronized (LOCK) {
-			if (!enabled || !matchesLocked(url, method) || EVENTS.size() >= MAX_EVENTS) {
+			if (!enabled || !matchesLocked(url, method) || PAUSED.size() >= MAX_PAUSED) {
 				return UNCHANGED;
 			}
 			id = Long.toString(IDS.incrementAndGet());
