@@ -381,7 +381,12 @@ test.describe('rpc methods against a live device', () => {
 		test.skip(!device, 'no device found');
 
 		const result = await rpcExpectResult('device.screenshot', {deviceId: device!.id, format: 'png'});
-		expect(Buffer.from(result.data, 'base64').length).toBeGreaterThan(64 * 1024);
+		// a png's size depends on what is on screen (a plain screen compresses to
+		// well under 64k), so check it is a real png with a plausible header instead
+		const png = Buffer.from(result.data, 'base64');
+		expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+		expect(png.readUInt32BE(16), 'png width').toBeGreaterThan(100);
+		expect(png.readUInt32BE(20), 'png height').toBeGreaterThan(100);
 	});
 
 	test('device.apps.list should return installed packages', async () => {
