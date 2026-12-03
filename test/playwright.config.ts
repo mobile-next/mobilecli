@@ -17,6 +17,6 @@ export default defineConfig<{}, DeviceTypeOptions>({
 		{name: 'android', testMatch: /android\.spec\.ts/, use: {deviceType: 'real'}},
 		{name: 'network-simulator', testMatch: /network\.spec\.ts/, use: {deviceType: 'simulator'}},
 		{name: 'network-emulator', testMatch: /network\.spec\.ts/, use: {deviceType: 'emulator'}},
-		{name: 'network-android', testMatch: /network\.spec\.ts/, use: {deviceType: 'real'}},
+		{name: 'network-real', testMatch: /network\.spec\.ts/, use: {deviceType: 'real'}},
 	],
 });
