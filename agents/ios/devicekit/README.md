@@ -75,6 +75,12 @@ make sim-zip
 
 Release builds use Xcode 27 and target iOS 15.0, the lowest Xcode 27 accepts. Agents built with older Xcode do not run on iOS 27 devices.
 
+To build for iOS 14 with an older Xcode that still accepts it, the `ipa-unsigned` and `sim-zip*` targets pass `IPHONEOS_DEPLOYMENT_TARGET` to `xcodebuild`:
+
+```bash
+make sim-zip IPHONEOS_DEPLOYMENT_TARGET=14.0
+```
+
 ## Quick Start
 
 Once the server is running at `127.0.0.1:12004`, make your first call:
