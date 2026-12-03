@@ -119,6 +119,10 @@ function findByText(deviceId: string, text: string): UIElement | undefined {
 	return dumpElements(deviceId).find(el => elementText(el) === text);
 }
 
+function screenTexts(deviceId: string): string[] {
+	return dumpElements(deviceId).map(elementText).filter(text => text !== '');
+}
+
 function tapButton(deviceId: string, text: string): void {
 	const el = findByText(deviceId, text);
 	if (!el) {
@@ -138,7 +142,8 @@ function readNetworkResult(deviceId: string): string {
 
 async function showNetworkScreen(deviceId: string, button: string): Promise<void> {
 	runMobilecli(['url', 'playground://network', '--device', deviceId]);
-	await eventually(() => !!findByText(deviceId, button), `network screen never showed "${button}"`).toBe(true);
+	// polls the texts on screen rather than a boolean, so a failure shows what was there instead
+	await eventually(() => screenTexts(deviceId), `network screen never showed "${button}"`).toContain(button);
 }
 
 // `network listen` streams one json object per line on stdout. this starts it,

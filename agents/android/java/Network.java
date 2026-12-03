@@ -81,6 +81,9 @@ final class Network {
 		if (next.isEmpty()) {
 			next.add(new Route(Pattern.compile(".*", Pattern.DOTALL), null));
 		}
+		// installed on first use, not on attach: the JVMTI breakpoint it sets slows
+		// the whole app down, which every other agent feature would pay for
+		OkHttpHook.install();
 		synchronized (LOCK) {
 			releaseAllLocked();
 			EVENTS.clear();
