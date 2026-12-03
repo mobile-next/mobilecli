@@ -1,11 +1,11 @@
 import {test, expect} from './fixtures';
-import {execFileSync, spawn, type ChildProcessWithoutNullStreams} from 'child_process';
+import {execFileSync, spawn, spawnSync, type ChildProcessWithoutNullStreams} from 'child_process';
 import * as path from 'path';
 import {coverageEnv} from './coverage';
 import {eventually} from './poll';
 import {flattenElements} from './webview';
 import type {UIElement, UIDumpResponse} from './types';
-import {downloadPlayground, PLAYGROUND_PACKAGE} from './playground';
+import {downloadPlayground} from './playground';
 
 const mobilecliBinary = path.join(__dirname, '..', 'mobilecli');
 
@@ -142,6 +142,14 @@ function startListening(deviceId: string, pauses: string[]): {events: PausedEven
 	return {events, stop};
 }
 
+// runs a second `network listen` to completion (it is expected to be refused
+// right away) and returns everything it printed.
+function secondListenerOutput(deviceId: string): string {
+	const result = spawnSync(mobilecliBinary, ['network', 'listen', '--device', deviceId, '--pause', '**/todos/**'],
+		{encoding: 'utf8', env: coverageEnv(), timeout: 15000});
+	return `${result.stdout}${result.stderr}`;
+}
+
 async function tapUntilPaused(deviceId: string, button: string, events: PausedEvent[]): Promise<PausedEvent> {
 	const previousCount = events.length;
 	const deadline = Date.now() + 20000;
@@ -183,14 +191,27 @@ for (const platform of ['android', 'ios'] as const) {
 				'network screen never appeared').toBe(true);
 
 			const listener = startListening(device!.id, [`**/todos/**`]);
-			tapButton(device!.id, GET_BUTTON[platform]);
+			try {
+				// only the in-app agent emits paused events, so one arriving proves
+				// injection + port-forward + rpc relay + streaming all work.
+				const event = await tapUntilPaused(device!.id, GET_BUTTON[platform], listener.events);
+				expect(event.type).toBe('paused');
+			} finally {
+				await listener.stop();
+			}
+		});
 
-			// once the agent implements network.*, this becomes a paused event (see the
-			// skipped interception suite). until then it must at least reach the agent,
-			// proving injection + port-forward + rpc relay + streaming all work.
-			await eventually(() => listener.events.length > 0 || agentWasReached(device!.id),
-				'listen never reached the in-app agent').toBe(true);
-			await listener.stop();
+		test('a second listener on the same device is refused', async () => {
+			test.skip(!device, `no ${platform} device`);
+			openNetworkScreen(device!.id);
+			await eventually(() => !!findByText(device!.id, GET_BUTTON[platform]), 'no screen').toBe(true);
+			const listener = startListening(device!.id, ['**/todos/**']);
+			try {
+				await tapUntilPaused(device!.id, GET_BUTTON[platform], listener.events);
+				expect(secondListenerOutput(device!.id)).toContain('already running');
+			} finally {
+				await listener.stop();
+			}
 		});
 
 		// ── interception acceptance for both in-app agents ──
@@ -201,44 +222,48 @@ for (const platform of ['android', 'ios'] as const) {
 				await eventually(() => !!findByText(device!.id, GET_BUTTON[platform]), 'no screen').toBe(true);
 
 				const listener = startListening(device!.id, ['**/todos/**']);
-				tapButton(device!.id, GET_BUTTON[platform]);
-				await eventually(() => listener.events.length, 'no paused request').toBeGreaterThan(0);
-
-				runMobilecli(['network', 'fulfill', '--device', device!.id,
-					'--id', listener.events[0].requestId, '--status', '200', '--body', '{"mocked":true}']);
-
-				await eventually(() => readNetworkResult(device!.id), 'mocked body never shown')
-					.toContain('mocked');
-				await listener.stop();
+				try {
+					const event = await tapUntilPaused(device!.id, GET_BUTTON[platform], listener.events);
+					runMobilecli(['network', 'fulfill', '--device', device!.id,
+						'--id', event.requestId, '--status', '200', '--body', '{"mocked":true}']);
+					await eventually(() => readNetworkResult(device!.id), 'mocked body never shown')
+						.toContain('mocked');
+				} finally {
+					await listener.stop();
+				}
 			});
 
 			test('abort makes the request fail in the app', async () => {
 				test.skip(!device, `no ${platform} device`);
 				openNetworkScreen(device!.id);
+				await eventually(() => !!findByText(device!.id, GET_BUTTON[platform]), 'no screen').toBe(true);
 				const listener = startListening(device!.id, ['**/todos/**']);
-				tapButton(device!.id, GET_BUTTON[platform]);
-				await eventually(() => listener.events.length, 'no paused request').toBeGreaterThan(0);
-
-				runMobilecli(['network', 'abort', '--device', device!.id,
-					'--id', listener.events[0].requestId, '--error', 'failed']);
-
-				await eventually(() => readNetworkResult(device!.id), 'request did not fail')
-					.toContain('error');
-				await listener.stop();
+				try {
+					const event = await tapUntilPaused(device!.id, GET_BUTTON[platform], listener.events);
+					runMobilecli(['network', 'abort', '--device', device!.id,
+						'--id', event.requestId, '--error', 'failed']);
+					await eventually(() => readNetworkResult(device!.id), 'request did not fail')
+						.toContain('error');
+				} finally {
+					await listener.stop();
+				}
 			});
 
 			test('continue lets the real response through unchanged', async () => {
 				test.skip(!device, `no ${platform} device`);
 				openNetworkScreen(device!.id);
+				await eventually(() => !!findByText(device!.id, GET_BUTTON[platform]), 'no screen').toBe(true);
 				const listener = startListening(device!.id, ['**/todos/**']);
-				tapButton(device!.id, GET_BUTTON[platform]);
-				await eventually(() => listener.events.length, 'no paused request').toBeGreaterThan(0);
-
-				runMobilecli(['network', 'continue', '--device', device!.id, '--id', listener.events[0].requestId]);
-
-				await eventually(() => readNetworkResult(device!.id), 'real response never arrived')
-					.toContain('200');
-				await listener.stop();
+				try {
+					const event = await tapUntilPaused(device!.id, GET_BUTTON[platform], listener.events);
+					// exercises the header-override path (merged into, not replacing, the headers)
+					runMobilecli(['network', 'continue', '--device', device!.id, '--id', event.requestId,
+						'--header', 'X-Mobilecli-Test=1']);
+					await eventually(() => readNetworkResult(device!.id), 'real response never arrived')
+						.toContain('200');
+				} finally {
+					await listener.stop();
+				}
 			});
 
 			test('iOS URLSession and Alamofire HTTP and HTTPS requests can be fulfilled', async () => {
@@ -255,11 +280,7 @@ for (const platform of ['android', 'ios'] as const) {
 						'Alamofire HTTP GET',
 					];
 					for (const [index, button] of buttons.entries()) {
-						const previousCount = listener.events.length;
-						tapButton(device!.id, button);
-						await eventually(() => listener.events.length, `${button} was not paused`)
-							.toBeGreaterThan(previousCount);
-						const event = listener.events[previousCount];
+						const event = await tapUntilPaused(device!.id, button, listener.events);
 						const marker = `mock-${index}`;
 						const response = runMobilecliJson(['network', 'fulfill', '--device', device!.id,
 							'--id', event.requestId, '--status', '200', '--body', marker]);
@@ -290,9 +311,11 @@ for (const platform of ['android', 'ios'] as const) {
 				test.skip(platform !== 'ios' || !device, 'requires the iOS simulator playground');
 				openNetworkScreen(device!.id);
 				const listener = startListening(device!.id, ['**/todos/**']);
-				tapButton(device!.id, 'Alamofire HTTPS GET');
-				await eventually(() => listener.events.length, 'request was not paused').toBeGreaterThan(0);
-				await listener.stop();
+				try {
+					await tapUntilPaused(device!.id, 'Alamofire HTTPS GET', listener.events);
+				} finally {
+					await listener.stop();
+				}
 				await eventually(() => readNetworkResult(device!.id), 'request stayed paused after disconnect')
 					.toContain('alamofire HTTPS GET 200');
 			});
@@ -302,9 +325,7 @@ for (const platform of ['android', 'ios'] as const) {
 				openNetworkScreen(device!.id);
 				const listener = startListening(device!.id, ['POST **/posts']);
 				try {
-					tapButton(device!.id, 'URLSession.shared POST');
-					await eventually(() => listener.events.length, 'POST was not paused').toBeGreaterThan(0);
-					const event = listener.events[0];
+					const event = await tapUntilPaused(device!.id, 'URLSession.shared POST', listener.events);
 					expect(event.method).toBe('POST');
 					expect(Buffer.from(event.body ?? '', 'base64').toString()).toContain('playground');
 					runMobilecli(['network', 'continue', '--device', device!.id,
@@ -351,17 +372,4 @@ for (const platform of ['android', 'ios'] as const) {
 			});
 		});
 	});
-}
-
-// agentWasReached returns true when the foreground app is the debuggable
-// playground, i.e. `network listen` had an agent to talk to. the "method not
-// found: network.enable" error that listen prints today is itself proof it
-// reached the agent; this is the positive-signal companion to that.
-function agentWasReached(deviceId: string): boolean {
-	try {
-		const fg = runMobilecliJson(['apps', 'foreground', '--device', deviceId]);
-		return (fg?.data?.packageName ?? fg?.data?.bundleIdentifier) === PLAYGROUND_PACKAGE;
-	} catch {
-		return false;
-	}
 }

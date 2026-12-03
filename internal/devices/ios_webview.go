@@ -147,7 +147,9 @@ const lldbTimeout = 30 * time.Second
 // stays loaded until the app exits. Loading another copy into that process
 // would run its constructor and URLSession swizzles a second time.
 func findRunningSimulatorAgent(pid int) (int, bool) {
-	out, err := exec.Command("lsof", "-nP", "-a", "-p", strconv.Itoa(pid), "-iTCP").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "lsof", "-nP", "-a", "-p", strconv.Itoa(pid), "-iTCP").Output()
 	if err != nil {
 		return 0, false
 	}

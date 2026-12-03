@@ -76,7 +76,13 @@ final class OkHttpHook {
 			return call(chain, "proceed", request);
 		}
 		JSONObject headers = headersToJson(call(request, "headers"));
-		Network.Verdict verdict = Network.await(method, url, headers, requestBodyBytes(request));
+		byte[] body = requestBodyBytes(request);
+		if (body != null) {
+			// Capturing consumed the body with writeTo; a stream-backed body that does
+			// not declare isOneShot would then send nothing. Send the captured bytes.
+			request = withBody(request, body);
+		}
+		Network.Verdict verdict = Network.await(method, url, headers, body);
 		switch (verdict.action) {
 			case "fulfill":
 				return failOpenToIO(request, verdict, true);
@@ -155,21 +161,33 @@ final class OkHttpHook {
 		}
 	}
 
+	private static Object withBody(Object request, byte[] bytes) {
+		try {
+			Object original = call(request, "body");
+			Object body = responseBody(request, bytes, true, call(original, "contentType"));
+			Object builder = call(request, "newBuilder");
+			call(builder, "method", call(request, "method"), body);
+			return call(builder, "build");
+		} catch (Throwable e) {
+			Log.w(TAG, "could not replace captured request body", e);
+			return request;
+		}
+	}
+
 	private static Object overrideRequest(Object request, JSONObject params) throws Throwable {
 		Object builder = call(request, "newBuilder");
 		if (params.has("url")) {
 			call(builder, "url", params.getString("url"));
 		}
 		if (params.has("headers")) {
+			// Request.Builder.header replaces a same-named header (case-insensitive)
+			// and keeps the rest, so an override never drops e.g. Authorization.
 			JSONObject headers = params.getJSONObject("headers");
-			Object headerBuilder = Class.forName("okhttp3.Headers$Builder", true,
-				request.getClass().getClassLoader()).getConstructor().newInstance();
 			Iterator<String> names = headers.keys();
 			while (names.hasNext()) {
 				String name = names.next();
-				call(headerBuilder, "add", name, headers.getString(name));
+				call(builder, "header", name, headers.getString(name));
 			}
-			call(builder, "headers", call(headerBuilder, "build"));
 		}
 		String method = params.optString("method", (String) call(request, "method"));
 		Object body = call(request, "body");

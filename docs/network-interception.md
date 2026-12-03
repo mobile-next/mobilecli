@@ -68,6 +68,15 @@ Bodies are base64 in both directions. A paused/response body larger than the
 agent's cap (256 KiB) is truncated in the event (with `bodyTruncated: true`) but
 never truncated in the app itself.
 
+`continue` header overrides are merged into the request's existing headers:
+a same-named header (case-insensitive) is replaced, every other header is kept.
+
+At most 256 requests are paused at once per app; past that, matching requests
+proceed unchanged until some are answered.
+
+Only one `listen` runs per device at a time; a second one is refused, because
+the in-app agent keeps a single route set and event queue.
+
 ### Event shapes
 
 ```jsonc
@@ -96,6 +105,12 @@ restricts to a method. Repeat `--pause` for multiple routes.
 
 - **Phase 1 (this doc):** pause + continue/fulfill/abort on Android (OkHttp) and
   iOS (URLSession), on the iOS simulator and real `get-task-allow` devices.
+- **iOS `continue` limits:** a continued request is re-sent from a session the
+  agent owns, using the app's shared cookie store and credentials. A session
+  with a private cookie store, or custom auth / server-trust (certificate
+  pinning) delegate callbacks, does not apply to the re-sent request. Responses
+  are relayed as they arrive (streaming works) and redirects go back to the
+  app's session.
 - **Phase 2:** capture-only events, response-stage interception, HAR recording,
   `HttpURLConnection`, webviews via CDP Fetch.
 
