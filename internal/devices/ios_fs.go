@@ -1,8 +1,6 @@
 package devices
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -280,42 +278,12 @@ func afcPush(fs afcFS, localPath, remotePath string) error {
 	}
 	defer func() { _ = src.Close() }()
 
-	if _, exists := afcExists(fs, remote); !exists {
-		// Nothing to protect: write in place, but never leave a truncated file behind.
-		if err := afcCopyTo(fs, src, remote, st.Size()); err != nil {
-			_ = fs.Remove(remote)
-			return err
-		}
-		return nil
-	}
-
-	// AFC has no rename (go-ios does not expose one), so an atomic replace is not
-	// possible. Instead the new content is staged next to the destination and
-	// verified first; the existing file is only touched once the complete new
-	// content is on the device. A crash can leave the dot-prefixed staging file
-	// behind, which is why every failure path removes it.
-	stage, err := afcStageName(remote)
-	if err != nil {
-		return err
-	}
-	if err := afcCopyTo(fs, src, stage, st.Size()); err != nil {
-		_ = fs.Remove(stage)
-		return err
-	}
-	if err := fs.Remove(remote); err != nil {
-		_ = fs.Remove(stage)
-		return fmt.Errorf("replace remote file: remove old: %w", err)
-	}
-	staged, err := fs.OpenRead(stage)
-	if err != nil {
-		return fmt.Errorf("replace remote file: the new content is kept at %s: %w", stage, err)
-	}
-	defer func() { _ = staged.Close() }()
-	if err := afcCopyTo(fs, staged, remote, st.Size()); err != nil {
+	// AFC has no rename, so an overwrite cannot be atomic. Like adb push and the
+	// simulator, write in place, and never leave a truncated file behind.
+	if err := afcCopyTo(fs, src, remote, st.Size()); err != nil {
 		_ = fs.Remove(remote)
-		return fmt.Errorf("replace remote file: the new content is kept at %s: %w", stage, err)
+		return err
 	}
-	_ = fs.Remove(stage)
 	return nil
 }
 
@@ -343,15 +311,6 @@ func afcCopyTo(fs afcFS, r io.Reader, remote string, size int64) error {
 		return fmt.Errorf("remote size %d does not match local size %d", info.Size, size)
 	}
 	return nil
-}
-
-// afcStageName returns a sibling staging path ".<base>.mobilecli-<hex>.tmp".
-func afcStageName(remote string) (string, error) {
-	var b [4]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", fmt.Errorf("staging name: %w", err)
-	}
-	return path.Join(path.Dir(remote), fmt.Sprintf(".%s.mobilecli-%s.tmp", path.Base(remote), hex.EncodeToString(b[:]))), nil
 }
 
 // afcPull copies the remote regular file to local. If local is an existing
