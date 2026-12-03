@@ -3,9 +3,39 @@ import {execFileSync, spawn, spawnSync, type ChildProcessWithoutNullStreams} fro
 import * as path from 'path';
 import {coverageEnv} from './coverage';
 import {eventually} from './poll';
-import {flattenElements} from './webview';
+import {centerOf, flattenElements} from './webview';
+import {expectErrorEnvelope} from './shapes';
 import type {UIElement, UIDumpResponse} from './types';
 import {downloadPlayground} from './playground';
+
+type Device = {id: string; platform: string};
+
+// one paused request as emitted by `network listen` (see docs/network-interception.md)
+type PausedEvent = {
+	type: string;
+	requestId: string;
+	method: string;
+	url: string;
+	body?: string | null;
+};
+
+// a running `network listen`: the paused events seen so far, what the process
+// printed if it exited on its own, and stop() to end it.
+type Listener = {
+	events: PausedEvent[];
+	exitOutput: () => string | null;
+	stop: () => Promise<void>;
+};
+
+// the json envelope every mobilecli command prints
+type CommandEnvelope = {
+	status: string;
+	error?: string;
+	data?: unknown;
+};
+
+// execFileSync throws an Error that still carries the child's stdout
+type FailedCommand = Error & {stdout: string};
 
 const mobilecliBinary = path.join(__dirname, '..', 'mobilecli');
 
@@ -22,16 +52,7 @@ const GET_BUTTON: Record<string, string> = {
 // regardless of status or body
 const RESULT_PREFIXES = ['okhttp', 'urlconnection', 'shared', 'custom', 'session', 'alamofire'];
 
-type Device = {id: string; platform: string};
-
-// one paused request as emitted by `network listen` (see docs/network-interception.md)
-type PausedEvent = {
-	type: string;
-	requestId: string;
-	method: string;
-	url: string;
-	body?: string | null;
-};
+const TODOS = '**/todos/**';
 
 function firstDeviceOfType(deviceType: string): Device | null {
 	try {
@@ -56,27 +77,31 @@ function runMobilecli(args: string[]): string {
 	return execFileSync(mobilecliBinary, args, {encoding: 'utf8', env: coverageEnv()});
 }
 
+function isFailedCommand(error: unknown): error is FailedCommand {
+	return error instanceof Error && typeof Reflect.get(error, 'stdout') === 'string';
+}
+
 // a command that returns an error envelope exits non-zero, so execFileSync
 // throws even though it printed valid json on stdout; recover that stdout.
-function runMobilecliJson(args: string[]): any {
+function runMobilecliJson(args: string[]): CommandEnvelope {
 	try {
 		return JSON.parse(runMobilecli(args));
 	} catch (error: unknown) {
-		const stdout = (error as {stdout?: string}).stdout ?? '';
-		if (stdout.trim() === '') throw error;
-		return JSON.parse(stdout);
+		if (!isFailedCommand(error) || error.stdout.trim() === '') {
+			throw error;
+		}
+		return JSON.parse(error.stdout);
 	}
 }
 
 // the text/label/name/value of an element, so one matcher works on both the
 // android dump (text) and the ios dump (label/name)
 function elementText(el: UIElement): string {
-	const anyEl = el as unknown as Record<string, string | undefined>;
-	return anyEl.text || anyEl.label || anyEl.name || anyEl.value || '';
+	return el.text || el.label || el.name || el.value || '';
 }
 
 function dumpElements(deviceId: string): UIElement[] {
-	const dump: UIDumpResponse = runMobilecliJson(['dump', 'ui', '--device', deviceId]);
+	const dump: UIDumpResponse = JSON.parse(runMobilecli(['dump', 'ui', '--device', deviceId]));
 	return flattenElements(dump.data.elements);
 }
 
@@ -89,8 +114,8 @@ function tapButton(deviceId: string, text: string): void {
 	if (!el) {
 		throw new Error(`button "${text}" not found`);
 	}
-	const {x, y, width, height} = el.rect;
-	runMobilecli(['io', 'tap', `${Math.round(x + width / 2)},${Math.round(y + height / 2)}`, '--device', deviceId]);
+	const {x, y} = centerOf(el);
+	runMobilecli(['io', 'tap', `${x},${y}`, '--device', deviceId]);
 }
 
 // the on-screen outcome line, once the request has resolved (e.g.
@@ -101,16 +126,16 @@ function readNetworkResult(deviceId: string): string {
 	return el ? elementText(el) : '';
 }
 
-function openNetworkScreen(deviceId: string): void {
+async function showNetworkScreen(deviceId: string, button: string): Promise<void> {
 	runMobilecli(['url', 'playground://network', '--device', deviceId]);
+	await eventually(() => !!findByText(deviceId, button), `network screen never showed "${button}"`).toBe(true);
 }
 
 // `network listen` streams one json object per line on stdout. this starts it,
-// parses paused events as they arrive, and hands back the collected list plus a
-// stop() that ends the stream (releasing anything still paused). the daemon
-// releases the previous test's listener asynchronously after it exits, so a
-// refusal ("already running") is retried for a few seconds.
-function startListening(deviceId: string, pauses: string[]): {events: PausedEvent[]; stop: () => Promise<void>} {
+// parses paused events as they arrive, and remembers what it printed if it exits
+// on its own. the daemon releases the previous test's listener asynchronously
+// after that one exits, so a refusal ("already running") is retried briefly.
+function startListening(deviceId: string, pauses: string[]): Listener {
 	const args = ['network', 'listen', '--device', deviceId];
 	for (const p of pauses) {
 		args.push('--pause', p);
@@ -118,9 +143,11 @@ function startListening(deviceId: string, pauses: string[]): {events: PausedEven
 	const events: PausedEvent[] = [];
 	const retryUntil = Date.now() + 10000;
 	let stopped = false;
+	let exited: string | null = null;
 	let child: ChildProcessWithoutNullStreams;
 
 	const launch = (): void => {
+		exited = null;
 		child = spawn(mobilecliBinary, args, {env: coverageEnv()});
 		let output = '';
 		let buffer = '';
@@ -134,21 +161,27 @@ function startListening(deviceId: string, pauses: string[]): {events: PausedEven
 			while ((newline = buffer.indexOf('\n')) !== -1) {
 				const line = buffer.slice(0, newline).trim();
 				buffer = buffer.slice(newline + 1);
-				if (!line) continue;
-				try {
+				if (line.startsWith('{')) {
 					const parsed = JSON.parse(line);
-					if (parsed.type === 'paused') events.push(parsed);
-				} catch {
-					// a non-event line (e.g. an error envelope) is left for the caller's assertions
+					if (parsed.type === 'paused') {
+						events.push(parsed);
+					}
 				}
 			}
 		});
-		child.on('close', () => {
-			if (!stopped && output.includes('already running') && Date.now() < retryUntil) {
-				setTimeout(() => {
-					if (!stopped) launch();
-				}, 500);
+		child.on('close', code => {
+			if (stopped) {
+				return;
 			}
+			if (output.includes('already running') && Date.now() < retryUntil) {
+				setTimeout(() => {
+					if (!stopped) {
+						launch();
+					}
+				}, 500);
+				return;
+			}
+			exited = `exit ${code}: ${output.trim()}`;
 		});
 	};
 	launch();
@@ -162,26 +195,53 @@ function startListening(deviceId: string, pauses: string[]): {events: PausedEven
 		child.on('close', () => resolve());
 		child.kill('SIGINT');
 	});
-	return {events, stop};
+	return {events, exitOutput: () => exited, stop};
+}
+
+// runs the body with a listener on the device, always stopping it afterwards so
+// nothing stays paused into the next test.
+async function withListener(deviceId: string, pauses: string[], body: (listener: Listener) => Promise<void>): Promise<void> {
+	const listener = startListening(deviceId, pauses);
+	try {
+		await body(listener);
+	} finally {
+		await listener.stop();
+	}
+}
+
+// taps the button until the listener reports a new paused request; the first tap
+// can land before the listener has enabled interception.
+async function pauseByTapping(deviceId: string, button: string, listener: Listener): Promise<PausedEvent> {
+	const previousCount = listener.events.length;
+	const deadline = Date.now() + 20000;
+	while (Date.now() < deadline) {
+		const exited = listener.exitOutput();
+		if (exited !== null) {
+			throw new Error(`network listen exited before ${button} paused (${exited})`);
+		}
+		tapButton(deviceId, button);
+		await new Promise(resolve => setTimeout(resolve, 800));
+		if (listener.events.length > previousCount) {
+			return listener.events[previousCount];
+		}
+	}
+	throw new Error(`${button} did not pause within 20 seconds`);
 }
 
 // runs a second `network listen` to completion (it is expected to be refused
 // right away) and returns everything it printed.
 function secondListenerOutput(deviceId: string): string {
-	const result = spawnSync(mobilecliBinary, ['network', 'listen', '--device', deviceId, '--pause', '**/todos/**'],
+	const result = spawnSync(mobilecliBinary, ['network', 'listen', '--device', deviceId, '--pause', TODOS],
 		{encoding: 'utf8', env: coverageEnv(), timeout: 15000});
 	return `${result.stdout}${result.stderr}`;
 }
 
-async function tapUntilPaused(deviceId: string, button: string, events: PausedEvent[]): Promise<PausedEvent> {
-	const previousCount = events.length;
-	const deadline = Date.now() + 20000;
-	while (Date.now() < deadline) {
-		tapButton(deviceId, button);
-		await new Promise(resolve => setTimeout(resolve, 800));
-		if (events.length > previousCount) return events[previousCount];
-	}
-	throw new Error(`${button} did not pause within 20 seconds`);
+function fulfill(deviceId: string, event: PausedEvent, body: string): void {
+	runMobilecli(['network', 'fulfill', '--device', deviceId, '--id', event.requestId, '--status', '200', '--body', body]);
+}
+
+async function expectResultToContain(deviceId: string, text: string): Promise<void> {
+	await eventually(() => readNetworkResult(deviceId), `app never showed "${text}"`).toContain(text);
 }
 
 for (const platform of ['android', 'ios'] as const) {
@@ -190,111 +250,86 @@ for (const platform of ['android', 'ios'] as const) {
 
 		test.beforeAll(async ({deviceType}) => {
 			device = firstDeviceOfType(deviceType);
-			if (device && device.platform !== platform) device = null;
+			if (device && device.platform !== platform) {
+				device = null;
+			}
 			if (device) {
 				await downloadPlayground(platform);
 			}
 		});
 
-		// ── host contract: these hold today, with or without the in-app agent ──
+		// skips the test unless a device of this platform is attached
+		function deviceOrSkip(onlyOn?: 'ios'): string {
+			if (!device || (onlyOn !== undefined && platform !== onlyOn)) {
+				test.skip(true, `no ${onlyOn ?? platform} device`);
+				throw new Error('unreachable: test.skip throws');
+			}
+			return device.id;
+		}
 
 		test('continue/fulfill/abort require a requestId', () => {
-			test.skip(!device, `no ${platform} device`);
+			const id = deviceOrSkip();
 			for (const action of ['continue', 'fulfill', 'abort']) {
-				const envelope = runMobilecliJson(['network', action, '--device', device!.id, '--id', '']);
-				expect(envelope.status).toBe('error');
-				expect(envelope.error).toContain('requestId is required');
+				const error = expectErrorEnvelope(runMobilecliJson(['network', action, '--device', id, '--id', '']));
+				expect(error).toContain('requestId is required');
 			}
 		});
 
 		test('listen attaches to a debuggable app and reaches its in-app agent', async () => {
-			test.skip(!device, `no ${platform} device`);
-			openNetworkScreen(device!.id);
-			await eventually(() => !!findByText(device!.id, GET_BUTTON[platform]),
-				'network screen never appeared').toBe(true);
-
-			const listener = startListening(device!.id, [`**/todos/**`]);
-			try {
+			const id = deviceOrSkip();
+			await showNetworkScreen(id, GET_BUTTON[platform]);
+			await withListener(id, [TODOS], async listener => {
 				// only the in-app agent emits paused events, so one arriving proves
 				// injection + port-forward + rpc relay + streaming all work.
-				const event = await tapUntilPaused(device!.id, GET_BUTTON[platform], listener.events);
+				const event = await pauseByTapping(id, GET_BUTTON[platform], listener);
 				expect(event.type).toBe('paused');
-			} finally {
-				await listener.stop();
-			}
+			});
 		});
 
 		test('a second listener on the same device is refused', async () => {
-			test.skip(!device, `no ${platform} device`);
-			openNetworkScreen(device!.id);
-			await eventually(() => !!findByText(device!.id, GET_BUTTON[platform]), 'no screen').toBe(true);
-			const listener = startListening(device!.id, ['**/todos/**']);
-			try {
-				await tapUntilPaused(device!.id, GET_BUTTON[platform], listener.events);
-				expect(secondListenerOutput(device!.id)).toContain('already running');
-			} finally {
-				await listener.stop();
-			}
+			const id = deviceOrSkip();
+			await showNetworkScreen(id, GET_BUTTON[platform]);
+			await withListener(id, [TODOS], async listener => {
+				await pauseByTapping(id, GET_BUTTON[platform], listener);
+				expect(secondListenerOutput(id)).toContain('already running');
+			});
 		});
 
-		// ── interception acceptance for both in-app agents ──
 		test.describe('interception', () => {
 			test('fulfill replaces the response the app receives', async () => {
-				test.skip(!device, `no ${platform} device`);
-				openNetworkScreen(device!.id);
-				await eventually(() => !!findByText(device!.id, GET_BUTTON[platform]), 'no screen').toBe(true);
-
-				const listener = startListening(device!.id, ['**/todos/**']);
-				try {
-					const event = await tapUntilPaused(device!.id, GET_BUTTON[platform], listener.events);
-					runMobilecli(['network', 'fulfill', '--device', device!.id,
-						'--id', event.requestId, '--status', '200', '--body', '{"mocked":true}']);
-					await eventually(() => readNetworkResult(device!.id), 'mocked body never shown')
-						.toContain('mocked');
-				} finally {
-					await listener.stop();
-				}
+				const id = deviceOrSkip();
+				await showNetworkScreen(id, GET_BUTTON[platform]);
+				await withListener(id, [TODOS], async listener => {
+					fulfill(id, await pauseByTapping(id, GET_BUTTON[platform], listener), '{"mocked":true}');
+					await expectResultToContain(id, 'mocked');
+				});
 			});
 
 			test('abort makes the request fail in the app', async () => {
-				test.skip(!device, `no ${platform} device`);
-				openNetworkScreen(device!.id);
-				await eventually(() => !!findByText(device!.id, GET_BUTTON[platform]), 'no screen').toBe(true);
-				const listener = startListening(device!.id, ['**/todos/**']);
-				try {
-					const event = await tapUntilPaused(device!.id, GET_BUTTON[platform], listener.events);
-					runMobilecli(['network', 'abort', '--device', device!.id,
-						'--id', event.requestId, '--error', 'failed']);
-					await eventually(() => readNetworkResult(device!.id), 'request did not fail')
-						.toContain('error');
-				} finally {
-					await listener.stop();
-				}
+				const id = deviceOrSkip();
+				await showNetworkScreen(id, GET_BUTTON[platform]);
+				await withListener(id, [TODOS], async listener => {
+					const event = await pauseByTapping(id, GET_BUTTON[platform], listener);
+					runMobilecli(['network', 'abort', '--device', id, '--id', event.requestId, '--error', 'failed']);
+					await expectResultToContain(id, 'error');
+				});
 			});
 
-			test('continue lets the real response through unchanged', async () => {
-				test.skip(!device, `no ${platform} device`);
-				openNetworkScreen(device!.id);
-				await eventually(() => !!findByText(device!.id, GET_BUTTON[platform]), 'no screen').toBe(true);
-				const listener = startListening(device!.id, ['**/todos/**']);
-				try {
-					const event = await tapUntilPaused(device!.id, GET_BUTTON[platform], listener.events);
-					// exercises the header-override path (merged into, not replacing, the headers)
-					runMobilecli(['network', 'continue', '--device', device!.id, '--id', event.requestId,
+			test('continue with a header override lets the real response through', async () => {
+				const id = deviceOrSkip();
+				await showNetworkScreen(id, GET_BUTTON[platform]);
+				await withListener(id, [TODOS], async listener => {
+					const event = await pauseByTapping(id, GET_BUTTON[platform], listener);
+					runMobilecli(['network', 'continue', '--device', id, '--id', event.requestId,
 						'--header', 'X-Mobilecli-Test=1']);
-					await eventually(() => readNetworkResult(device!.id), 'real response never arrived')
-						.toContain('200');
-				} finally {
-					await listener.stop();
-				}
+					await expectResultToContain(id, '200');
+				});
 			});
 
 			test('iOS URLSession and Alamofire HTTP and HTTPS requests can be fulfilled', async () => {
-				test.skip(platform !== 'ios' || !device, 'requires the iOS simulator playground');
-				openNetworkScreen(device!.id);
-				await eventually(() => !!findByText(device!.id, 'Alamofire HTTP GET'), 'no network screen').toBe(true);
-				const listener = startListening(device!.id, ['**/todos/**']);
-				try {
+				const id = deviceOrSkip('ios');
+				await showNetworkScreen(id, 'Alamofire HTTP GET');
+				await withListener(id, [TODOS], async listener => {
 					const buttons = [
 						'URLSession.shared GET',
 						'URLSession HTTP GET',
@@ -303,95 +338,67 @@ for (const platform of ['android', 'ios'] as const) {
 						'Alamofire HTTP GET',
 					];
 					for (const [index, button] of buttons.entries()) {
-						const event = await tapUntilPaused(device!.id, button, listener.events);
 						const marker = `mock-${index}`;
-						const response = runMobilecliJson(['network', 'fulfill', '--device', device!.id,
+						const event = await pauseByTapping(id, button, listener);
+						const response = runMobilecliJson(['network', 'fulfill', '--device', id,
 							'--id', event.requestId, '--status', '200', '--body', marker]);
 						expect(response.status).toBe('ok');
-						await eventually(() => readNetworkResult(device!.id), `${button} did not show ${marker}`)
-							.toContain(marker);
+						await expectResultToContain(id, marker);
 					}
-				} finally {
-					await listener.stop();
-				}
+				});
 			});
 
 			test('iOS unmatched requests proceed without an event', async () => {
-				test.skip(platform !== 'ios' || !device, 'requires the iOS simulator playground');
-				openNetworkScreen(device!.id);
-				const listener = startListening(device!.id, ['**/never-match/**']);
-				try {
-					tapButton(device!.id, 'Alamofire HTTPS GET');
-					await eventually(() => readNetworkResult(device!.id), 'unmatched request did not complete')
-						.toContain('alamofire HTTPS GET 200');
+				const id = deviceOrSkip('ios');
+				await showNetworkScreen(id, 'Alamofire HTTPS GET');
+				await withListener(id, ['**/never-match/**'], async listener => {
+					tapButton(id, 'Alamofire HTTPS GET');
+					await expectResultToContain(id, 'alamofire HTTPS GET 200');
 					expect(listener.events).toHaveLength(0);
-				} finally {
-					await listener.stop();
-				}
+				});
 			});
 
 			test('iOS listener exit releases a paused request unchanged', async () => {
-				test.skip(platform !== 'ios' || !device, 'requires the iOS simulator playground');
-				openNetworkScreen(device!.id);
-				const listener = startListening(device!.id, ['**/todos/**']);
-				try {
-					await tapUntilPaused(device!.id, 'Alamofire HTTPS GET', listener.events);
-				} finally {
-					await listener.stop();
-				}
-				await eventually(() => readNetworkResult(device!.id), 'request stayed paused after disconnect')
-					.toContain('alamofire HTTPS GET 200');
+				const id = deviceOrSkip('ios');
+				await showNetworkScreen(id, 'Alamofire HTTPS GET');
+				await withListener(id, [TODOS], async listener => {
+					await pauseByTapping(id, 'Alamofire HTTPS GET', listener);
+				});
+				await expectResultToContain(id, 'alamofire HTTPS GET 200');
 			});
 
 			test('iOS POST body is captured and can be replaced on continue', async () => {
-				test.skip(platform !== 'ios' || !device, 'requires the iOS simulator playground');
-				openNetworkScreen(device!.id);
-				const listener = startListening(device!.id, ['POST **/posts']);
-				try {
-					const event = await tapUntilPaused(device!.id, 'URLSession.shared POST', listener.events);
+				const id = deviceOrSkip('ios');
+				await showNetworkScreen(id, 'URLSession.shared POST');
+				await withListener(id, ['POST **/posts'], async listener => {
+					const event = await pauseByTapping(id, 'URLSession.shared POST', listener);
 					expect(event.method).toBe('POST');
 					expect(Buffer.from(event.body ?? '', 'base64').toString()).toContain('playground');
-					runMobilecli(['network', 'continue', '--device', device!.id,
+					runMobilecli(['network', 'continue', '--device', id,
 						'--id', event.requestId, '--body', '{"title":"overridden","body":"ok","userId":2}']);
-					await eventually(() => readNetworkResult(device!.id), 'POST override did not arrive')
-						.toContain('overridden');
-				} finally {
-					await listener.stop();
-				}
+					await expectResultToContain(id, 'overridden');
+				});
 			});
 
 			test('iOS agent is reused after the daemon restarts', async () => {
-				test.skip(platform !== 'ios' || !device, 'requires the iOS simulator playground');
-				openNetworkScreen(device!.id);
-				await eventually(() => !!findByText(device!.id, 'URLSession.shared GET'), 'no network screen').toBe(true);
-				const appPID = simulatorPlaygroundPID(device!.id);
+				const id = deviceOrSkip('ios');
+				await showNetworkScreen(id, 'URLSession.shared GET');
+				const appPID = simulatorPlaygroundPID(id);
 				expect(appPID).toBeTruthy();
 
-				const first = startListening(device!.id, ['**/todos/**']);
-				try {
-					const event = await tapUntilPaused(device!.id, 'URLSession.shared GET', first.events);
-					runMobilecli(['network', 'fulfill', '--device', device!.id,
-						'--id', event.requestId, '--status', '200', '--body', 'before-restart']);
-					await eventually(() => readNetworkResult(device!.id), 'first response did not arrive')
-						.toContain('before-restart');
-				} finally {
-					await first.stop();
-				}
+				await withListener(id, [TODOS], async listener => {
+					fulfill(id, await pauseByTapping(id, 'URLSession.shared GET', listener), 'before-restart');
+					await expectResultToContain(id, 'before-restart');
+				});
 
 				expect(runMobilecliJson(['daemon', 'stop']).status).toBe('ok');
-				expect(simulatorPlaygroundPID(device!.id)).toBe(appPID);
+				expect(simulatorPlaygroundPID(id)).toBe(appPID);
 
-				const second = startListening(device!.id, ['**/todos/**']);
-				try {
-					const event = await tapUntilPaused(device!.id, 'URLSession.shared GET', second.events);
-					runMobilecli(['network', 'fulfill', '--device', device!.id,
-						'--id', event.requestId, '--status', '200', '--body', 'after-restart']);
-					await eventually(() => readNetworkResult(device!.id), 'second response did not arrive')
-						.toContain('after-restart');
-					expect(simulatorPlaygroundPID(device!.id)).toBe(appPID);
-				} finally {
-					await second.stop();
-				}
+				await withListener(id, [TODOS], async listener => {
+					fulfill(id, await pauseByTapping(id, 'URLSession.shared GET', listener), 'after-restart');
+					await expectResultToContain(id, 'after-restart');
+					expect(simulatorPlaygroundPID(id)).toBe(appPID);
+				});
 			});
 		});
 	});

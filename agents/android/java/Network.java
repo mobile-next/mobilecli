@@ -108,7 +108,9 @@ final class Network {
 						break;
 					}
 				}
-				while (!EVENTS.isEmpty()) batch.put(EVENTS.removeFirst());
+				while (!EVENTS.isEmpty()) {
+					batch.put(EVENTS.removeFirst());
+				}
 			} finally {
 				pollers--;
 				lastPollEnd = System.currentTimeMillis();

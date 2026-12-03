@@ -144,26 +144,38 @@ static NSURLSession *interceptClone(NSURLSession *session) {
 @implementation NSURLSession (MobileNetworkTasks)
 - (NSURLSessionDataTask *)mobile_dataTaskWithURL:(NSURL *)url
     completionHandler:(void (^)(NSData *, NSURLResponse *, NSError *))completionHandler {
-    NSURLSession *clone = interceptClone(self);
-    if (clone && [MobileNetwork matches:[NSURLRequest requestWithURL:url]]) {
-        return [clone dataTaskWithURL:url completionHandler:completionHandler];
+    // match first: cloning every session, even with interception off, would
+    // keep app delegates alive and duplicate background sessions
+    if ([MobileNetwork matches:[NSURLRequest requestWithURL:url]]) {
+        NSURLSession *clone = interceptClone(self);
+        if (clone) {
+            return [clone dataTaskWithURL:url completionHandler:completionHandler];
+        }
     }
     return [self mobile_dataTaskWithURL:url completionHandler:completionHandler];
 }
 
 - (NSURLSessionDataTask *)mobile_dataTaskWithRequest:(NSURLRequest *)request
     completionHandler:(void (^)(NSData *, NSURLResponse *, NSError *))completionHandler {
-    NSURLSession *clone = interceptClone(self);
-    if (clone && [MobileNetwork matches:request]) {
-        return [clone dataTaskWithRequest:request completionHandler:completionHandler];
+    // match first: cloning every session, even with interception off, would
+    // keep app delegates alive and duplicate background sessions
+    if ([MobileNetwork matches:request]) {
+        NSURLSession *clone = interceptClone(self);
+        if (clone) {
+            return [clone dataTaskWithRequest:request completionHandler:completionHandler];
+        }
     }
     return [self mobile_dataTaskWithRequest:request completionHandler:completionHandler];
 }
 
 - (NSURLSessionDataTask *)mobile_dataTaskWithRequest:(NSURLRequest *)request {
-    NSURLSession *clone = interceptClone(self);
-    if (clone && [MobileNetwork matches:request]) {
-        return [clone dataTaskWithRequest:request];
+    // match first: cloning every session, even with interception off, would
+    // keep app delegates alive and duplicate background sessions
+    if ([MobileNetwork matches:request]) {
+        NSURLSession *clone = interceptClone(self);
+        if (clone) {
+            return [clone dataTaskWithRequest:request];
+        }
     }
     return [self mobile_dataTaskWithRequest:request];
 }
@@ -397,6 +409,28 @@ static NSURLSession *interceptClone(NSURLSession *session) {
 @implementation MobileURLProtocol {
     NSString *_requestId;
     NSURLRequest *_sourceRequest;
+    // NSURLProtocol requires client callbacks on the thread, and in the run loop
+    // modes, that called startLoading. stopLoading runs there too, so checking
+    // `stopped` from a block on that thread cannot race it.
+    NSThread *_clientThread;
+    NSArray<NSString *> *_clientModes;
+}
+
+- (void)runBlock:(dispatch_block_t)block {
+    block();
+}
+
+// onClientThread runs block on the loading thread, skipping it once stopped.
+- (void)onClientThread:(dispatch_block_t)block {
+    __weak typeof(self) weakSelf = self;
+    dispatch_block_t guarded = ^{
+        MobileURLProtocol *owner = weakSelf;
+        if (owner && !owner.stopped) {
+            block();
+        }
+    };
+    [self performSelector:@selector(runBlock:) onThread:_clientThread withObject:[guarded copy]
+        waitUntilDone:NO modes:_clientModes];
 }
 
 // URLSession may turn an HTTPBody into a stream before URLProtocol sees it.
@@ -449,6 +483,10 @@ static NSURLRequest *materializeSmallBody(NSURLRequest *request) {
 + (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request { return request; }
 
 - (void)startLoading {
+    _clientThread = NSThread.currentThread;
+    NSString *mode = NSRunLoop.currentRunLoop.currentMode;
+    _clientModes = mode && ![mode isEqualToString:NSDefaultRunLoopMode]
+        ? @[NSDefaultRunLoopMode, mode] : @[NSDefaultRunLoopMode];
     _sourceRequest = materializeSmallBody(self.request);
     _requestId = [MobileNetwork pauseRequest:_sourceRequest];
     if (!_requestId) {
@@ -457,42 +495,45 @@ static NSURLRequest *materializeSmallBody(NSURLRequest *request) {
     }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         NSDictionary *verdict = [MobileNetwork waitFor:self->_requestId];
-        if (self.stopped) {
-            return;
-        }
-        NSString *action = verdict[@"action"];
-        NSDictionary *params = verdict[@"params"] ?: @{};
-        if ([action isEqualToString:@"fulfill"]) {
-            [self fulfill:params];
-        } else if ([action isEqualToString:@"abort"]) {
-            NSString *hint = params[@"errorCode"];
-            NSInteger code = [hint isEqualToString:@"timedout"] ? NSURLErrorTimedOut :
-                [hint isEqualToString:@"connectionrefused"] ? NSURLErrorCannotConnectToHost :
-                NSURLErrorNetworkConnectionLost;
-            [self.client URLProtocol:self didFailWithError:[NSError errorWithDomain:NSURLErrorDomain
-                code:code userInfo:@{NSLocalizedDescriptionKey: hint ?: @"mobilecli network abort"}]];
-        } else {
-            NSMutableURLRequest *request = [self->_sourceRequest mutableCopy];
-            if ([params[@"url"] isKindOfClass:[NSString class]]) {
-                request.URL = [NSURL URLWithString:params[@"url"]];
-            }
-            if ([params[@"method"] isKindOfClass:[NSString class]]) {
-                request.HTTPMethod = params[@"method"];
-            }
-            if ([params[@"headers"] isKindOfClass:[NSDictionary class]]) {
-                // setValue:forHTTPHeaderField: replaces case-insensitively and keeps
-                // the other headers, so an override never drops e.g. Authorization.
-                NSDictionary *headers = params[@"headers"];
-                for (NSString *name in headers) {
-                    [request setValue:headers[name] forHTTPHeaderField:name];
-                }
-            }
-            if ([params[@"body"] isKindOfClass:[NSString class]]) {
-                request.HTTPBody = [[NSData alloc] initWithBase64EncodedString:params[@"body"] options:0];
-            }
-            [self forward:request];
-        }
+        [self onClientThread:^{
+            [self applyVerdict:verdict];
+        }];
     });
+}
+
+- (void)applyVerdict:(NSDictionary *)verdict {
+    NSString *action = verdict[@"action"];
+    NSDictionary *params = verdict[@"params"] ?: @{};
+    if ([action isEqualToString:@"fulfill"]) {
+        [self fulfill:params];
+    } else if ([action isEqualToString:@"abort"]) {
+        NSString *hint = params[@"errorCode"];
+        NSInteger code = [hint isEqualToString:@"timedout"] ? NSURLErrorTimedOut :
+            [hint isEqualToString:@"connectionrefused"] ? NSURLErrorCannotConnectToHost :
+            NSURLErrorNetworkConnectionLost;
+        [self.client URLProtocol:self didFailWithError:[NSError errorWithDomain:NSURLErrorDomain
+            code:code userInfo:@{NSLocalizedDescriptionKey: hint ?: @"mobilecli network abort"}]];
+    } else {
+        NSMutableURLRequest *request = [_sourceRequest mutableCopy];
+        if ([params[@"url"] isKindOfClass:[NSString class]]) {
+            request.URL = [NSURL URLWithString:params[@"url"]];
+        }
+        if ([params[@"method"] isKindOfClass:[NSString class]]) {
+            request.HTTPMethod = params[@"method"];
+        }
+        if ([params[@"headers"] isKindOfClass:[NSDictionary class]]) {
+            // setValue:forHTTPHeaderField: replaces case-insensitively and keeps
+            // the other headers, so an override never drops e.g. Authorization.
+            NSDictionary *headers = params[@"headers"];
+            for (NSString *name in headers) {
+                [request setValue:headers[name] forHTTPHeaderField:name];
+            }
+        }
+        if ([params[@"body"] isKindOfClass:[NSString class]]) {
+            request.HTTPBody = [[NSData alloc] initWithBase64EncodedString:params[@"body"] options:0];
+        }
+        [self forward:request];
+    }
 }
 
 - (void)forward:(NSURLRequest *)request {
@@ -524,16 +565,16 @@ static NSURLRequest *materializeSmallBody(NSURLRequest *request) {
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)dataTask
     didReceiveResponse:(NSURLResponse *)response
     completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler {
-    if (!self.stopped) {
+    [self onClientThread:^{
         [self.client URLProtocol:self didReceiveResponse:response cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-    }
-    completionHandler(self.stopped ? NSURLSessionResponseCancel : NSURLSessionResponseAllow);
+    }];
+    completionHandler(NSURLSessionResponseAllow);
 }
 
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)dataTask didReceiveData:(NSData *)data {
-    if (!self.stopped) {
+    [self onClientThread:^{
         [self.client URLProtocol:self didLoadData:data];
-    }
+    }];
 }
 
 // Hand a redirect back to the loading system rather than following it here, so
@@ -545,28 +586,27 @@ static NSURLRequest *materializeSmallBody(NSURLRequest *request) {
     NSMutableURLRequest *redirect = [newRequest mutableCopy];
     [NSURLProtocol removePropertyForKey:kHandledKey inRequest:redirect];
     completionHandler(nil);
-    if (self.stopped) {
-        return;
-    }
-    // Mark stopped first so the cancel's didCompleteWithError stays silent; the
-    // explicit cancelled error mirrors Apple's CustomHTTPProtocol sample.
-    self.stopped = YES;
-    [task cancel];
-    [self.client URLProtocol:self wasRedirectedToRequest:redirect redirectResponse:response];
-    [self.client URLProtocol:self didFailWithError:[NSError errorWithDomain:NSCocoaErrorDomain
-        code:NSUserCancelledError userInfo:nil]];
+    [self onClientThread:^{
+        // Mark stopped first so callbacks queued after this one (the redirect
+        // body, the cancel's completion) stay silent; the explicit cancelled
+        // error mirrors Apple's CustomHTTPProtocol sample.
+        self.stopped = YES;
+        [task cancel];
+        [self.client URLProtocol:self wasRedirectedToRequest:redirect redirectResponse:response];
+        [self.client URLProtocol:self didFailWithError:[NSError errorWithDomain:NSCocoaErrorDomain
+            code:NSUserCancelledError userInfo:nil]];
+    }];
 }
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
     [session finishTasksAndInvalidate];
-    if (self.stopped) {
-        return;
-    }
-    if (error) {
-        [self.client URLProtocol:self didFailWithError:error];
-    } else {
-        [self.client URLProtocolDidFinishLoading:self];
-    }
+    [self onClientThread:^{
+        if (error) {
+            [self.client URLProtocol:self didFailWithError:error];
+        } else {
+            [self.client URLProtocolDidFinishLoading:self];
+        }
+    }];
 }
 
 - (void)fulfill:(NSDictionary *)params {
