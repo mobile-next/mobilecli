@@ -839,9 +839,8 @@ test.describe('iOS Simulator Tests', () => {
 			});
 
 			describeFsEdgeCases({
-				deviceId: () => simulatorId || null,
+				commands: () => simulatorId ? fsCommandsFor(simulatorId) : null,
 				writableDir: () => `${getAppContainerPath(simulatorId, PLAYGROUND_PACKAGE)}/Documents`,
-				commands: () => fsCommandsFor(simulatorId),
 			});
 
 			test.describe('apps clear (com.mobilenext.playground)', () => {

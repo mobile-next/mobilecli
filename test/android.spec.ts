@@ -363,9 +363,8 @@ test.describe('Android Tests', () => {
 	});
 
 	describeFsEdgeCases({
-		deviceId: () => device?.id ?? null,
+		commands: () => device ? fsCommandsFor(device.id) : null,
 		writableDir: () => '/sdcard/Download',
-		commands: () => fsCommandsFor(device!.id),
 	});
 
 	test.describe('a package name carrying a shell command', () => {

@@ -77,8 +77,8 @@ func (d *AndroidDevice) PullFile(remotePath, localPath string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := d.runAdbCommand("shell", testCmd); err != nil {
-		return fmt.Errorf("pull failed: %s is not a regular file on the device", remotePath)
+	if out, err := d.runAdbCommand("shell", testCmd); err != nil {
+		return fmt.Errorf("pull failed: %s is not a regular file on the device: %w: %s", remotePath, err, strings.TrimSpace(string(out)))
 	}
 
 	shellCmd, err := d.buildShellCommand(remotePath, "cat", remotePath)
