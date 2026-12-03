@@ -107,31 +107,54 @@ function openNetworkScreen(deviceId: string): void {
 
 // `network listen` streams one json object per line on stdout. this starts it,
 // parses paused events as they arrive, and hands back the collected list plus a
-// stop() that ends the stream (releasing anything still paused).
+// stop() that ends the stream (releasing anything still paused). the daemon
+// releases the previous test's listener asynchronously after it exits, so a
+// refusal ("already running") is retried for a few seconds.
 function startListening(deviceId: string, pauses: string[]): {events: PausedEvent[]; stop: () => Promise<void>} {
 	const args = ['network', 'listen', '--device', deviceId];
 	for (const p of pauses) {
 		args.push('--pause', p);
 	}
-	const child: ChildProcessWithoutNullStreams = spawn(mobilecliBinary, args, {env: coverageEnv()});
 	const events: PausedEvent[] = [];
-	let buffer = '';
-	child.stdout.on('data', chunk => {
-		buffer += chunk.toString();
-		let newline: number;
-		while ((newline = buffer.indexOf('\n')) !== -1) {
-			const line = buffer.slice(0, newline).trim();
-			buffer = buffer.slice(newline + 1);
-			if (!line) continue;
-			try {
-				const parsed = JSON.parse(line);
-				if (parsed.type === 'paused') events.push(parsed);
-			} catch {
-				// a non-event line (e.g. an error envelope) is left for the caller's assertions
+	const retryUntil = Date.now() + 10000;
+	let stopped = false;
+	let child: ChildProcessWithoutNullStreams;
+
+	const launch = (): void => {
+		child = spawn(mobilecliBinary, args, {env: coverageEnv()});
+		let output = '';
+		let buffer = '';
+		child.stderr.on('data', chunk => {
+			output += chunk.toString();
+		});
+		child.stdout.on('data', chunk => {
+			output += chunk.toString();
+			buffer += chunk.toString();
+			let newline: number;
+			while ((newline = buffer.indexOf('\n')) !== -1) {
+				const line = buffer.slice(0, newline).trim();
+				buffer = buffer.slice(newline + 1);
+				if (!line) continue;
+				try {
+					const parsed = JSON.parse(line);
+					if (parsed.type === 'paused') events.push(parsed);
+				} catch {
+					// a non-event line (e.g. an error envelope) is left for the caller's assertions
+				}
 			}
-		}
-	});
+		});
+		child.on('close', () => {
+			if (!stopped && output.includes('already running') && Date.now() < retryUntil) {
+				setTimeout(() => {
+					if (!stopped) launch();
+				}, 500);
+			}
+		});
+	};
+	launch();
+
 	const stop = () => new Promise<void>(resolve => {
+		stopped = true;
 		if (child.exitCode !== null || child.signalCode !== null) {
 			resolve();
 			return;

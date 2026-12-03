@@ -51,13 +51,16 @@ type NetworkAbortRequest struct {
 const networkRequestIDParam = "requestId"
 
 func networkInterceptor(deviceID string) (devices.NetworkInterceptable, error) {
-	interceptor, _, err := networkInterceptorForDevice(deviceID)
-	return interceptor, err
+	provider, _, err := networkProvider(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	return provider.NetworkInterceptor()
 }
 
-// networkInterceptorForDevice also returns the resolved device id, which differs
-// from deviceID when the device was auto-selected.
-func networkInterceptorForDevice(deviceID string) (devices.NetworkInterceptable, string, error) {
+// networkProvider resolves the device without attaching to its app, and returns
+// its id, which differs from deviceID when the device was auto-selected.
+func networkProvider(deviceID string) (devices.NetworkInterceptorProvider, string, error) {
 	device, err := FindDeviceOrAutoSelect(deviceID)
 	if err != nil {
 		return nil, "", fmt.Errorf("error finding device: %w", err)
@@ -66,8 +69,7 @@ func networkInterceptorForDevice(deviceID string) (devices.NetworkInterceptable,
 	if !ok {
 		return nil, "", fmt.Errorf("network interception is not supported on %s (%s)", device.ID(), device.Platform())
 	}
-	interceptor, err := provider.NetworkInterceptor()
-	return interceptor, device.ID(), err
+	return provider, device.ID(), nil
 }
 
 // activeNetworkListeners holds the ids of devices with a running listener. The
@@ -93,15 +95,20 @@ func claimNetworkListener(deviceID string) (release func(), err error) {
 // Ctrl-C). On exit it disables interception, so any request still paused in the
 // app continues unchanged — the fail-open guarantee.
 func NetworkListenCommand(ctx context.Context, req NetworkListenRequest, notify func(any) error) *CommandResponse {
-	interceptor, deviceID, err := networkInterceptorForDevice(req.DeviceID)
+	provider, deviceID, err := networkProvider(req.DeviceID)
 	if err != nil {
 		return NewErrorResponse(err)
 	}
+	// claim before attaching, so a refused listener does no attach/inject work
 	release, err := claimNetworkListener(deviceID)
 	if err != nil {
 		return NewErrorResponse(err)
 	}
 	defer release()
+	interceptor, err := provider.NetworkInterceptor()
+	if err != nil {
+		return NewErrorResponse(err)
+	}
 	if err := interceptor.NetworkEnable(req.Routes); err != nil {
 		return NewErrorResponse(fmt.Errorf("enable network interception: %w", err))
 	}
