@@ -1,5 +1,5 @@
 import {expect} from '@playwright/test';
-import {eventually, eventuallyWithin} from './poll';
+import {eventuallyWithin} from './poll';
 import type {Point, UIDumpResponse, UIElement} from './types';
 
 // the playground webview loads this page, and the page reads its own query string:
