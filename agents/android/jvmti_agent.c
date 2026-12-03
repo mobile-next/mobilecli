@@ -19,7 +19,9 @@ static jobject network_interceptor;
 static void JNICALL network_breakpoint(jvmtiEnv *jvmti, JNIEnv *env,
         jthread thread, jmethodID method, jlocation location) {
     (void) location;
-    if (method != network_getter || network_interceptor == NULL) return;
+    if (method != network_getter || network_interceptor == NULL) {
+        return;
+    }
     jobject client = NULL;
     jvmtiError local_err = (*jvmti)->GetLocalInstance(jvmti, thread, 0, &client);
     if (local_err != JVMTI_ERROR_NONE || !client) {
@@ -27,12 +29,18 @@ static void JNICALL network_breakpoint(jvmtiEnv *jvmti, JNIEnv *env,
         return;
     }
     jobject old_list = (*env)->GetObjectField(env, client, network_field);
-    if (!old_list || (*env)->ExceptionCheck(env)) goto done;
+    if (!old_list || (*env)->ExceptionCheck(env)) {
+        goto done;
+    }
 
     jclass list_cls = (*env)->FindClass(env, "java/util/List");
     jmethodID contains = (*env)->GetMethodID(env, list_cls, "contains", "(Ljava/lang/Object;)Z");
-    if ((*env)->CallBooleanMethod(env, old_list, contains, network_interceptor)) goto done;
-    if ((*env)->ExceptionCheck(env)) goto done;
+    if ((*env)->CallBooleanMethod(env, old_list, contains, network_interceptor)) {
+        goto done;
+    }
+    if ((*env)->ExceptionCheck(env)) {
+        goto done;
+    }
 
     jclass array_cls = (*env)->FindClass(env, "java/util/ArrayList");
     jmethodID init = (*env)->GetMethodID(env, array_cls, "<init>", "(Ljava/util/Collection;)V");
@@ -44,35 +52,60 @@ static void JNICALL network_breakpoint(jvmtiEnv *jvmti, JNIEnv *env,
     }
     (*env)->DeleteLocalRef(env, new_list);
 done:
-    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
-    if (old_list) (*env)->DeleteLocalRef(env, old_list);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+    }
+    if (old_list) {
+        (*env)->DeleteLocalRef(env, old_list);
+    }
     (*env)->DeleteLocalRef(env, client);
 }
 
 static jboolean JNICALL network_install(JNIEnv *env, jclass unused, jclass client_cls, jobject interceptor) {
     (void) unused;
-    if (!network_jvmti) return JNI_FALSE;
+    if (!network_jvmti) {
+        return JNI_FALSE;
+    }
+    /* A second attach into the same process loads a second dex whose RPC server
+       cannot bind the socket the first one holds, so the host only ever enables
+       the first copy's Network. Keep the first interceptor; swapping in the new
+       one would hook OkHttp to a copy nothing can enable (and free a global ref
+       a breakpoint on another thread may be using). */
+    if (network_interceptor) {
+        LOG("OkHttp hook already installed; keeping the first interceptor");
+        return JNI_TRUE;
+    }
     jmethodID getter = (*env)->GetMethodID(env, client_cls, "interceptors", "()Ljava/util/List;");
     jfieldID field = (*env)->GetFieldID(env, client_cls, "interceptors", "Ljava/util/List;");
-    if (!getter || !field || (*env)->ExceptionCheck(env)) return JNI_FALSE;
+    if (!getter || !field || (*env)->ExceptionCheck(env)) {
+        return JNI_FALSE;
+    }
     jvmtiCapabilities caps = {0};
     caps.can_generate_breakpoint_events = 1;
     caps.can_access_local_variables = 1;
     jvmtiError err = (*network_jvmti)->AddCapabilities(network_jvmti, &caps);
-    if (err != JVMTI_ERROR_NONE) { LOG("network JVMTI capabilities failed: %d", err); return JNI_FALSE; }
-    if (network_getter) (*network_jvmti)->ClearBreakpoint(network_jvmti, network_getter, 0);
-    if (network_interceptor) (*env)->DeleteGlobalRef(env, network_interceptor);
+    if (err != JVMTI_ERROR_NONE) {
+        LOG("network JVMTI capabilities failed: %d", err);
+        return JNI_FALSE;
+    }
     network_interceptor = (*env)->NewGlobalRef(env, interceptor);
     network_getter = getter;
     network_field = field;
     jvmtiEventCallbacks callbacks = {0};
     callbacks.Breakpoint = network_breakpoint;
     err = (*network_jvmti)->SetEventCallbacks(network_jvmti, &callbacks, sizeof(callbacks));
-    if (err == JVMTI_ERROR_NONE) err = (*network_jvmti)->SetBreakpoint(network_jvmti, getter, 0);
-    if (err == JVMTI_ERROR_NONE) err = (*network_jvmti)->SetEventNotificationMode(
-        network_jvmti, JVMTI_ENABLE, JVMTI_EVENT_BREAKPOINT, NULL);
+    if (err == JVMTI_ERROR_NONE) {
+        err = (*network_jvmti)->SetBreakpoint(network_jvmti, getter, 0);
+    }
+    if (err == JVMTI_ERROR_NONE) {
+        err = (*network_jvmti)->SetEventNotificationMode(
+            network_jvmti, JVMTI_ENABLE, JVMTI_EVENT_BREAKPOINT, NULL);
+    }
     if (err != JVMTI_ERROR_NONE) {
         LOG("OkHttp getter breakpoint failed: %d", err);
+        /* not installed, so a later attach may try again */
+        (*env)->DeleteGlobalRef(env, network_interceptor);
+        network_interceptor = NULL;
         return JNI_FALSE;
     }
     return JNI_TRUE;
@@ -217,9 +250,11 @@ static jint setup(JavaVM *vm, const char *opts) {
 
     JNIEnv *env = NULL;
 
+    /* Only network interception needs JVMTI; without it the rest of the agent
+       still works and network_install reports failure. */
     if ((*vm)->GetEnv(vm, (void **)&network_jvmti, JVMTI_VERSION_1_2) != JNI_OK) {
-        LOG("JVMTI environment unavailable");
-        return JNI_ERR;
+        LOG("JVMTI environment unavailable; network interception disabled");
+        network_jvmti = NULL;
     }
     jint rc = (*vm)->AttachCurrentThread(vm, (void **) &env, NULL);
     if (rc != JNI_OK || env == NULL) {
