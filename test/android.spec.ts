@@ -5,6 +5,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import type {InstalledApp, Point, UIElement, UIDumpResponse, ForegroundAppResponse} from './types';
 import {coverageEnv} from './coverage';
+import {describeFsEdgeCases, type FsCommands} from './fs-edge-cases';
 import {eventually} from './poll';
 import {
 	expectAppShape,
@@ -359,6 +360,12 @@ test.describe('Android Tests', () => {
 			const names = entries.map((e: any) => e.name);
 			expect(names).not.toContain('mobilecli-test');
 		});
+	});
+
+	describeFsEdgeCases({
+		deviceId: () => device?.id ?? null,
+		writableDir: () => '/sdcard/Download',
+		commands: () => fsCommandsFor(device!.id),
 	});
 
 	test.describe('a package name carrying a shell command', () => {
@@ -1589,6 +1596,16 @@ function probeVideoDimensions(videoPath: string): Dimensions {
 
 	const [width, height] = output.split('x').map(Number);
 	return {width, height};
+}
+
+function fsCommandsFor(deviceId: string): FsCommands {
+	return {
+		push: (localPath, remotePath) => fsPush(deviceId, localPath, remotePath),
+		pull: (remotePath, localPath) => fsPull(deviceId, remotePath, localPath),
+		mkdir: (remotePath, parents) => fsMkdir(deviceId, remotePath, parents),
+		rm: (remotePath, recursive) => fsRm(deviceId, remotePath, recursive),
+		ls: remotePath => fsList(deviceId, remotePath),
+	};
 }
 
 function writeTempFile(content: string): string {
