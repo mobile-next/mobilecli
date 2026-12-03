@@ -381,6 +381,12 @@ func TestAfcMkdir(t *testing.T) {
 			t.Fatal(err) // fake allows re-create, mirrors device behaviour
 		}
 	})
+	t.Run("missing parent without parents", func(t *testing.T) {
+		fs := newFakeAfc()
+		if err := afcMkdir(fs, "/x/y", false); err == nil || fs.dirs["/x/y"] || fs.dirs["/x"] {
+			t.Fatalf("err=%v dirs=%v", err, fs.dirs)
+		}
+	})
 	t.Run("parents three levels", func(t *testing.T) {
 		fs := newFakeAfc()
 		if err := afcMkdir(fs, "/a/b/c", true); err != nil {

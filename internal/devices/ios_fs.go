@@ -383,6 +383,10 @@ func afcMkdir(fs afcFS, remotePath string, parents bool) error {
 		return errors.New("cannot create the root directory")
 	}
 	if !parents {
+		// AFC creates missing parents on its own, so check the parent like os.Mkdir does
+		if info, ok := afcExists(fs, path.Dir(remote)); !ok || !info.IsDir() {
+			return fmt.Errorf("parent directory %s does not exist", path.Dir(remote))
+		}
 		return fs.MkDir(remote)
 	}
 	cur := ""
