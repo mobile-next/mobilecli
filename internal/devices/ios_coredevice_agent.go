@@ -1,0 +1,332 @@
+package devices
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/mobile-next/mobilecli/internal/daemon"
+	"github.com/mobile-next/mobilecli/internal/devices/devicekit"
+	"github.com/mobile-next/mobilecli/internal/utils"
+	"howett.net/plist"
+)
+
+const (
+	agentTestBundleName = "devicekit-iosUITests.xctest"
+	runnerStartTimeout  = 2 * time.Minute
+	runnerStopTimeout   = 10 * time.Second
+)
+
+// deviceKitURL is DeviceKit's address on the device's side of the tunnel.
+func deviceKitURL(tunnelIP string) string {
+	return "http://" + net.JoinHostPort(tunnelIP, strconv.Itoa(deviceKitHTTPPort))
+}
+
+// iosAgentDir holds the re-signed runner app that `agent install` kept for a
+// device, the .xctestrun that starts it and xcodebuild's log.
+func iosAgentDir(udid string) (string, error) {
+	dir, err := daemon.Dir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "agents", "ios", udid), nil
+}
+
+// SaveIOSAgentRunner keeps the runner app from a signed .ipa, so a device
+// reached over CoreDevice can start it with xcodebuild.
+func SaveIOSAgentRunner(udid, ipaPath string) error {
+	dir, err := iosAgentDir(udid)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0o750); err != nil {
+		return fmt.Errorf("failed to create %s: %w", filepath.Dir(dir), err)
+	}
+	staging, err := os.MkdirTemp(filepath.Dir(dir), udid+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("failed to create staging directory: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(staging) }()
+
+	app, err := extractIPAApp(ipaPath, staging)
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(app, filepath.Join(staging, filepath.Base(app))); err != nil {
+		return fmt.Errorf("failed to move runner app: %w", err)
+	}
+	if err := os.RemoveAll(filepath.Join(staging, "Payload")); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("failed to replace %s: %w", dir, err)
+	}
+	if err := os.Rename(staging, dir); err != nil {
+		return fmt.Errorf("failed to save runner app: %w", err)
+	}
+	utils.Verbose("kept the runner app in %s", dir)
+	return nil
+}
+
+func savedRunnerApp(dir, udid string) (string, error) {
+	apps, _ := filepath.Glob(filepath.Join(dir, "*.app"))
+	if len(apps) != 1 {
+		return "", fmt.Errorf("no runner app in %s; reinstall the agent with 'mobilecli agent install --force --device %s --provisioning-profile <path>'", dir, udid)
+	}
+	return apps[0], nil
+}
+
+// devicekitXctestrun describes the runner to `xcodebuild test-without-building`.
+func devicekitXctestrun(runnerApp, runnerBundleID string) ([]byte, error) {
+	return plist.MarshalIndent(map[string]any{
+		"devicekit-iosUITests": map[string]any{
+			"TestHostPath":                runnerApp,
+			"TestHostBundleIdentifier":    runnerBundleID,
+			"UITargetAppPath":             runnerApp,
+			"TestBundlePath":              "__TESTHOST__/PlugIns/" + agentTestBundleName,
+			"IsUITestBundle":              true,
+			"IsXCTRunnerHostedTestBundle": true,
+			"TestTimeoutsEnabled":         false,
+		},
+		"__xctestrun_metadata__": map[string]any{"FormatVersion": 1},
+	}, plist.XMLFormat, "\t")
+}
+
+// useDeviceKitAt points the client at DeviceKit on tunnelIP and reports whether
+// it answers there.
+func (d *IOSDevice) useDeviceKitAt(tunnelIP string) bool {
+	client := devicekit.NewDeviceKitClient(deviceKitURL(tunnelIP))
+	d.mu.Lock()
+	d.deviceKitClient = client
+	d.mu.Unlock()
+	_, err := client.GetStatus()
+	return err == nil
+}
+
+// startAgentOverCoreDevice reuses a runner that answers on the tunnel, else
+// starts one with xcodebuild, listening on the tunnel address only.
+func (d *IOSDevice) startAgentOverCoreDevice(config StartAgentConfig) error {
+	if config.Hook != nil {
+		config.Hook.Register(fmt.Sprintf("ios-device-%s", d.Udid), d.Cleanup)
+	}
+
+	tunnelIP, err := d.coreDevice.tunnelAddress(d.Udid, false)
+	if err != nil {
+		return err
+	}
+	if d.useDeviceKitAt(tunnelIP) {
+		return nil
+	}
+	// the tunnel may have reconnected at another address
+	if tunnelIP, err = d.coreDevice.tunnelAddress(d.Udid, true); err != nil {
+		return err
+	}
+	if d.useDeviceKitAt(tunnelIP) {
+		return nil
+	}
+	return d.launchRunnerOverCoreDevice(tunnelIP, config)
+}
+
+func (d *IOSDevice) launchRunnerOverCoreDevice(tunnelIP string, config StartAgentConfig) error {
+	dir, err := iosAgentDir(d.Udid)
+	if err != nil {
+		return err
+	}
+	runnerApp, err := savedRunnerApp(dir, d.Udid)
+	if err != nil {
+		return err
+	}
+	meta, err := utils.ParseAppMetadata(runnerApp)
+	if err != nil {
+		return err
+	}
+	xctestrun, err := devicekitXctestrun(runnerApp, meta.PackageName)
+	if err != nil {
+		return err
+	}
+	xctestrunPath := filepath.Join(dir, "devicekit.xctestrun")
+	if err := os.WriteFile(xctestrunPath, xctestrun, 0o600); err != nil {
+		return fmt.Errorf("failed to write %s: %w", xctestrunPath, err)
+	}
+
+	logPath := filepath.Join(dir, "xcodebuild.log")
+	logFile, err := os.Create(logPath) // #nosec G304 -- our own agent directory
+	if err != nil {
+		return fmt.Errorf("failed to create %s: %w", logPath, err)
+	}
+	defer func() { _ = logFile.Close() }()
+
+	d.stopRunnerOverCoreDevice()
+
+	config.reportProgress("Launching agent")
+	// never `devicectl process launch`: on Xcode 27 that runner fails to background
+	cmd := exec.CommandContext(context.Background(), "xcodebuild", "test-without-building",
+		"-xctestrun", xctestrunPath, "-destination", "id="+d.Udid, "-collect-test-diagnostics", "never")
+	// DeviceKit has no auth: listen on the tunnel address only, never on all interfaces
+	cmd.Env = append(os.Environ(), "TEST_RUNNER_DEVICEKIT_LISTEN_HOST="+tunnelIP)
+	cmd.Stdout, cmd.Stderr = logFile, logFile
+	utils.ConfigureDetachedProcAttr(cmd)
+	utils.Verbose("[%s] starting the agent: %s (log: %s)", IOSTransportCoreDevice, cmd.String(), logPath)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("failed to start xcodebuild: %w", err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+
+	d.coreDevice.mu.Lock()
+	d.coreDevice.runner = cmd
+	d.coreDevice.mu.Unlock()
+
+	config.reportProgress("Waiting for agent to start")
+	if err := d.waitForRunner(exited, logPath); err != nil {
+		return err
+	}
+	d.backgroundAgent(meta.PackageName)
+	return nil
+}
+
+func (d *IOSDevice) waitForRunner(exited <-chan error, logPath string) error {
+	deadline := time.After(runnerStartTimeout)
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case err := <-exited:
+			return fmt.Errorf("xcodebuild exited before the agent answered (%v); see %s", err, logPath)
+		case <-deadline:
+			return fmt.Errorf("timed out after %s waiting for the agent; see %s", runnerStartTimeout, logPath)
+		case <-ticker.C:
+			if _, err := d.deviceKitClient.GetStatus(); err == nil {
+				return nil
+			}
+		}
+	}
+}
+
+// stopRunnerOverCoreDevice stops the runner this process started, if any.
+func (d *IOSDevice) stopRunnerOverCoreDevice() {
+	d.coreDevice.mu.Lock()
+	cmd := d.coreDevice.runner
+	d.coreDevice.runner = nil
+	d.coreDevice.mu.Unlock()
+	if cmd == nil {
+		return
+	}
+
+	utils.Verbose("[%s] stopping the agent for device %s", IOSTransportCoreDevice, d.Udid)
+	if err := d.deviceKitClient.Shutdown(); err != nil {
+		utils.Verbose("agent shutdown request failed: %v", err)
+	}
+	deadline := time.Now().Add(runnerStopTimeout)
+	for time.Now().Before(deadline) {
+		if cmd.Process.Signal(syscall.Signal(0)) != nil {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	_ = cmd.Process.Kill()
+}
+
+func (d *IOSDevice) infoOverCoreDevice() (*FullDeviceInfo, error) {
+	windowSize, err := d.deviceKitClient.GetWindowSize()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get window size from DeviceKit agent: %w", err)
+	}
+	return &FullDeviceInfo{
+		DeviceInfo: DeviceInfo{
+			ID:       d.ID(),
+			Name:     d.Name(),
+			Platform: d.Platform(),
+			Type:     d.DeviceType(),
+			Version:  d.Version(),
+			State:    d.State(),
+			Model:    d.ProductType,
+		},
+		ScreenSize: &ScreenSize{
+			Width:  windowSize.ScreenSize.Width,
+			Height: windowSize.ScreenSize.Height,
+			Scale:  windowSize.Scale,
+		},
+	}, nil
+}
+
+func findFFmpeg() (string, error) {
+	if path, err := exec.LookPath("ffmpeg"); err == nil {
+		return path, nil
+	}
+	for _, path := range []string{"/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"} {
+		if _, err := os.Stat(path); err == nil {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("screen recording over the %s transport needs ffmpeg on PATH", IOSTransportCoreDevice)
+}
+
+// ScreenRecord records DeviceKit's MJPEG stream to an H.264 mp4 with ffmpeg.
+// Only devices reached over CoreDevice record this way: the H.264 broadcast
+// app listens on the device's loopback, which the tunnel does not reach.
+func (d *IOSDevice) ScreenRecord(outputPath string, timeLimit int, stopChan <-chan struct{}) error {
+	if d.coreDevice == nil {
+		return fmt.Errorf("device %s records through its H.264 stream", d.Udid)
+	}
+	ffmpeg, err := findFFmpeg()
+	if err != nil {
+		return err
+	}
+	if stopChan == nil {
+		stopChan = make(chan struct{})
+	}
+
+	mjpegURL := buildMjpegURL(d.deviceKitClient.BaseURL(), DefaultFramerate, DefaultScale)
+	args := []string{"-hide_banner", "-loglevel", "error", "-y",
+		"-use_wallclock_as_timestamps", "1", "-f", "mpjpeg", "-i", mjpegURL,
+		"-fps_mode", "vfr", "-enc_time_base", "1/1000", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+		"-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+		outputPath}
+	utils.Verbose("[%s] recording: %s %v", IOSTransportCoreDevice, ffmpeg, args)
+	cmd := exec.CommandContext(context.Background(), ffmpeg, args...)
+	cmd.Stderr = os.Stderr
+
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigChan)
+
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("failed to start ffmpeg: %w", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+
+	// SIGINT lets ffmpeg finish the mp4
+	interrupt := func() error {
+		if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+			_ = cmd.Process.Kill()
+		}
+		return awaitRecordVideoExit(cmd, done)
+	}
+	var limit <-chan time.Time
+	if timeLimit > 0 {
+		limit = time.After(time.Duration(timeLimit) * time.Second)
+	}
+
+	select {
+	case <-sigChan:
+		return interrupt()
+	case <-stopChan:
+		return interrupt()
+	case <-limit:
+		return interrupt()
+	case err := <-done:
+		if err != nil {
+			return fmt.Errorf("ffmpeg stopped recording: %w", err)
+		}
+		return nil
+	}
+}

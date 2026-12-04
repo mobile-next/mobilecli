@@ -118,6 +118,13 @@ func ScreenRecordCommand(req ScreenRecordRequest) *CommandResponse {
 		}, req, progress)
 	}
 
+	// the H.264 stream is out of reach over CoreDevice; record the agent's MJPEG
+	if dev, ok := targetDevice.(*devices.IOSDevice); ok && dev.Transport() == devices.IOSTransportCoreDevice {
+		return screenRecordExclusive(dev.ID(), func() error {
+			return dev.ScreenRecord(req.OutputPath, req.TimeLimit, req.StopChan)
+		}, req, progress)
+	}
+
 	switch {
 	case recordsFromSharedStream(targetDevice.Platform(), targetDevice.DeviceType()):
 		// screenRecordAvc signals req.Ready itself once the stream is live (on

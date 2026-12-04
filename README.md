@@ -615,6 +615,10 @@ mobilecli agent install --device <device-id> \
 
 Wildcard profiles (`TEAMID.*`) keep the agent's default bundle ID. Explicit App ID profiles (e.g. Xcode-managed) are supported too: the agent is renamed to the profile's bundle ID, which must end with `com.mobilenext.devicekit-iosUITests.xctrunner`.
 
+#### Over Wi-Fi
+
+A device paired with Xcode over Wi-Fi is reached through Apple's CoreDevice tunnel (`xcrun devicectl`) instead of usbmuxd, so it needs no cable. `agent install` keeps the re-signed agent in `~/.mobilecli/agents/ios/<device-id>/`, and mobilecli starts it with `xcodebuild test-without-building`, listening only on the tunnel address. Devices on USB keep using usbmuxd; set `MOBILECLI_IOS_TRANSPORT=coredevice` to reach every device through CoreDevice. Screen recording uses the agent's MJPEG stream and needs `ffmpeg`. Device logs, crash reports, files, location, H.264 capture, webviews and Flutter trees still need USB.
+
 ## Development 👩‍💻
 
 ### Repository layout

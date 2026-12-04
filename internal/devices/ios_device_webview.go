@@ -29,7 +29,7 @@ func (d *IOSDevice) safariInForeground() (safariWebViews, bool) {
 		utils.Verbose("could not look up the foreground app: %v", err)
 		return safariWebViews{}, false
 	}
-	if activeApp.BundleID != safariBundleID {
+	if activeApp.BundleID != safariBundleID || d.coreDevice != nil {
 		return safariWebViews{}, false
 	}
 	inspector := webInspectorOf(d.Udid, func() (io.ReadWriteCloser, error) { return dialDeviceWebInspector(d.Udid) })
