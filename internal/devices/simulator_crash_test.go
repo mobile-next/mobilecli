@@ -56,3 +56,24 @@ func TestCrashReportIsForSimulatorMatchesOnlyThisSimulator(t *testing.T) {
 		t.Error("a missing file must not match")
 	}
 }
+
+// macOS 27 simulator reports drop is_simulated and carry "platform": 7 (#539)
+func TestCrashReportIsForSimulatorAcceptsMacOS27PlatformHeader(t *testing.T) {
+	dir := t.TempDir()
+
+	macOS27 := writeReport(t, dir, "Preferences.ips",
+		`{"app_name":"Preferences","platform":7,"bundleID":"com.apple.Preferences","bug_type":"309","os_version":"macOS 27.0.1 (26A434)"}`,
+		`"coalitionName" : "com.apple.CoreSimulator.SimDevice.`+thisUDID+`",
+"parentProc" : "launchd_sim"`)
+
+	hostPlatform1 := writeReport(t, dir, "Host.ips",
+		`{"app_name":"chronod","platform":1,"bug_type":"309"}`,
+		`com.apple.CoreSimulator.SimDevice.`+thisUDID)
+
+	if !crashReportIsForSimulator(macOS27, thisUDID) {
+		t.Error("expected a macOS 27 simulator report (platform 7, no is_simulated) to match")
+	}
+	if crashReportIsForSimulator(hostPlatform1, thisUDID) {
+		t.Error("a platform 1 report without is_simulated must not match")
+	}
+}
