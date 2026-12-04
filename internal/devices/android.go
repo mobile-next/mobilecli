@@ -2164,6 +2164,7 @@ func (d *AndroidDevice) getUiAutomatorDump() (string, error) {
 // readUiAutomatorXML runs the dump until it returns an XML document, retrying
 // the transient failures uiautomator reports while a window is busy
 func readUiAutomatorXML(runDump uiAutomatorDumpRunner) (string, error) {
+	lastLine := ""
 	for tries := 0; tries < 10; tries++ {
 		output, err := runDump()
 		if err != nil {
@@ -2172,21 +2173,18 @@ func readUiAutomatorXML(runDump uiAutomatorDumpRunner) (string, error) {
 
 		dump := string(output)
 
-		// check for known error condition
-		if strings.Contains(dump, "null root node returned by UiTestAutomationBridge") {
-			continue
-		}
-
-		// find the start of XML content
+		// a null root node, or no XML at all (uiautomator printed an error while
+		// a window was still drawing), is transient: try again
 		xmlStart := strings.Index(dump, "<?xml")
-		if xmlStart == -1 {
-			return "", fmt.Errorf("no XML content found in uiautomator dump")
+		if xmlStart == -1 || strings.Contains(dump, "null root node returned by UiTestAutomationBridge") {
+			lastLine, _, _ = strings.Cut(strings.TrimSpace(dump), "\n")
+			continue
 		}
 
 		return dump[xmlStart:], nil
 	}
 
-	return "", fmt.Errorf("failed to get UIAutomator XML after 10 tries")
+	return "", fmt.Errorf("no XML content found in uiautomator dump after 10 tries: %q", lastLine)
 }
 
 func (d *AndroidDevice) DumpSourceRaw(opts DumpOptions) (any, error) {
