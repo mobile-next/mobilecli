@@ -1743,7 +1743,7 @@ func (d *IOSDevice) StartDeviceKitAvc(hook *ShutdownHook) (*DeviceKitInfo, error
 // findAvailablePortInRange finds an available port in the specified range
 func findAvailablePortInRange(start, end int) (int, error) {
 	for port := start; port <= end; port++ {
-		if utils.IsPortAvailable("localhost", port) {
+		if utils.IsPortAvailable("127.0.0.1", port) {
 			return port, nil
 		}
 	}

@@ -27,7 +27,7 @@ func FindAvailablePortInRange(startPort, endPort int) (int, error) {
 	offset := rand.Intn(rangeSize)
 	for i := 0; i < rangeSize; i++ {
 		port := startPort + (offset+i)%rangeSize
-		if IsPortAvailable("localhost", port) {
+		if IsPortAvailable("127.0.0.1", port) {
 			return port, nil
 		}
 	}
