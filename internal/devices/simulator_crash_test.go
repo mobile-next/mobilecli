@@ -70,6 +70,13 @@ func TestCrashReportIsForSimulatorAcceptsMacOS27PlatformHeader(t *testing.T) {
 		`{"app_name":"chronod","platform":1,"bug_type":"309"}`,
 		`com.apple.CoreSimulator.SimDevice.`+thisUDID)
 
+	otherSimMacOS27 := writeReport(t, dir, "OtherPreferences.ips",
+		`{"app_name":"Preferences","platform":7,"bug_type":"309"}`,
+		`com.apple.CoreSimulator.SimDevice.00000000-0000-0000-0000-000000000000`)
+
+	if crashReportIsForSimulator(otherSimMacOS27, thisUDID) {
+		t.Error("another simulator's platform 7 report must not match")
+	}
 	if !crashReportIsForSimulator(macOS27, thisUDID) {
 		t.Error("expected a macOS 27 simulator report (platform 7, no is_simulated) to match")
 	}
