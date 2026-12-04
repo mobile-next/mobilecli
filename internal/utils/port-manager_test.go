@@ -113,3 +113,20 @@ func TestIsPortAvailable_InvalidPortNumbers(t *testing.T) {
 		})
 	}
 }
+
+func holdLoopbackPort(t *testing.T) int {
+	t.Helper()
+	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	addr, ok := listener.Addr().(*net.TCPAddr)
+	require.True(t, ok)
+	return addr.Port
+}
+
+// an agent listening on 127.0.0.1:P makes P unavailable (#628)
+func TestFindAvailablePortInRange_SkipsPortHeldOnLoopback(t *testing.T) {
+	port := holdLoopbackPort(t)
+	found, err := FindAvailablePortInRange(port, port)
+	assert.Error(t, err, "port %d is held on 127.0.0.1 but was reported free as %d", port, found)
+}
