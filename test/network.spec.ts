@@ -123,6 +123,16 @@ function screenTexts(deviceId: string): string[] {
 	return dumpElements(deviceId).map(elementText).filter(text => text !== '');
 }
 
+// ios asks "Open in “Playground”?" the first time a freshly installed app
+// handles a deep link; this answers Open and returns what was on screen
+function screenTextsAcceptingOpenPrompt(deviceId: string): string[] {
+	const texts = screenTexts(deviceId);
+	if (texts.some(text => text.startsWith('Open in'))) {
+		tapButton(deviceId, 'Open');
+	}
+	return texts;
+}
+
 function tapButton(deviceId: string, text: string): void {
 	const el = findByText(deviceId, text);
 	if (!el) {
@@ -143,7 +153,7 @@ function readNetworkResult(deviceId: string): string {
 async function showNetworkScreen(deviceId: string, button: string): Promise<void> {
 	runMobilecli(['url', 'playground://network', '--device', deviceId]);
 	// polls the texts on screen rather than a boolean, so a failure shows what was there instead
-	await eventually(() => screenTexts(deviceId), `network screen never showed "${button}"`).toContain(button);
+	await eventually(() => screenTextsAcceptingOpenPrompt(deviceId), `network screen never showed "${button}"`).toContain(button);
 }
 
 // `network listen` streams one json object per line on stdout. this starts it,
@@ -255,6 +265,13 @@ function fulfill(deviceId: string, event: PausedEvent, body: string): void {
 	runMobilecli(['network', 'fulfill', '--device', deviceId, '--id', event.requestId, '--status', '200', '--body', body]);
 }
 
+// installs over whatever build is there, so the screen the tests drive is the
+// one this version of the playground has
+function installPlayground(deviceId: string, artifactPath: string): void {
+	execFileSync(mobilecliBinary, ['apps', 'install', artifactPath, '--device', deviceId],
+		{encoding: 'utf8', env: coverageEnv(), timeout: 150000});
+}
+
 // the ios playground release is a simulator build, so a real iphone only has it
 // when someone has signed and installed it there by hand
 function isPlaygroundInstalled(deviceId: string): boolean {
@@ -277,13 +294,19 @@ for (const platform of ['android', 'ios'] as const) {
 		test.beforeAll(async ({deviceType}) => {
 			device = firstDevice(platform, deviceType);
 			isSimulator = deviceType === 'simulator';
-			if (device && !isPlaygroundInstalled(device.id)) {
-				skipReason = `playground is not installed on ${platform} ${deviceType} ${device.id}`;
-				device = null;
+			if (!device) {
+				return;
 			}
-			if (device) {
-				await downloadPlayground(platform);
+			// the release has no signed build for a real iphone, so there it can only
+			// use a playground someone installed by hand
+			if (platform === 'ios' && deviceType === 'real') {
+				if (!isPlaygroundInstalled(device.id)) {
+					skipReason = `playground is not installed on real iphone ${device.id}`;
+					device = null;
+				}
+				return;
 			}
+			installPlayground(device.id, await downloadPlayground(platform));
 		});
 
 		// skips the test unless a device of this platform has the playground app
