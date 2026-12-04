@@ -1202,13 +1202,17 @@ func (s SimulatorDevice) MoveVoiceOver(direction string) (string, error) {
 	return s.deviceKitClient.MoveVoiceOver(direction)
 }
 
+// iosSimulatorPlatform is the "platform" id crash report headers use for the iOS simulator
+const iosSimulatorPlatform = 7
+
 var diagnosticReportsDir = filepath.Join(os.Getenv("HOME"), "Library", "Logs", "DiagnosticReports")
 
 // crashReportIsForSimulator reports whether an .ips diagnostic report at path was
 // produced by the simulator with the given UDID. ~/Library/Logs/DiagnosticReports
 // is shared with the host, so it also holds crashes of host processes (adb,
 // CoreSimulatorBridge, chronod, …) that must not be reported as the device's.
-// Simulator reports carry "is_simulated": 1 in their first-line JSON header and
+// Simulator reports carry "is_simulated": 1 (or, since macOS 27, only
+// "platform": 7, Apple's iOS simulator id) in their first-line JSON header and
 // name the device as com.apple.CoreSimulator.SimDevice.<UDID> in the body, which
 // together scope the listing to this one simulator.
 func crashReportIsForSimulator(path, udid string) bool {
@@ -1225,7 +1229,7 @@ func crashReportIsForSimulator(path, udid string) bool {
 	if err := json.Unmarshal(header, &meta); err != nil {
 		return false
 	}
-	if sim, ok := meta["is_simulated"]; !ok || !isTruthyJSON(sim) {
+	if !isTruthyJSON(meta["is_simulated"]) && meta["platform"] != float64(iosSimulatorPlatform) {
 		return false
 	}
 
