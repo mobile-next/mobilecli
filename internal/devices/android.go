@@ -35,6 +35,9 @@ const androidDiscoveryGetpropTimeout = 5 * time.Second
 // uiAutomatorDumpRunner runs one `uiautomator dump` and returns its raw output
 type uiAutomatorDumpRunner func() ([]byte, error)
 
+// uiAutomatorRetryDelay is the pause between `uiautomator dump` tries
+const uiAutomatorRetryDelay = 250 * time.Millisecond
+
 // androidVersionUnknown is reported for a device whose Android version cannot be read.
 const androidVersionUnknown = "unknown"
 
@@ -2158,14 +2161,19 @@ func (d *AndroidDevice) getDeviceServerDump(opts DumpOptions) (string, error) {
 func (d *AndroidDevice) getUiAutomatorDump() (string, error) {
 	return readUiAutomatorXML(func() ([]byte, error) {
 		return d.runAdbCommand("exec-out", "uiautomator", "dump", "/dev/tty")
-	})
+	}, uiAutomatorRetryDelay)
 }
 
 // readUiAutomatorXML runs the dump until it returns an XML document, retrying
-// the transient failures uiautomator reports while a window is busy
-func readUiAutomatorXML(runDump uiAutomatorDumpRunner) (string, error) {
+// the transient failures uiautomator reports while a window is busy, waiting
+// retryDelay between tries so a window that is still drawing can settle
+func readUiAutomatorXML(runDump uiAutomatorDumpRunner, retryDelay time.Duration) (string, error) {
 	lastLine := ""
 	for tries := 0; tries < 10; tries++ {
+		if tries > 0 {
+			time.Sleep(retryDelay)
+		}
+
 		output, err := runDump()
 		if err != nil {
 			return "", fmt.Errorf("failed to run uiautomator dump: %w", err)
