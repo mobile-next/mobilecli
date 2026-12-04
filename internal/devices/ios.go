@@ -574,7 +574,7 @@ func (d *IOSDevice) ensureDeviceKitAgentForwarder() error {
 		return nil
 	}
 
-	port, err := findAvailablePortInRange(portRangeStart, portRangeEnd)
+	port, err := utils.FindAvailablePortInRange(portRangeStart, portRangeEnd)
 	if err != nil {
 		return fmt.Errorf("failed to find available port: %w", err)
 	}
@@ -1471,7 +1471,7 @@ func (d *IOSDevice) ensureDeviceKitPortForwarders() (*DeviceKitInfo, error) {
 	d.mu.Unlock()
 
 	if !hasHTTPForwarder {
-		httpPort, err = findAvailablePortInRange(portRangeStart, portRangeEnd)
+		httpPort, err = utils.FindAvailablePortInRange(portRangeStart, portRangeEnd)
 		if err != nil {
 			return nil, fmt.Errorf("failed to find available port for HTTP: %w", err)
 		}
@@ -1498,7 +1498,7 @@ func (d *IOSDevice) ensureDeviceKitPortForwarders() (*DeviceKitInfo, error) {
 	d.mu.Unlock()
 
 	if !hasStreamForwarder {
-		streamPort, err = findAvailablePortInRange(portRangeStart, portRangeEnd)
+		streamPort, err = utils.FindAvailablePortInRange(portRangeStart, portRangeEnd)
 		if err != nil {
 			if !hasHTTPForwarder {
 				_ = d.portForwarderDeviceKit.Stop()
@@ -1544,7 +1544,7 @@ func (d *IOSDevice) isDeviceKitRunning() bool {
 	}
 
 	// find an available local port for testing
-	testPort, err := findAvailablePortInRange(portRangeStart, portRangeEnd)
+	testPort, err := utils.FindAvailablePortInRange(portRangeStart, portRangeEnd)
 	if err != nil {
 		utils.Verbose("Could not find available port for DeviceKit check: %v", err)
 		return false
@@ -1604,7 +1604,7 @@ func findScreenCaptureAppBundleId(apps []InstalledAppInfo) (string, error) {
 // startDeviceKitAvcForwarders sets up the HTTP and H.264 stream port forwarders,
 // cleaning up any partially created forwarder on failure.
 func (d *IOSDevice) startDeviceKitAvcForwarders() (int, int, error) {
-	localHTTPPort, err := findAvailablePortInRange(portRangeStart, portRangeEnd)
+	localHTTPPort, err := utils.FindAvailablePortInRange(portRangeStart, portRangeEnd)
 	if err != nil {
 		return 0, 0, fmt.Errorf("failed to find available port for HTTP: %w", err)
 	}
@@ -1618,7 +1618,7 @@ func (d *IOSDevice) startDeviceKitAvcForwarders() (int, int, error) {
 	}
 	utils.Verbose("Port forwarding started: localhost:%d -> device:%d (HTTP)", localHTTPPort, deviceKitHTTPPort)
 
-	localStreamPort, err := findAvailablePortInRange(portRangeStart, portRangeEnd)
+	localStreamPort, err := utils.FindAvailablePortInRange(portRangeStart, portRangeEnd)
 	if err != nil {
 		_ = d.portForwarderDeviceKit.Stop()
 		return 0, 0, fmt.Errorf("failed to find available port for stream: %w", err)
@@ -1738,16 +1738,6 @@ func (d *IOSDevice) StartDeviceKitAvc(hook *ShutdownHook) (*DeviceKitInfo, error
 		HTTPPort:   localHTTPPort,
 		StreamPort: localStreamPort,
 	}, nil
-}
-
-// findAvailablePortInRange finds an available port in the specified range
-func findAvailablePortInRange(start, end int) (int, error) {
-	for port := start; port <= end; port++ {
-		if utils.IsPortAvailable("localhost", port) {
-			return port, nil
-		}
-	}
-	return 0, fmt.Errorf("no available ports found in range %d-%d", start, end)
 }
 
 func (d *IOSDevice) ListCrashReports() ([]CrashReport, error) {
