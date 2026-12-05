@@ -171,3 +171,26 @@ func TestCoreDeviceRefusesUsbmuxFeatures(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestTransportChanged(t *testing.T) {
+	reached := func() bool { return true }
+	unreached := func() bool { return false }
+	cases := []struct {
+		name    string
+		current IOSTransport
+		onUSB   bool
+		reached func() bool
+		want    bool
+	}{
+		{"coredevice back on USB", IOSTransportCoreDevice, true, reached, true},
+		{"coredevice off USB", IOSTransportCoreDevice, false, unreached, false},
+		{"usbmux on USB", IOSTransportUsbmux, true, reached, false},
+		{"usbmux off USB, devicectl reaches it", IOSTransportUsbmux, false, reached, true},
+		{"usbmux off USB, devicectl does not reach it", IOSTransportUsbmux, false, unreached, false},
+	}
+	for _, c := range cases {
+		if got := transportChanged(c.current, c.onUSB, c.reached); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -123,10 +124,11 @@ func (d *IOSDevice) Transport() IOSTransport {
 	return IOSTransportUsbmux
 }
 
-// TransportChanged reports whether the device must now be reached the other
-// way: a usbmux device that left USB, or a CoreDevice one that is back on USB.
-// A daemon caches devices by udid, so without this a phone unplugged from the
-// Mac would keep failing over usbmuxd until the daemon restarts.
+// TransportChanged reports whether discovery would now reach the device the
+// other way: a CoreDevice device that is back on USB, or a usbmux one that left
+// USB for a device that devicectl reaches. A daemon caches devices by udid, so
+// without this a phone unplugged from the Mac would keep failing over usbmuxd
+// until the daemon restarts.
 func (d *IOSDevice) TransportChanged() bool {
 	if coreDeviceForced() {
 		return false
@@ -141,7 +143,23 @@ func (d *IOSDevice) TransportChanged() bool {
 			onUSB = true
 		}
 	}
-	return onUSB == (d.coreDevice != nil)
+	return transportChanged(d.Transport(), onUSB, func() bool {
+		return slices.ContainsFunc(listCoreDevices(), func(c coreDevice) bool { return c.UDID == d.Udid })
+	})
+}
+
+// transportChanged applies discovery's choice to a cached device. A device off
+// USB that devicectl does not reach stays on usbmux, as discovery keeps it, so
+// reachedOverCoreDevice (a devicectl call) runs only for a usbmux device off USB.
+func transportChanged(current IOSTransport, onUSB bool, reachedOverCoreDevice func() bool) bool {
+	switch {
+	case onUSB:
+		return current == IOSTransportCoreDevice
+	case current == IOSTransportCoreDevice:
+		return false
+	default:
+		return reachedOverCoreDevice()
+	}
 }
 
 // requireUsbmux refuses a go-ios call on a device reached over CoreDevice.
