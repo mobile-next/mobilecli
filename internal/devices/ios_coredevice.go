@@ -48,6 +48,8 @@ type coreDevice struct {
 // coreDeviceLink is a device's CoreDevice connection: its tunnel address, read
 // on demand and kept until a dial to it fails, and the runner we started.
 type coreDeviceLink struct {
+	starting sync.Mutex // one agent start at a time, so no runner goes untracked
+
 	mu       sync.Mutex
 	tunnelIP string
 	runner   *exec.Cmd

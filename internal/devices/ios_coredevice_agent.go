@@ -116,6 +116,9 @@ func (d *IOSDevice) startAgentOverCoreDevice(config StartAgentConfig) error {
 	if config.Hook != nil {
 		config.Hook.Register(fmt.Sprintf("ios-device-%s", d.Udid), d.Cleanup)
 	}
+	// a second caller waits here, then finds the first one's runner answering
+	d.coreDevice.starting.Lock()
+	defer d.coreDevice.starting.Unlock()
 
 	tunnelIP, err := d.coreDevice.tunnelAddress(d.Udid, false)
 	if err != nil {
@@ -186,6 +189,7 @@ func (d *IOSDevice) launchRunnerOverCoreDevice(tunnelIP string, config StartAgen
 
 	config.reportProgress("Waiting for agent to start")
 	if err := d.waitForRunner(exited, logPath); err != nil {
+		d.stopRunnerOverCoreDevice()
 		return err
 	}
 	d.backgroundAgent(meta.PackageName)
