@@ -827,7 +827,7 @@ func (s *SimulatorDevice) StartScreenCapture(config ScreenCaptureConfig) error {
 		config.OnProgress("Starting video stream")
 	}
 
-	mjpegURL := buildMjpegURL(mjpegPort, config.FPS, config.Scale)
+	mjpegURL := buildMjpegURL(fmt.Sprintf("http://localhost:%d", mjpegPort), config.FPS, config.Scale)
 	mjpegClient := mjpeg.NewDeviceKitMjpegClient(mjpegURL)
 	return mjpegClient.StartScreenCapture(config.Format, config.OnData)
 }
