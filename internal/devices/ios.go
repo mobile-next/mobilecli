@@ -76,7 +76,6 @@ type IOSDevice struct {
 	flutterCandidate            flutterCandidate // Info.plist verdict for the last foreground process
 	tunnelManager               *ios.TunnelManager
 	deviceKitClient             *devicekit.DeviceKitClient
-	mjpegClient                 *mjpeg.DeviceKitMjpegClient
 	deviceKitCancel             context.CancelFunc
 	portForwarderDeviceKitAgent *ios.PortForwarder
 	portForwarderMjpeg          *ios.PortForwarder
@@ -1177,15 +1176,14 @@ func (d *IOSDevice) StartScreenCapture(config ScreenCaptureConfig) error {
 	// mjpeg is served on the same port as the agent HTTP server at /mjpeg
 	d.mu.Lock()
 	agentPort := d.deviceKitClient.Port()
-	mjpegURL := buildMjpegURL(agentPort, config.FPS, config.Scale)
-	d.mjpegClient = mjpeg.NewDeviceKitMjpegClient(mjpegURL)
+	mjpegURL := buildMjpegURL(agentPort, config)
 	d.mu.Unlock()
 
 	if config.OnProgress != nil {
 		config.OnProgress("Starting video stream")
 	}
 
-	return d.mjpegClient.StartScreenCapture(config.Format, config.OnData)
+	return mjpeg.NewDeviceKitMjpegClient(mjpegURL).StartScreenCapture(config.StopChan, config.OnData)
 }
 
 func (d *IOSDevice) DumpSource(_ DumpOptions) ([]ScreenElement, error) {

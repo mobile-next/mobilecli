@@ -89,16 +89,20 @@ const (
 	DefaultFramerate = 30
 )
 
-func buildMjpegURL(port, fps int, scale float64) string {
+func buildMjpegURL(port int, config ScreenCaptureConfig) string {
 	url := fmt.Sprintf("http://localhost:%d/mjpeg", port)
 	sep := "?"
-	if fps > 0 {
-		url += fmt.Sprintf("%sfps=%d", sep, fps)
+	if config.FPS > 0 {
+		url += fmt.Sprintf("%sfps=%d", sep, config.FPS)
 		sep = "&"
 	}
-	scalePercent := int(scale * 100)
+	scalePercent := int(config.Scale * 100)
 	if scalePercent > 0 && scalePercent != 100 {
 		url += fmt.Sprintf("%sscale=%d", sep, scalePercent)
+		sep = "&"
+	}
+	if config.Quality > 0 {
+		url += fmt.Sprintf("%squality=%d", sep, config.Quality)
 	}
 	return url
 }
