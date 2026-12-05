@@ -1,14 +1,17 @@
 package devices
 
 import (
+	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -273,10 +276,11 @@ func findFFmpeg() (string, error) {
 	return "", fmt.Errorf("screen recording over the %s transport needs ffmpeg on PATH", IOSTransportCoreDevice)
 }
 
-// ScreenRecord records DeviceKit's MJPEG stream to an H.264 mp4 with ffmpeg.
-// Only devices reached over CoreDevice record this way: the H.264 broadcast
-// app listens on the device's loopback, which the tunnel does not reach.
-func (d *IOSDevice) ScreenRecord(outputPath string, timeLimit int, stopChan <-chan struct{}) error {
+// ScreenRecord records DeviceKit's MJPEG stream to an H.264 mp4 with ffmpeg,
+// and calls onLive once ffmpeg has encoded the first frame. Only devices
+// reached over CoreDevice record this way: the H.264 broadcast app listens on
+// the device's loopback, which the tunnel does not reach.
+func (d *IOSDevice) ScreenRecord(outputPath string, timeLimit int, stopChan <-chan struct{}, onLive func()) error {
 	if d.coreDevice == nil {
 		return fmt.Errorf("device %s records through its H.264 stream", d.Udid)
 	}
@@ -284,53 +288,115 @@ func (d *IOSDevice) ScreenRecord(outputPath string, timeLimit int, stopChan <-ch
 	if err != nil {
 		return err
 	}
-	if stopChan == nil {
-		stopChan = make(chan struct{})
-	}
-
 	mjpegURL := buildMjpegURL(d.deviceKitClient.BaseURL(), DefaultFramerate, DefaultScale)
-	args := []string{"-hide_banner", "-loglevel", "error", "-y",
+	args := []string{"-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y",
 		"-use_wallclock_as_timestamps", "1", "-f", "mpjpeg", "-i", mjpegURL,
 		"-fps_mode", "vfr", "-enc_time_base", "1/1000", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
 		"-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
 		outputPath}
 	utils.Verbose("[%s] recording: %s %v", IOSTransportCoreDevice, ffmpeg, args)
-	cmd := exec.CommandContext(context.Background(), ffmpeg, args...)
-	cmd.Stderr = os.Stderr
 
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigChan)
 
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("failed to start ffmpeg: %w", err)
+	cmd, live, done, err := startFFmpeg(ffmpeg, args)
+	if err != nil {
+		return err
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
 
-	// SIGINT lets ffmpeg finish the mp4
-	interrupt := func() error {
-		if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
-			_ = cmd.Process.Kill()
-		}
-		return awaitRecordVideoExit(cmd, done)
-	}
+	interrupt := func() error { return stopFFmpeg(cmd, live, done, mjpegURL) }
 	var limit <-chan time.Time
 	if timeLimit > 0 {
 		limit = time.After(time.Duration(timeLimit) * time.Second)
 	}
 
-	select {
-	case <-sigChan:
-		return interrupt()
-	case <-stopChan:
-		return interrupt()
-	case <-limit:
-		return interrupt()
-	case err := <-done:
-		if err != nil {
-			return fmt.Errorf("ffmpeg stopped recording: %w", err)
+	notifyLive := live
+	for {
+		select {
+		case <-notifyLive:
+			notifyLive = nil
+			if onLive != nil {
+				onLive()
+			}
+		case <-sigChan:
+			return interrupt()
+		case <-stopChan:
+			return interrupt()
+		case <-limit:
+			return interrupt()
+		case err := <-done:
+			if err != nil {
+				return fmt.Errorf("ffmpeg stopped recording: %w", err)
+			}
+			return nil
 		}
-		return nil
 	}
+}
+
+// startFFmpeg starts ffmpeg with its -progress output on stdout. live closes
+// once ffmpeg has encoded a frame. done receives ffmpeg's exit after its
+// progress is read in full, so live is final by then.
+func startFFmpeg(ffmpeg string, args []string) (*exec.Cmd, <-chan struct{}, <-chan error, error) {
+	cmd := exec.CommandContext(context.Background(), ffmpeg, args...)
+	cmd.Stderr = os.Stderr
+	progress, progressOut, err := os.Pipe()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	cmd.Stdout = progressOut
+	err = cmd.Start()
+	_ = progressOut.Close()
+	if err != nil {
+		_ = progress.Close()
+		return nil, nil, nil, fmt.Errorf("failed to start ffmpeg: %w", err)
+	}
+
+	live := make(chan struct{})
+	progressRead := make(chan struct{})
+	go func() {
+		defer close(progressRead)
+		defer func() { _ = progress.Close() }()
+		watchFFmpegProgress(progress, func() { close(live) })
+	}()
+	done := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		<-progressRead
+		done <- err
+	}()
+	return cmd, live, done, nil
+}
+
+// stopFFmpeg ends a recording with SIGINT, which lets ffmpeg finish the mp4 and
+// makes it exit non-zero even then: whether it encoded a frame tells a
+// recording from a failed one.
+func stopFFmpeg(cmd *exec.Cmd, live <-chan struct{}, done <-chan error, mjpegURL string) error {
+	if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+		_ = cmd.Process.Kill()
+	}
+	if err := awaitRecordVideoExit(cmd, done); err != nil {
+		return err
+	}
+	select {
+	case <-live:
+		return nil
+	default:
+		return fmt.Errorf("ffmpeg recorded no frames from %s", mjpegURL)
+	}
+}
+
+// watchFFmpegProgress reads ffmpeg's -progress output to its end, so ffmpeg
+// never blocks on the pipe, and calls onFirstFrame once a frame is encoded.
+func watchFFmpegProgress(progress io.Reader, onFirstFrame func()) {
+	seen := false
+	scanner := bufio.NewScanner(progress)
+	for scanner.Scan() {
+		frames, ok := strings.CutPrefix(scanner.Text(), "frame=")
+		if n, err := strconv.Atoi(frames); ok && err == nil && n > 0 && !seen {
+			seen = true
+			onFirstFrame()
+		}
+	}
+	_, _ = io.Copy(io.Discard, progress)
 }

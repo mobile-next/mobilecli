@@ -1,13 +1,23 @@
 package devices
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"image"
+	"image/jpeg"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/mobile-next/mobilecli/internal/devices/devicekit"
 	"howett.net/plist"
 )
 
@@ -200,5 +210,92 @@ func TestCoreDeviceRefusesWebviews(t *testing.T) {
 	_, err := d.ListWebViews()
 	if err == nil || !strings.Contains(err.Error(), "webview control is not supported over the coredevice transport") {
 		t.Fatalf("want a coredevice webview error, got %v", err)
+	}
+}
+
+func TestWatchFFmpegProgressReportsTheFirstEncodedFrame(t *testing.T) {
+	calls := 0
+	watchFFmpegProgress(strings.NewReader("frame=0\nfps=0.00\nprogress=continue\nframe=0\nframe=12\nprogress=continue\nframe=40\nprogress=end\n"), func() { calls++ })
+	if calls != 1 {
+		t.Fatalf("got %d calls, want 1", calls)
+	}
+	watchFFmpegProgress(strings.NewReader("frame=0\nprogress=continue\nframe=0\nprogress=end\n"), func() { calls++ })
+	if calls != 1 {
+		t.Fatalf("a stream with no encoded frame reported one")
+	}
+}
+
+// mjpegServer serves a multipart JPEG stream like DeviceKit's /mjpeg, or only
+// its headers when frames is false.
+func mjpegServer(t *testing.T, frames bool) *httptest.Server {
+	t.Helper()
+	var frame bytes.Buffer
+	if err := jpeg.Encode(&frame, image.NewGray(image.Rect(0, 0, 64, 64)), nil); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+		flush := http.NewResponseController(w).Flush
+		_ = flush()
+		for {
+			if frames {
+				_, _ = fmt.Fprintf(w, "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", frame.Len())
+				_, _ = w.Write(frame.Bytes())
+				_, _ = io.WriteString(w, "\r\n")
+				_ = flush()
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(33 * time.Millisecond):
+			}
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func recordFrom(t *testing.T, server *httptest.Server, stop <-chan struct{}, onLive func()) (string, error) {
+	t.Helper()
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("needs ffmpeg")
+	}
+	d := newCoreDeviceIOSDevice(coreDevice{UDID: "X"})
+	d.deviceKitClient = devicekit.NewDeviceKitClient(server.URL)
+	output := filepath.Join(t.TempDir(), "recording.mp4")
+	return output, d.ScreenRecord(output, 0, stop, onLive)
+}
+
+func TestScreenRecordOverCoreDeviceIsLiveOnceFramesArrive(t *testing.T) {
+	stop := make(chan struct{})
+	live := make(chan struct{})
+	go func() {
+		select {
+		case <-live:
+		case <-time.After(20 * time.Second):
+		}
+		close(stop)
+	}()
+	output, err := recordFrom(t, mjpegServer(t, true), stop, func() { close(live) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-live:
+	default:
+		t.Fatal("never reported live")
+	}
+	if info, err := os.Stat(output); err != nil || info.Size() == 0 {
+		t.Fatalf("no recording written: %v", err)
+	}
+}
+
+func TestScreenRecordOverCoreDeviceFailsWithoutFrames(t *testing.T) {
+	stop := make(chan struct{})
+	time.AfterFunc(2*time.Second, func() { close(stop) })
+	wentLive := false
+	_, err := recordFrom(t, mjpegServer(t, false), stop, func() { wentLive = true })
+	if err == nil || wentLive {
+		t.Fatalf("a stream that sent no frames recorded (err %v, live %v)", err, wentLive)
 	}
 }
