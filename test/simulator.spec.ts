@@ -11,6 +11,7 @@ import {
 } from './simctl';
 import {randomUUID} from "node:crypto";
 import {coverageEnv} from './coverage';
+import {describeFsEdgeCases, type FsCommands} from './fs-edge-cases';
 import {eventually} from './poll';
 import {
 	expectAppShape,
@@ -837,6 +838,11 @@ test.describe('iOS Simulator Tests', () => {
 				});
 			});
 
+			describeFsEdgeCases({
+				commands: () => simulatorId ? fsCommandsFor(simulatorId) : null,
+				writableDir: () => `${getAppContainerPath(simulatorId, PLAYGROUND_PACKAGE)}/Documents`,
+			});
+
 			test.describe('apps clear (com.mobilenext.playground)', () => {
 				test('should reset privacy permissions so the app asks again', async () => {
 					test.skip(!simulatorId, 'simulator not found');
@@ -1312,6 +1318,16 @@ function fsMkdir(simulatorId: string, remotePath: string, parents: boolean): voi
 
 function fsRm(simulatorId: string, remotePath: string, recursive: boolean): void {
 	mobilecli(['fs', 'rm', '--device', simulatorId, ...(recursive ? ['-r'] : []), remotePath]);
+}
+
+function fsCommandsFor(simulatorId: string): FsCommands {
+	return {
+		push: (localPath, remotePath) => fsPush(simulatorId, localPath, remotePath),
+		pull: (remotePath, localPath) => fsPull(simulatorId, remotePath, localPath),
+		mkdir: (remotePath, parents) => fsMkdir(simulatorId, remotePath, parents),
+		rm: (remotePath, recursive) => fsRm(simulatorId, remotePath, recursive),
+		ls: remotePath => fsList(simulatorId, remotePath),
+	};
 }
 
 function writeTempFile(content: string): string {

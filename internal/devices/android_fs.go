@@ -70,6 +70,17 @@ func (d *AndroidDevice) PushFile(localPath, remotePath string) error {
 }
 
 func (d *AndroidDevice) PullFile(remotePath, localPath string) error {
+	// exec-out below drops cat's exit status and mixes its error into the bytes,
+	// so a missing file or a directory would "pull" as cat's error message.
+	// adb shell does report the exit status, so check the path with it first.
+	testCmd, err := d.buildShellCommand(remotePath, "test", "-f", remotePath)
+	if err != nil {
+		return err
+	}
+	if out, err := d.runAdbCommand("shell", testCmd); err != nil {
+		return fmt.Errorf("pull failed: %s is not a regular file on the device: %w: %s", remotePath, err, strings.TrimSpace(string(out)))
+	}
+
 	shellCmd, err := d.buildShellCommand(remotePath, "cat", remotePath)
 	if err != nil {
 		return err
