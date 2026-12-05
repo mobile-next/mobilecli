@@ -194,3 +194,11 @@ func TestTransportChanged(t *testing.T) {
 		}
 	}
 }
+
+func TestCoreDeviceRefusesWebviews(t *testing.T) {
+	d := newCoreDeviceIOSDevice(coreDevice{UDID: "X", TunnelIP: "fd14::1"})
+	_, err := d.ListWebViews()
+	if err == nil || !strings.Contains(err.Error(), "webview control is not supported over the coredevice transport") {
+		t.Fatalf("want a coredevice webview error, got %v", err)
+	}
+}
