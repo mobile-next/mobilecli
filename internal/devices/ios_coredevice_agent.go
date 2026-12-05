@@ -3,6 +3,7 @@ package devices
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -25,6 +26,8 @@ const (
 	agentTestBundleName = "devicekit-iosUITests.xctest"
 	runnerStartTimeout  = 2 * time.Minute
 	runnerStopTimeout   = 10 * time.Second
+	// how long a recording waits for ffmpeg's first encoded frame
+	recordingFirstFrameTimeout = 30 * time.Second
 )
 
 // deviceKitURL is DeviceKit's address on the device's side of the tunnel.
@@ -113,6 +116,14 @@ func (d *IOSDevice) useDeviceKitAt(tunnelIP string) bool {
 	return err == nil
 }
 
+// agent returns the DeviceKit client, which useDeviceKitAt replaces when the
+// tunnel moves, possibly while another command is running.
+func (d *IOSDevice) agent() *devicekit.DeviceKitClient {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.deviceKitClient
+}
+
 // startAgentOverCoreDevice reuses a runner that answers on the tunnel, else
 // starts one with xcodebuild, listening on the tunnel address only.
 func (d *IOSDevice) startAgentOverCoreDevice(config StartAgentConfig) error {
@@ -187,8 +198,16 @@ func (d *IOSDevice) launchRunnerOverCoreDevice(tunnelIP string, config StartAgen
 	go func() { exited <- cmd.Wait() }()
 
 	d.coreDevice.mu.Lock()
-	d.coreDevice.runner = cmd
+	released := d.coreDevice.released
+	if !released {
+		d.coreDevice.runner = cmd
+	}
 	d.coreDevice.mu.Unlock()
+	if released {
+		// Cleanup ran while this runner started and could not stop it
+		_ = cmd.Process.Kill()
+		return fmt.Errorf("device %s was released while its agent started", d.Udid)
+	}
 
 	config.reportProgress("Waiting for agent to start")
 	if err := d.waitForRunner(exited, logPath); err != nil {
@@ -210,7 +229,7 @@ func (d *IOSDevice) waitForRunner(exited <-chan error, logPath string) error {
 		case <-deadline:
 			return fmt.Errorf("timed out after %s waiting for the agent; see %s", runnerStartTimeout, logPath)
 		case <-ticker.C:
-			if _, err := d.deviceKitClient.GetStatus(); err == nil {
+			if _, err := d.agent().GetStatus(); err == nil {
 				return nil
 			}
 		}
@@ -228,7 +247,7 @@ func (d *IOSDevice) stopRunnerOverCoreDevice() {
 	}
 
 	utils.Verbose("[%s] stopping the agent for device %s", IOSTransportCoreDevice, d.Udid)
-	if err := d.deviceKitClient.Shutdown(); err != nil {
+	if err := d.agent().Shutdown(); err != nil {
 		utils.Verbose("agent shutdown request failed: %v", err)
 	}
 	deadline := time.Now().Add(runnerStopTimeout)
@@ -242,7 +261,7 @@ func (d *IOSDevice) stopRunnerOverCoreDevice() {
 }
 
 func (d *IOSDevice) infoOverCoreDevice() (*FullDeviceInfo, error) {
-	windowSize, err := d.deviceKitClient.GetWindowSize()
+	windowSize, err := d.agent().GetWindowSize()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get window size from DeviceKit agent: %w", err)
 	}
@@ -288,7 +307,7 @@ func (d *IOSDevice) ScreenRecord(outputPath string, timeLimit int, stopChan <-ch
 	if err != nil {
 		return err
 	}
-	mjpegURL := buildMjpegURL(d.deviceKitClient.BaseURL(), DefaultFramerate, DefaultScale)
+	mjpegURL := buildMjpegURL(d.agent().BaseURL(), DefaultFramerate, DefaultScale)
 	args := []string{"-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y",
 		"-use_wallclock_as_timestamps", "1", "-f", "mpjpeg", "-i", mjpegURL,
 		"-fps_mode", "vfr", "-enc_time_base", "1/1000", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
@@ -306,19 +325,22 @@ func (d *IOSDevice) ScreenRecord(outputPath string, timeLimit int, stopChan <-ch
 	}
 
 	interrupt := func() error { return stopFFmpeg(cmd, live, done, mjpegURL) }
+	// the time limit runs from the first encoded frame, so startup does not eat into it
 	var limit <-chan time.Time
-	if timeLimit > 0 {
-		limit = time.After(time.Duration(timeLimit) * time.Second)
-	}
-
+	firstFrame := time.After(recordingFirstFrameTimeout)
 	notifyLive := live
 	for {
 		select {
 		case <-notifyLive:
-			notifyLive = nil
+			notifyLive, firstFrame = nil, nil
+			if timeLimit > 0 {
+				limit = time.After(time.Duration(timeLimit) * time.Second)
+			}
 			if onLive != nil {
 				onLive()
 			}
+		case <-firstFrame:
+			return interrupt()
 		case <-sigChan:
 			return interrupt()
 		case <-stopChan:
@@ -326,6 +348,14 @@ func (d *IOSDevice) ScreenRecord(outputPath string, timeLimit int, stopChan <-ch
 		case <-limit:
 			return interrupt()
 		case err := <-done:
+			// live is final once done receives; a frame may have come with the exit
+			if notifyLive != nil && onLive != nil {
+				select {
+				case <-live:
+					onLive()
+				default:
+				}
+			}
 			if err != nil {
 				return fmt.Errorf("ffmpeg stopped recording: %w", err)
 			}
@@ -368,22 +398,30 @@ func startFFmpeg(ffmpeg string, args []string) (*exec.Cmd, <-chan struct{}, <-ch
 	return cmd, live, done, nil
 }
 
-// stopFFmpeg ends a recording with SIGINT, which lets ffmpeg finish the mp4 and
-// makes it exit non-zero even then: whether it encoded a frame tells a
-// recording from a failed one.
+// stopFFmpeg ends a recording with SIGINT, which lets ffmpeg finish the mp4.
+// ffmpeg then exits 255; any other failure may have left the mp4 unfinished.
 func stopFFmpeg(cmd *exec.Cmd, live <-chan struct{}, done <-chan error, mjpegURL string) error {
 	if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
 		_ = cmd.Process.Kill()
 	}
-	if err := awaitRecordVideoExit(cmd, done); err != nil {
-		return err
+	var exitErr error
+	select {
+	case exitErr = <-done:
+	case <-time.After(recordingStopTimeout):
+		_ = cmd.Process.Kill()
+		<-done
+		return fmt.Errorf("ffmpeg did not stop within %s and was killed", recordingStopTimeout)
 	}
 	select {
 	case <-live:
-		return nil
 	default:
 		return fmt.Errorf("ffmpeg recorded no frames from %s", mjpegURL)
 	}
+	var exit *exec.ExitError
+	if exitErr != nil && !(errors.As(exitErr, &exit) && exit.ExitCode() == 255) {
+		return fmt.Errorf("ffmpeg failed while finishing the recording: %w", exitErr)
+	}
+	return nil
 }
 
 // watchFFmpegProgress reads ffmpeg's -progress output to its end, so ffmpeg

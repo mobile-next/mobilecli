@@ -405,6 +405,9 @@ func (d *IOSDevice) StartTunnelWithCallback(onProcessDied func(error)) error {
 // Cleanup gracefully cleans up all device resources
 func (d *IOSDevice) Cleanup() error {
 	if d.coreDevice != nil {
+		d.coreDevice.mu.Lock()
+		d.coreDevice.released = true
+		d.coreDevice.mu.Unlock()
 		d.stopRunnerOverCoreDevice()
 		return nil
 	}

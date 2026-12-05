@@ -53,6 +53,7 @@ type coreDeviceLink struct {
 	mu       sync.Mutex
 	tunnelIP string
 	runner   *exec.Cmd
+	released bool // set by Cleanup: a runner that starts afterwards is stopped at once
 }
 
 // tunnelAddress returns the device's tunnel address. refresh re-reads it, which

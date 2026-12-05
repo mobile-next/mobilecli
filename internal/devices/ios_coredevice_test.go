@@ -227,7 +227,8 @@ func TestWatchFFmpegProgressReportsTheFirstEncodedFrame(t *testing.T) {
 
 // mjpegServer serves a multipart JPEG stream like DeviceKit's /mjpeg, or only
 // its headers when frames is false.
-func mjpegServer(t *testing.T, frames bool) *httptest.Server {
+// mjpegServer streams frames after the given delay, or none when frames is false.
+func mjpegServer(t *testing.T, frames bool, delay time.Duration) *httptest.Server {
 	t.Helper()
 	var frame bytes.Buffer
 	if err := jpeg.Encode(&frame, image.NewGray(image.Rect(0, 0, 64, 64)), nil); err != nil {
@@ -237,8 +238,9 @@ func mjpegServer(t *testing.T, frames bool) *httptest.Server {
 		w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary=frame")
 		flush := http.NewResponseController(w).Flush
 		_ = flush()
+		start := time.Now()
 		for {
-			if frames {
+			if frames && time.Since(start) >= delay {
 				_, _ = fmt.Fprintf(w, "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", frame.Len())
 				_, _ = w.Write(frame.Bytes())
 				_, _ = io.WriteString(w, "\r\n")
@@ -255,7 +257,7 @@ func mjpegServer(t *testing.T, frames bool) *httptest.Server {
 	return server
 }
 
-func recordFrom(t *testing.T, server *httptest.Server, stop <-chan struct{}, onLive func()) (string, error) {
+func recordFrom(t *testing.T, server *httptest.Server, timeLimit int, stop <-chan struct{}, onLive func()) (string, error) {
 	t.Helper()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("needs ffmpeg")
@@ -263,7 +265,7 @@ func recordFrom(t *testing.T, server *httptest.Server, stop <-chan struct{}, onL
 	d := newCoreDeviceIOSDevice(coreDevice{UDID: "X"})
 	d.deviceKitClient = devicekit.NewDeviceKitClient(server.URL)
 	output := filepath.Join(t.TempDir(), "recording.mp4")
-	return output, d.ScreenRecord(output, 0, stop, onLive)
+	return output, d.ScreenRecord(output, timeLimit, stop, onLive)
 }
 
 func TestScreenRecordOverCoreDeviceIsLiveOnceFramesArrive(t *testing.T) {
@@ -276,7 +278,7 @@ func TestScreenRecordOverCoreDeviceIsLiveOnceFramesArrive(t *testing.T) {
 		}
 		close(stop)
 	}()
-	output, err := recordFrom(t, mjpegServer(t, true), stop, func() { close(live) })
+	output, err := recordFrom(t, mjpegServer(t, true, 0), 0, stop, func() { close(live) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,8 +296,49 @@ func TestScreenRecordOverCoreDeviceFailsWithoutFrames(t *testing.T) {
 	stop := make(chan struct{})
 	time.AfterFunc(2*time.Second, func() { close(stop) })
 	wentLive := false
-	_, err := recordFrom(t, mjpegServer(t, false), stop, func() { wentLive = true })
+	_, err := recordFrom(t, mjpegServer(t, false, 0), 0, stop, func() { wentLive = true })
 	if err == nil || wentLive {
 		t.Fatalf("a stream that sent no frames recorded (err %v, live %v)", err, wentLive)
+	}
+}
+
+func TestScreenRecordOverCoreDeviceTimesFromTheFirstFrame(t *testing.T) {
+	live := false
+	_, err := recordFrom(t, mjpegServer(t, true, 2*time.Second), 1, nil, func() { live = true })
+	if err != nil || !live {
+		t.Fatalf("a 1 s recording of a stream that starts after 2 s failed (err %v, live %v)", err, live)
+	}
+}
+
+// stopFakeFFmpeg runs a stand-in for ffmpeg that reports an encoded frame and
+// exits with the given status on SIGINT, then stops it as a recording would be.
+func stopFakeFFmpeg(t *testing.T, exitOnInterrupt int) error {
+	t.Helper()
+	script := filepath.Join(t.TempDir(), "ffmpeg")
+	body := fmt.Sprintf("#!/bin/sh\ntrap 'exit %d' INT\necho frame=1\nwhile :; do sleep 0.05; done\n", exitOnInterrupt)
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd, live, done, err := startFFmpeg(script, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-live:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stand-in never reported a frame")
+	}
+	return stopFFmpeg(cmd, live, done, "test stream")
+}
+
+func TestStopFFmpegAcceptsTheExitAfterSIGINT(t *testing.T) {
+	if err := stopFakeFFmpeg(t, 255); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStopFFmpegReportsAFailedFinish(t *testing.T) {
+	if err := stopFakeFFmpeg(t, 1); err == nil {
+		t.Fatal("a recording whose ffmpeg failed while finishing reported success")
 	}
 }
