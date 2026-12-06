@@ -547,6 +547,54 @@ func TestFilterSourceElementsDoesNotMarkNonSwitchAsChecked(t *testing.T) {
 	}
 }
 
+// A React Native checkbox or radio button reports its state only in its value,
+// e.g. "checkbox, checked". It must surface as checked like on Android, so
+// toBeChecked() works on both, and "unchecked" must not count as checked, see
+// https://github.com/mobile-next/mobilecli/issues/636
+func TestFilterSourceElementsReadsCheckedStateFromValue(t *testing.T) {
+	cases := []struct {
+		name        string
+		elementType string
+		value       string
+		checked     bool
+	}{
+		{name: "checked checkbox", elementType: "Other", value: "checkbox, checked", checked: true},
+		{name: "unchecked checkbox", elementType: "Other", value: "checkbox, unchecked", checked: false},
+		{name: "mixed checkbox", elementType: "Other", value: "checkbox, mixed", checked: false},
+		{name: "checked radio button", elementType: "Other", value: "radio button, checked", checked: true},
+		{name: "unchecked radio button", elementType: "Other", value: "radio button, unchecked", checked: false},
+		{name: "checked radio button with a value text", elementType: "Other", value: "radio button, checked, 2 to 3 days", checked: true},
+		{name: "switch that is on, unchanged", elementType: "Switch", value: "1", checked: true},
+		{name: "switch that is off, unchanged", elementType: "Switch", value: "0", checked: false},
+		{name: "text field that says checked", elementType: "TextField", value: "checked", checked: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			output := filterSourceElements(sourceTreeElement{
+				Type:          "XCUIElementType" + tc.elementType,
+				Label:         strPtr("I agree to the terms"),
+				RawIdentifier: strPtr("terms"),
+				Value:         strPtr(tc.value),
+				Rect:          visibleRect(16, 300, 370, 44),
+			})
+
+			if len(output) != 1 {
+				t.Fatalf("expected 1 element, got %d: %+v", len(output), output)
+			}
+			if tc.checked && !isChecked(output[0]) {
+				t.Errorf("expected checked, got %+v", output[0].Checked)
+			}
+			if !tc.checked && output[0].Checked != nil {
+				t.Errorf("expected checked to be unset, got %v", *output[0].Checked)
+			}
+			if output[0].Value == nil || *output[0].Value != tc.value {
+				t.Errorf("expected value to stay %q, got %+v", tc.value, output[0].Value)
+			}
+		})
+	}
+}
+
 // Snapshotting a heavy screen can take the agent longer than the default RPC
 // timeout; dump ui has to wait for it instead of failing with "context
 // deadline exceeded", see https://github.com/mobile-next/mobilecli/issues/448
