@@ -5,6 +5,14 @@ import (
 	"testing"
 )
 
+func TestSimulatorScreenCaptureRejectsAVC(t *testing.T) {
+	simulator := &SimulatorDevice{}
+	err := simulator.StartScreenCapture(ScreenCaptureConfig{Format: FormatAVC})
+	if err == nil || !strings.Contains(err.Error(), "avc format is not supported on iOS simulators") {
+		t.Fatalf("expected an unsupported AVC error, got %v", err)
+	}
+}
+
 func Test_LaunchApp_ActivityRejectedOnApple(t *testing.T) {
 	opts := LaunchOptions{Activity: ".DebugActivity"}
 

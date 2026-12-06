@@ -26,6 +26,7 @@ import {
 } from './shapes';
 import {
 	centerOf,
+	flattenElements,
 	expectWebViewShape,
 	expectWebViewUrlToBecome,
 	findWebViewButton,
@@ -99,12 +100,16 @@ test.describe('iOS Simulator Tests', () => {
 				test.skip(!simulatorId, 'simulator not found');
 
 				const screenshotPath = `/tmp/screenshot-ios${iosVersion}-${Date.now()}.png`;
-
-				takeScreenshot(simulatorId, screenshotPath);
-				verifyScreenshotFileWasCreated(screenshotPath);
-				verifyScreenshotFileHasValidContent(screenshotPath);
-
-				// console.log(`Screenshot saved at: ${screenshotPath}`);
+				try {
+					takeScreenshot(simulatorId, screenshotPath);
+					const screenshot = fs.readFileSync(screenshotPath);
+					expect(screenshot.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+					const {width, height} = readPngDimensions(screenshotPath);
+					expect(width).toBeGreaterThan(0);
+					expect(height).toBeGreaterThan(0);
+				} finally {
+					fs.rmSync(screenshotPath, {force: true});
+				}
 			});
 
 			test('should open URL https://example.com', async () => {
@@ -114,6 +119,14 @@ test.describe('iOS Simulator Tests', () => {
 			});
 
 			test.describe('screenrecord', () => {
+				test('should report recording failure when the destination parent is missing', ({}, testInfo) => {
+					test.skip(!simulatorId, 'simulator not found');
+
+					const videoPath = testInfo.outputPath('missing', 'recording.mp4');
+					expect(() => recordScreenWithTimeLimit(simulatorId, videoPath, 2)).toThrow(/error during screen recording/);
+					expect(fs.existsSync(videoPath)).toBe(false);
+				});
+
 				test('should record with --time-limit 5 and produce a playable mp4', () => {
 					test.skip(!simulatorId, 'simulator not found');
 
@@ -222,8 +235,9 @@ test.describe('iOS Simulator Tests', () => {
 				test.skip(!simulatorId, 'simulator not found');
 
 				// Launch Settings app
-				launchApp(simulatorId, 'com.apple.Preferences');
-				await new Promise(resolve => setTimeout(resolve, 5000));
+				launchApp(simulatorId, IOS_SETTINGS_BUNDLE_ID);
+				await eventually(() => findElementByName(dumpUI(simulatorId), 'General').rect.width > 0,
+					'General should appear once Settings has finished loading').toBe(true);
 
 				// Dump UI to find General button
 				const uiDump = dumpUI(simulatorId);
@@ -235,11 +249,8 @@ test.describe('iOS Simulator Tests', () => {
 
 				// Tap on General button
 				tap(simulatorId, centerX, centerY);
-				await new Promise(resolve => setTimeout(resolve, 3000));
-
-				// Verify we're in General settings by checking for About element
-				const generalUiDump = dumpUI(simulatorId);
-				verifyElementExists(generalUiDump, 'About');
+				await eventually(() => findElementByName(dumpUI(simulatorId), 'About').rect.width > 0,
+					'About should appear after tapping General').toBe(true);
 			});
 
 			test('should press HOME button and return to home screen from Safari', async () => {
@@ -896,19 +907,6 @@ function takeScreenshot(simulatorId: string, screenshotPath: string): void {
 	mobilecli(['screenshot', '--device', simulatorId, '--format', 'png', '--output', screenshotPath]);
 }
 
-function verifyScreenshotFileWasCreated(screenshotPath: string): void {
-	const fileExists = fs.existsSync(screenshotPath);
-	expect(fileExists).toBe(true);
-	// console.log(`✓ Screenshot file was created: ${screenshotPath}`);
-}
-
-function verifyScreenshotFileHasValidContent(screenshotPath: string): void {
-	const stats = fs.statSync(screenshotPath);
-	const fileSizeInBytes = stats.size;
-
-	expect(fileSizeInBytes).toBeGreaterThan(100 * 1024);
-}
-
 function openUrl(simulatorId: string, url: string): void {
 	mobilecli(['url', url, '--device', simulatorId]);
 }
@@ -1056,11 +1054,7 @@ function verifyHomeScreenIsVisible(uiDump: UIDumpResponse): void {
 */
 
 function findElementByName(uiDump: UIDumpResponse, name: string): UIElement {
-	const elements = uiDump?.data?.elements;
-
-	if (!elements) {
-		throw new Error(`No UI elements found in response. Status: ${uiDump?.status}`);
-	}
+	const elements = flattenElements(uiDump.data.elements);
 
 	const element = elements.find(el => el.name === name || el.label === name);
 
@@ -1104,21 +1098,6 @@ function setClipboard(simulatorId: string, text: string): void {
 function getClipboard(simulatorId: string): string {
 	const response = mobilecli(['io', 'clipboard', 'get', '--device', simulatorId]);
 	return response.data.text;
-}
-
-function verifyElementExists(uiDump: UIDumpResponse, name: string): void {
-	const elements = uiDump?.data?.elements;
-
-	if (!elements) {
-		throw new Error(`No UI elements found in response. Status: ${uiDump?.status}`);
-	}
-
-	const exists = elements.some(el => el.name === name || el.label === name);
-
-	if (!exists) {
-		const availableNames = elements.map(el => el.name || el.label).filter(Boolean).slice(0, 20);
-		throw new Error(`Element with name "${name}" not found. Available elements: ${availableNames.join(', ')}`);
-	}
 }
 
 function bootDevice(simulatorId: string): void {

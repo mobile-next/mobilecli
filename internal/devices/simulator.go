@@ -818,6 +818,10 @@ func (s *SimulatorDevice) Info() (*FullDeviceInfo, error) {
 }
 
 func (s *SimulatorDevice) StartScreenCapture(config ScreenCaptureConfig) error {
+	if config.Format == FormatAVC {
+		return fmt.Errorf("avc format is not supported on iOS simulators")
+	}
+
 	mjpegPort, err := s.getDeviceKitMjpegPort()
 	if err != nil {
 		return fmt.Errorf("failed to get MJPEG port: %w", err)
@@ -827,23 +831,21 @@ func (s *SimulatorDevice) StartScreenCapture(config ScreenCaptureConfig) error {
 		config.OnProgress("Starting video stream")
 	}
 
-	mjpegURL := buildMjpegURL(mjpegPort, config.FPS, config.Scale)
+	mjpegURL := buildMjpegURL(mjpegPort, config)
 	mjpegClient := mjpeg.NewDeviceKitMjpegClient(mjpegURL)
-	return mjpegClient.StartScreenCapture(config.Format, config.OnData)
+	return mjpegClient.StartScreenCapture(config.StopChan, config.OnData)
 }
 
 // ScreenRecord records the simulator screen to a local MP4 file using xcrun simctl.
 // blocks until Ctrl+C is pressed, stopChan is closed, or the time limit is reached.
 // when stopChan is nil, behavior is unchanged (CLI usage).
 func (s *SimulatorDevice) ScreenRecord(localOutput string, timeLimit int, stopChan <-chan struct{}) error {
-	if stopChan == nil {
-		stopChan = make(chan struct{})
-	}
-
 	args := []string{"simctl", "io", s.UDID, "recordVideo", "--codec=h264", "--force", localOutput}
 
 	utils.Verbose("Running: xcrun %s", strings.Join(args, " "))
 	cmd := exec.CommandContext(context.Background(), "xcrun", args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 
 	// handle Ctrl+C: send SIGINT to the simctl process so it finalizes the video
 	sigChan := make(chan os.Signal, 1)
@@ -866,9 +868,11 @@ func (s *SimulatorDevice) ScreenRecord(localOutput string, timeLimit int, stopCh
 	}
 
 	// if time limit is set, stop recording after the specified duration
-	var timer *time.Timer
+	var timeLimitReached <-chan time.Time
 	if timeLimit > 0 {
-		timer = time.AfterFunc(time.Duration(timeLimit)*time.Second, interrupt)
+		timer := time.NewTimer(time.Duration(timeLimit) * time.Second)
+		defer timer.Stop()
+		timeLimitReached = timer.C
 	}
 
 	var stopErr error
@@ -879,16 +883,20 @@ func (s *SimulatorDevice) ScreenRecord(localOutput string, timeLimit int, stopCh
 	case <-stopChan:
 		interrupt()
 		stopErr = awaitRecordVideoExit(cmd, done)
-	case <-done:
-	}
-
-	if timer != nil {
-		timer.Stop()
+	case <-timeLimitReached:
+		interrupt()
+		stopErr = awaitRecordVideoExit(cmd, done)
+	case stopErr = <-done:
 	}
 
 	signal.Stop(sigChan)
-	close(sigChan)
-	return stopErr
+	if stopErr != nil {
+		if diagnostic := strings.TrimSpace(stderr.String()); diagnostic != "" {
+			return fmt.Errorf("simctl recordVideo: %w\n%s", stopErr, diagnostic)
+		}
+		return fmt.Errorf("simctl recordVideo: %w", stopErr)
+	}
+	return nil
 }
 
 // awaitRecordVideoExit waits for the interrupted simctl recordVideo (cmd,
@@ -897,8 +905,8 @@ func (s *SimulatorDevice) ScreenRecord(localOutput string, timeLimit int, stopCh
 // the file it leaves behind is not a complete recording.
 func awaitRecordVideoExit(cmd *exec.Cmd, done <-chan error) error {
 	select {
-	case <-done:
-		return nil
+	case err := <-done:
+		return err
 	case <-time.After(recordingStopTimeout):
 		utils.Info("simctl recordVideo did not stop within %s, killing it", recordingStopTimeout)
 		_ = cmd.Process.Kill()

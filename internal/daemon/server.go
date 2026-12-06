@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"sync"
@@ -203,7 +204,8 @@ func (s *server) handleConn(conn net.Conn) {
 	s.inflight.Add(1)
 	defer s.inflight.Add(-1)
 
-	line, err := readFrame(bufio.NewReader(conn))
+	reader := bufio.NewReader(conn)
+	line, err := readFrame(reader)
 	if err != nil {
 		return
 	}
@@ -220,7 +222,7 @@ func (s *server) handleConn(conn net.Conn) {
 
 	ctx, cancel := context.WithCancel(s.handlers)
 	defer cancel()
-	go cancelOnDisconnect(conn, cancel)
+	go cancelOnDisconnect(reader, cancel)
 
 	var writeMu sync.Mutex
 	notify := func(payload any) error {
@@ -253,10 +255,10 @@ func (s *server) handleConn(conn net.Conn) {
 // error means the client went away, and anything the client sends mid-call is
 // a cancel request (see CancelMethod). either way the handler's context is
 // cancelled; the connection stays open so the final result can still be sent.
-func cancelOnDisconnect(conn net.Conn, cancel context.CancelFunc) {
+func cancelOnDisconnect(reader io.Reader, cancel context.CancelFunc) {
 	buf := make([]byte, 64)
 	for {
-		_, err := conn.Read(buf)
+		_, err := reader.Read(buf)
 		cancel()
 		if err != nil {
 			return

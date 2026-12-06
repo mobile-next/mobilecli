@@ -68,7 +68,7 @@ test.describe('server jsonrpc', () => {
 
 		expect(response.status).toBe(200);
 
-		const jsonResp: JSONRPCResponse = await response.json();
+		const jsonResp = await response.json() as JSONRPCResponse;
 		expect(jsonResp.jsonrpc).toBe('2.0');
 		expect(jsonResp.error).toBeDefined();
 		expect(jsonResp.error).not.toBeNull();
@@ -91,7 +91,7 @@ test.describe('server jsonrpc', () => {
 			headers: {'Content-Type': 'application/json'},
 			body: JSON.stringify(payload)
 		});
-		const data: JSONRPCResponse = await response.json();
+		const data = await response.json() as JSONRPCResponse;
 
 		expect(response.status).toBe(200);
 		expect(data.jsonrpc).toBe('2.0');
@@ -116,7 +116,7 @@ test.describe('server jsonrpc', () => {
 
 		expect(response.status).toBe(200);
 
-		const jsonResp: JSONRPCResponse = await response.json();
+		const jsonResp = await response.json() as JSONRPCResponse;
 		expect(jsonResp.jsonrpc).toBe('2.0');
 		expect(jsonResp.error).toBeDefined();
 		expect(jsonResp.error).not.toBeNull();
@@ -142,7 +142,7 @@ test.describe('server jsonrpc', () => {
 
 		expect(response.status).toBe(200);
 
-		const jsonResp: JSONRPCResponse = await response.json();
+		const jsonResp = await response.json() as JSONRPCResponse;
 		expect(jsonResp.jsonrpc).toBe('2.0');
 		expect(jsonResp.id).toBe(1);
 		expect(jsonResp.error).not.toBeNull();
@@ -168,7 +168,7 @@ test.describe('server jsonrpc', () => {
 
 		expect(response.status).toBe(200);
 
-		const jsonResp: JSONRPCResponse = await response.json();
+		const jsonResp = await response.json() as JSONRPCResponse;
 		expect(jsonResp.error).not.toBeNull();
 
 		if (jsonResp.error) {
@@ -188,7 +188,7 @@ test.describe('server jsonrpc', () => {
 			body: JSON.stringify(payload)
 		});
 
-		const jsonResp: JSONRPCResponse = await response.json();
+		const jsonResp = await response.json() as JSONRPCResponse;
 		expect(jsonResp.error).not.toBeNull();
 
 		if (jsonResp.error) {
@@ -208,7 +208,7 @@ test.describe('server jsonrpc', () => {
 
 		expect(response.status).toBe(200);
 
-		const jsonResp: JSONRPCResponse = await response.json();
+		const jsonResp = await response.json() as JSONRPCResponse;
 		expect(jsonResp.error).not.toBeNull();
 
 		if (jsonResp.error) {
@@ -231,7 +231,7 @@ test.describe('server jsonrpc', () => {
 
 		expect(response.status).toBe(200);
 
-		const jsonResp: JSONRPCResponse = await response.json();
+		const jsonResp = await response.json() as JSONRPCResponse;
 		expect(jsonResp.error).not.toBeNull();
 	});
 });
@@ -382,6 +382,32 @@ test.describe('rpc methods against a live device', () => {
 
 		const result = await rpcExpectResult('device.screenshot', {deviceId: device!.id, format: 'png'});
 		expect(Buffer.from(result.data, 'base64').length).toBeGreaterThan(64 * 1024);
+	});
+
+	test('iOS MJPEG progress and image parts use the advertised boundary', async () => {
+		const result = await rpcExpectResult('devices.list', {platform: 'ios', type: 'simulator'});
+		const simulator = (result.devices as RpcDevice[])[0];
+		test.skip(!simulator, 'no iOS simulator found');
+		const {sessionUrl} = await rpcExpectResult('device.screencapture', {deviceId: simulator.id, format: 'mjpeg'});
+		const response = await fetch(new URL(sessionUrl, TEST_SERVER_URL), {signal: AbortSignal.timeout(15000)});
+		expect(response.ok).toBe(true);
+		const boundary = response.headers.get('content-type')?.match(/boundary=([^;]+)/)?.[1];
+		expect(boundary).toBeTruthy();
+		const body = response.body!.getReader();
+		const decoder = new TextDecoder();
+		let received = '';
+		try {
+			while (!received.includes('Content-Type: image/jpeg')) {
+				const chunk = await body.read();
+				if (chunk.done) break;
+				received += decoder.decode(chunk.value, {stream: true});
+			}
+			const partHeaders = Array.from(received.matchAll(/--([^\r\n]+)\r\nContent-Type: ([^\r\n]+)/g), match => match.slice(1));
+			expect(partHeaders).toContainEqual([boundary, 'application/json']);
+			expect(partHeaders).toContainEqual([boundary, 'image/jpeg']);
+		} finally {
+			await body.cancel();
+		}
 	});
 
 	test('device.apps.list should return installed packages', async () => {

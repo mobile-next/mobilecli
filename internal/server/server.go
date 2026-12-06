@@ -62,6 +62,7 @@ type StreamSession struct {
 	Quality   int
 	Scale     float64
 	FPS       int
+	Platform  string
 	CreatedAt time.Time
 	ExpiresAt time.Time // CreatedAt + 1 minute
 	InUse     bool      // prevents duplicate connections
@@ -1642,7 +1643,7 @@ func withScreenCaptureDefaults(req commands.ScreenCaptureRequest) (commands.Scre
 }
 
 // mjpegProgressWriter sends progress messages as JSON-RPC notifications through the MJPEG stream.
-func mjpegProgressWriter(w http.ResponseWriter) func(string) {
+func mjpegProgressWriter(w http.ResponseWriter, boundary string) func(string) {
 	return func(message string) {
 		notification := newJsonRpcNotification(message)
 		statusJSON, err := json.Marshal(notification)
@@ -1650,9 +1651,16 @@ func mjpegProgressWriter(w http.ResponseWriter) func(string) {
 			log.Printf("Failed to marshal progress message: %v", err)
 			return
 		}
-		mimeMessage := fmt.Sprintf("--BoundaryString\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s\r\n", len(statusJSON), statusJSON)
+		mimeMessage := fmt.Sprintf("--%s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s\r\n", boundary, len(statusJSON), statusJSON)
 		streamWriter(w)([]byte(mimeMessage))
 	}
+}
+
+func mjpegBoundary(platform string) string {
+	if platform == devices.PlatformIOS {
+		return "mjpeg-frame-boundary"
+	}
+	return "BoundaryString"
 }
 
 // streamWriter writes and flushes each chunk; it reports false once the viewer is gone.
@@ -1710,6 +1718,7 @@ func handleScreenCaptureSession(params json.RawMessage) (any, error) {
 		Quality:   screenCaptureParams.Quality,
 		Scale:     screenCaptureParams.Scale,
 		FPS:       screenCaptureParams.FPS,
+		Platform:  target.Platform,
 		CreatedAt: time.Now(),
 		ExpiresAt: time.Now().Add(1 * time.Minute),
 		InUse:     false,
@@ -1936,9 +1945,10 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 		utils.Verbose("failed to extend write deadline: %v", err)
 	}
 
+	boundary := mjpegBoundary(session.Platform)
 	// set streaming headers based on format
 	if session.Format == devices.FormatMJPEG {
-		w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary=BoundaryString")
+		w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary="+boundary)
 	} else {
 		// avc format
 		w.Header().Set("Content-Type", "video/h264")
@@ -1950,17 +1960,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 	// progress messages are only representable inside the MJPEG multipart stream
 	var onProgress func(string)
 	if session.Format == devices.FormatMJPEG {
-		onProgress = func(message string) {
-			statusJSON, err := json.Marshal(newJsonRpcNotification(message))
-			if err != nil {
-				log.Printf("Failed to marshal progress message: %v", err)
-				return
-			}
-			mimeMessage := fmt.Sprintf("--BoundaryString\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s\r\n", len(statusJSON), statusJSON)
-			if _, err := (flushWriter{w: w}).Write([]byte(mimeMessage)); err != nil {
-				utils.Verbose("failed to write status message: %v", err)
-			}
-		}
+		onProgress = mjpegProgressWriter(w, boundary)
 	}
 
 	err = streamFromDaemon(r.Context(), "cli.screencapture", commands.ScreenCaptureStreamRequest{
@@ -2007,9 +2007,10 @@ func handleScreenCapture(r *http.Request, w http.ResponseWriter, params json.Raw
 		}
 	}
 
+	boundary := mjpegBoundary(targetDevice.Platform())
 	// Set headers for streaming response based on format
 	if screenCaptureParams.Format == devices.FormatMJPEG {
-		w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary=BoundaryString")
+		w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary="+boundary)
 	} else {
 		// avc format
 		w.Header().Set("Content-Type", "video/h264")
@@ -2022,7 +2023,7 @@ func handleScreenCapture(r *http.Request, w http.ResponseWriter, params json.Raw
 	// only used for MJPEG format, not for AVC
 	var progressCallback func(string)
 	if screenCaptureParams.Format == devices.FormatMJPEG {
-		progressCallback = mjpegProgressWriter(w)
+		progressCallback = mjpegProgressWriter(w, boundary)
 	}
 
 	err = targetDevice.StartAgent(devices.StartAgentConfig{
