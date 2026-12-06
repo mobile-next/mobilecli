@@ -27,6 +27,9 @@ const (
 	// the discovery endpoints are plain local http, and a socket that is not a
 	// browser after all must not hold up the search for the one that is
 	cdpDiscoveryTimeout = 5 * time.Second
+	// a browser in the foreground answers within milliseconds, and an app that
+	// Android froze in the background not at all
+	cdpFirstAnswerTimeout = 250 * time.Millisecond
 	// a tab that does not answer is reported as hidden instead of holding up the list
 	cdpVisibilityTimeout  = 2 * time.Second
 	cdpLoadStatePollEvery = 200 * time.Millisecond
@@ -64,8 +67,8 @@ type cdpBrowser struct {
 	addr string
 }
 
-func (b cdpBrowser) getJSON(path string, into any) error {
-	client := &http.Client{Timeout: cdpDiscoveryTimeout}
+func (b cdpBrowser) getJSON(path string, into any, timeout time.Duration) error {
+	client := &http.Client{Timeout: timeout}
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+b.addr+path, nil)
 	if err != nil {
 		return fmt.Errorf("devtools %s: %w", path, err)
@@ -86,11 +89,11 @@ func (b cdpBrowser) getJSON(path string, into any) error {
 }
 
 // packageName returns the Android package the DevTools server belongs to.
-func (b cdpBrowser) packageName() (string, error) {
+func (b cdpBrowser) packageName(timeout time.Duration) (string, error) {
 	var version struct {
 		AndroidPackage string `json:"Android-Package"`
 	}
-	if err := b.getJSON("/json/version", &version); err != nil {
+	if err := b.getJSON("/json/version", &version, timeout); err != nil {
 		return "", err
 	}
 	return version.AndroidPackage, nil
@@ -147,12 +150,12 @@ func (b cdpBrowser) call(webviewID, method string, params any, timeout time.Dura
 }
 
 func (b cdpBrowser) ListWebViews() ([]WebViewInfo, error) {
-	packageName, err := b.packageName()
+	packageName, err := b.packageName(cdpDiscoveryTimeout)
 	if err != nil {
 		return nil, err
 	}
 	var targets []cdpTarget
-	if err := b.getJSON("/json/list", &targets); err != nil {
+	if err := b.getJSON("/json/list", &targets, cdpDiscoveryTimeout); err != nil {
 		return nil, err
 	}
 
@@ -349,30 +352,27 @@ func (b cdpBrowser) WebViewWaitForLoadState(webviewID, state string, timeoutMs i
 
 // findDevtoolsBrowser returns the DevTools server that belongs to pkg. The
 // socket names do not say which app serves them, so each is connected and
-// asked; connections to other apps are released again. All are asked at once,
-// because an app that Android froze does not answer until the timeout.
+// asked; connections to other apps are released again. Those that do not answer
+// right away are asked again with more time, after all the others.
 func findDevtoolsBrowser(pkg string, sockets []string, connect func(socket string) (cdpBrowser, func(), error)) (cdpBrowser, bool) {
-	matches := make(chan cdpBrowser, len(sockets))
-	var wg sync.WaitGroup
-	for _, socket := range sockets {
-		wg.Go(func() {
+	for _, timeout := range []time.Duration{cdpFirstAnswerTimeout, cdpDiscoveryTimeout} {
+		unanswered := []string{}
+		for _, socket := range sockets {
 			browser, release, err := connect(socket)
 			if err != nil {
 				utils.Verbose("failed to connect to devtools socket %s: %v", socket, err)
-				return
+				continue
 			}
-			if owner, err := browser.packageName(); err == nil && owner == pkg {
-				matches <- browser
-				return
+			owner, err := browser.packageName(timeout)
+			if err == nil && owner == pkg {
+				return browser, true
 			}
 			release()
-		})
+			if err != nil {
+				unanswered = append(unanswered, socket)
+			}
+		}
+		sockets = unanswered
 	}
-	go func() {
-		wg.Wait()
-		close(matches)
-	}()
-
-	browser, found := <-matches
-	return browser, found
+	return cdpBrowser{}, false
 }

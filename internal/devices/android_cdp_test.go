@@ -198,7 +198,7 @@ func TestDevtoolsSocketNameMayContainAnAtSign(t *testing.T) {
 func TestBrowserReportsTheAndroidPackageItBelongsTo(t *testing.T) {
 	chrome := startFakeChrome(t)
 
-	packageName, err := chrome.browser().packageName()
+	packageName, err := chrome.browser().packageName(cdpDiscoveryTimeout)
 
 	if err != nil {
 		t.Fatalf("packageName: %v", err)
@@ -514,9 +514,9 @@ func TestTheDevtoolsSocketOfTheForegroundAppIsChosen(t *testing.T) {
 	messages.packageName = "com.google.android.apps.messaging"
 	chrome := startFakeChrome(t, exampleTab)
 	servers := map[string]*fakeChrome{"stetho_messaging_devtools_remote": messages, "chrome_devtools_remote": chrome}
-	released := make(chan string, len(servers))
+	var released []string
 	connect := func(socket string) (cdpBrowser, func(), error) {
-		return servers[socket].browser(), func() { released <- socket }, nil
+		return servers[socket].browser(), func() { released = append(released, socket) }, nil
 	}
 
 	browser, found := findDevtoolsBrowser("com.android.chrome", []string{"stetho_messaging_devtools_remote", "chrome_devtools_remote"}, connect)
@@ -524,8 +524,8 @@ func TestTheDevtoolsSocketOfTheForegroundAppIsChosen(t *testing.T) {
 	if !found || browser != chrome.browser() {
 		t.Fatalf("expected the chrome socket to be chosen, got %+v (found=%v)", browser, found)
 	}
-	if socket := <-released; socket != "stetho_messaging_devtools_remote" {
-		t.Fatalf("expected only the other app's socket to be released, got %v", socket)
+	if !reflect.DeepEqual(released, []string{"stetho_messaging_devtools_remote"}) {
+		t.Fatalf("expected only the other app's socket to be released, got %v", released)
 	}
 }
 
@@ -552,6 +552,22 @@ func TestFrozenAppsDoNotHoldUpTheSearchForTheForegroundApp(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed >= cdpDiscoveryTimeout {
 		t.Fatalf("expected not to wait for the frozen app, took %s", elapsed)
+	}
+}
+
+func TestABrowserThatIsSlowToAnswerIsStillFound(t *testing.T) {
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(2 * cdpFirstAnswerTimeout)
+		_ = json.NewEncoder(w).Encode(map[string]string{"Android-Package": "com.android.chrome"})
+	}))
+	t.Cleanup(slow.Close)
+	browser := cdpBrowser{addr: strings.TrimPrefix(slow.URL, "http://")}
+	connect := func(socket string) (cdpBrowser, func(), error) { return browser, func() {}, nil }
+
+	found, ok := findDevtoolsBrowser("com.android.chrome", []string{"chrome_devtools_remote"}, connect)
+
+	if !ok || found != browser {
+		t.Fatalf("expected the slow browser to be found, got %+v (found=%v)", found, ok)
 	}
 }
 
