@@ -33,6 +33,24 @@ func TestFindElementByRefSearchesNestedChildren(t *testing.T) {
 	}
 }
 
+func TestCenterOfRefRejectsAnOffScreenElement(t *testing.T) {
+	elements := []types.ScreenElement{
+		{Type: "button", Rect: types.ScreenElementRect{X: 10, Y: 20, Width: 100, Height: 40}},
+		{Type: "row", Rect: types.ScreenElementRect{X: 0, Y: -300, Width: 720, Height: 120}},
+	}
+	types.AttachRefs(elements)
+
+	x, y, err := centerOfRef(elements, "@e1")
+	if err != nil || x != 60 || y != 40 {
+		t.Fatalf("expected 60,40 for an on-screen ref, got %d,%d err=%v", x, y, err)
+	}
+
+	_, _, err = centerOfRef(elements, "@e2")
+	if err == nil || !strings.Contains(err.Error(), "off-screen") {
+		t.Fatalf("expected an off-screen error for @e2, got %v", err)
+	}
+}
+
 func TestLongPressCommandRejectsANegativeDuration(t *testing.T) {
 	// no such device: a negative duration must be turned away before any device or
 	// agent is involved, because the ios agent crashes when it is handed one
