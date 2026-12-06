@@ -32,19 +32,31 @@ const (
 	cdpLoadStatePollEvery = 200 * time.Millisecond
 )
 
-// devtoolsSocketPattern matches the abstract sockets Chromium names after its
-// DevTools server, e.g. chrome_devtools_remote or webview_devtools_remote_<pid>.
-var devtoolsSocketPattern = regexp.MustCompile(`@(\S*_devtools_remote(?:_\d+)?)$`)
+// devtoolsSocketPattern matches the lines of /proc/net/unix with the abstract
+// sockets Chromium names after its DevTools server, e.g. chrome_devtools_remote
+// or webview_devtools_remote_<pid>. The flags 00010000 mark a socket that accepts
+// connections. Each connection to it is a line with the same name, and those to
+// an app that Android froze stay around.
+var devtoolsSocketPattern = regexp.MustCompile(`^\S+ \S+ \S+ 00010000 .*@(\S*_devtools_remote(?:_\d+)?)$`)
 
-// devtoolsSocketNames picks the DevTools sockets out of /proc/net/unix.
+// devtoolsSocketNames picks the DevTools sockets out of /proc/net/unix, those of
+// browsers first: an app that Android froze does not answer until the timeout.
 func devtoolsSocketNames(procNetUnix string) []string {
-	names := []string{}
+	browsers := []string{}
+	others := []string{}
 	for _, line := range strings.Split(procNetUnix, "\n") {
-		if match := devtoolsSocketPattern.FindStringSubmatch(strings.TrimSpace(line)); match != nil {
-			names = append(names, match[1])
+		match := devtoolsSocketPattern.FindStringSubmatch(strings.TrimSpace(line))
+		if match == nil {
+			continue
+		}
+		name := match[1]
+		if strings.HasPrefix(name, "stetho_") || strings.HasPrefix(name, "webview_") {
+			others = append(others, name)
+		} else {
+			browsers = append(browsers, name)
 		}
 	}
-	return names
+	return append(browsers, others...)
 }
 
 // cdpTarget is one entry of the browser's /json/list.

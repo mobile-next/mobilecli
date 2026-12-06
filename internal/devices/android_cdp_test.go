@@ -167,6 +167,42 @@ func TestDevtoolsSocketsAreFoundAmongTheUnixSocketsOfTheDevice(t *testing.T) {
 	}
 }
 
+// Every connection to a socket adds a line with the name of that socket, and an
+// app that Android froze never closes its side, so the lines pile up.
+func TestConnectionsToADevtoolsSocketAreNotMistakenForMoreSockets(t *testing.T) {
+	procNetUnix := `Num       RefCount Protocol Flags    Type St Inode Path
+0000000000000000: 00000002 00000000 00000000 0001 02     0 @stetho_com.google.android.apps.messaging_devtools_remote
+0000000000000000: 00000002 00000000 00000000 0001 02     0 @stetho_com.google.android.apps.messaging_devtools_remote
+0000000000000000: 00000003 00000000 00000000 0001 03 262804 @chrome_devtools_remote
+0000000000000000: 00000002 00000000 00010000 0001 01 177261 @chrome_devtools_remote
+`
+
+	sockets := devtoolsSocketNames(procNetUnix)
+
+	expected := []string{"chrome_devtools_remote"}
+	if !reflect.DeepEqual(sockets, expected) {
+		t.Fatalf("expected %v, got %v", expected, sockets)
+	}
+}
+
+// An app that Android froze accepts a connection without ever answering it, so
+// the sockets of browsers come before those that apps open to debug themselves.
+func TestDevtoolsSocketsOfBrowsersComeFirst(t *testing.T) {
+	procNetUnix := `Num       RefCount Protocol Flags    Type St Inode Path
+0000000000000000: 00000002 00000000 00010000 0001 01 242361 @stetho_com.google.android.apps.messaging_devtools_remote
+0000000000000000: 00000002 00000000 00010000 0001 01 11111 @webview_devtools_remote_4242
+0000000000000000: 00000002 00000000 00010000 0001 01 177261 @chrome_devtools_remote
+0000000000000000: 00000002 00000000 00010000 0001 01 177262 @Terrace_devtools_remote
+`
+
+	sockets := devtoolsSocketNames(procNetUnix)
+
+	expected := []string{"chrome_devtools_remote", "Terrace_devtools_remote", "stetho_com.google.android.apps.messaging_devtools_remote", "webview_devtools_remote_4242"}
+	if !reflect.DeepEqual(sockets, expected) {
+		t.Fatalf("expected %v, got %v", expected, sockets)
+	}
+}
+
 func TestBrowserReportsTheAndroidPackageItBelongsTo(t *testing.T) {
 	chrome := startFakeChrome(t)
 
