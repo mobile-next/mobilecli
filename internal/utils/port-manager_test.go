@@ -22,8 +22,8 @@ func TestIsPortAvailable_LocalhostVariations(t *testing.T) {
 		expected bool
 	}{
 		{"IPv4 loopback", "127.0.0.1", true},
-		{"IPv6 loopback", "::1", false},  // Function uses tcp4, so IPv6 fails
-		{"localhost", "localhost", true}, // localhost resolves to IPv4
+		{"IPv6 loopback", "::1", false},   // Function uses tcp4, so IPv6 fails
+		{"localhost", "localhost", false}, // a hostname is refused: it would bind every interface (#628)
 	}
 
 	for _, tt := range tests {
@@ -64,17 +64,17 @@ func TestIsPortAvailable_InvalidHost(t *testing.T) {
 		host     string
 		expected bool
 	}{
-		// NOTE: Due to net.ParseIP() returning nil for invalid IPs,
-		// the function actually binds to all interfaces (0.0.0.0) and succeeds
-		{"Invalid hostname", "invalid.host.name.that.does.not.exist", true},
-		{"Invalid IP", "999.999.999.999", true},
-		{"Empty string", "", true}, // Empty string also defaults to all interfaces
+		// a host that does not parse as an IP is refused instead of
+		// silently binding every interface (#628)
+		{"Invalid hostname", "invalid.host.name.that.does.not.exist", false},
+		{"Invalid IP", "999.999.999.999", false},
+		{"Empty string", "", false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			result := IsPortAvailable(tt.host, 0) // Use port 0 to avoid conflicts
-			assert.Equal(t, tt.expected, result, "Host %s should return %v (due to nil IP defaulting to 0.0.0.0)", tt.host, tt.expected)
+			assert.Equal(t, tt.expected, result, "Host %q should return %v", tt.host, tt.expected)
 		})
 	}
 }
@@ -112,4 +112,38 @@ func TestIsPortAvailable_InvalidPortNumbers(t *testing.T) {
 			assert.False(t, IsPortAvailable("127.0.0.1", tt.port), "Invalid port %d should return false", tt.port)
 		})
 	}
+}
+
+func holdLoopbackPort(t *testing.T) int {
+	t.Helper()
+	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	addr, ok := listener.Addr().(*net.TCPAddr)
+	require.True(t, ok)
+	return addr.Port
+}
+
+// an agent listening on 127.0.0.1:P makes P unavailable (#628)
+func TestFindAvailablePortInRange_SkipsPortHeldOnLoopback(t *testing.T) {
+	port := holdLoopbackPort(t)
+	found, err := FindAvailablePortInRange(port, port)
+	assert.Error(t, err, "port %d is held on 127.0.0.1 but was reported free as %d", port, found)
+}
+
+func holdWildcardPort(t *testing.T) int {
+	t.Helper()
+	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "0.0.0.0:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	addr, ok := listener.Addr().(*net.TCPAddr)
+	require.True(t, ok)
+	return addr.Port
+}
+
+// go-ios port forwarders listen on 0.0.0.0, so P held there is not free either
+func TestFindAvailablePortInRange_SkipsPortHeldOnWildcard(t *testing.T) {
+	port := holdWildcardPort(t)
+	found, err := FindAvailablePortInRange(port, port)
+	assert.Error(t, err, "port %d is held on 0.0.0.0 but was reported free as %d", port, found)
 }
