@@ -37,26 +37,17 @@ const (
 // or webview_devtools_remote_<pid>. The flags 00010000 mark a socket that accepts
 // connections. Each connection to it is a line with the same name, and those to
 // an app that Android froze stay around.
-var devtoolsSocketPattern = regexp.MustCompile(`^\S+ \S+ \S+ 00010000 .*@(\S*_devtools_remote(?:_\d+)?)$`)
+var devtoolsSocketPattern = regexp.MustCompile(`^(?:\S+\s+){3}00010000\s+(?:\S+\s+){3}@(\S*_devtools_remote(?:_\d+)?)$`)
 
-// devtoolsSocketNames picks the DevTools sockets out of /proc/net/unix, those of
-// browsers first: an app that Android froze does not answer until the timeout.
+// devtoolsSocketNames picks the DevTools sockets out of /proc/net/unix.
 func devtoolsSocketNames(procNetUnix string) []string {
-	browsers := []string{}
-	others := []string{}
+	names := []string{}
 	for _, line := range strings.Split(procNetUnix, "\n") {
-		match := devtoolsSocketPattern.FindStringSubmatch(strings.TrimSpace(line))
-		if match == nil {
-			continue
-		}
-		name := match[1]
-		if strings.HasPrefix(name, "stetho_") || strings.HasPrefix(name, "webview_") {
-			others = append(others, name)
-		} else {
-			browsers = append(browsers, name)
+		if match := devtoolsSocketPattern.FindStringSubmatch(strings.TrimSpace(line)); match != nil {
+			names = append(names, match[1])
 		}
 	}
-	return append(browsers, others...)
+	return names
 }
 
 // cdpTarget is one entry of the browser's /json/list.
@@ -358,18 +349,30 @@ func (b cdpBrowser) WebViewWaitForLoadState(webviewID, state string, timeoutMs i
 
 // findDevtoolsBrowser returns the DevTools server that belongs to pkg. The
 // socket names do not say which app serves them, so each is connected and
-// asked; connections to other apps are released again.
+// asked; connections to other apps are released again. All are asked at once,
+// because an app that Android froze does not answer until the timeout.
 func findDevtoolsBrowser(pkg string, sockets []string, connect func(socket string) (cdpBrowser, func(), error)) (cdpBrowser, bool) {
+	matches := make(chan cdpBrowser, len(sockets))
+	var wg sync.WaitGroup
 	for _, socket := range sockets {
-		browser, release, err := connect(socket)
-		if err != nil {
-			utils.Verbose("failed to connect to devtools socket %s: %v", socket, err)
-			continue
-		}
-		if owner, err := browser.packageName(); err == nil && owner == pkg {
-			return browser, true
-		}
-		release()
+		wg.Go(func() {
+			browser, release, err := connect(socket)
+			if err != nil {
+				utils.Verbose("failed to connect to devtools socket %s: %v", socket, err)
+				return
+			}
+			if owner, err := browser.packageName(); err == nil && owner == pkg {
+				matches <- browser
+				return
+			}
+			release()
+		})
 	}
-	return cdpBrowser{}, false
+	go func() {
+		wg.Wait()
+		close(matches)
+	}()
+
+	browser, found := <-matches
+	return browser, found
 }

@@ -3,6 +3,7 @@ package devices
 import (
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -185,19 +186,10 @@ func TestConnectionsToADevtoolsSocketAreNotMistakenForMoreSockets(t *testing.T) 
 	}
 }
 
-// An app that Android froze accepts a connection without ever answering it, so
-// the sockets of browsers come before those that apps open to debug themselves.
-func TestDevtoolsSocketsOfBrowsersComeFirst(t *testing.T) {
-	procNetUnix := `Num       RefCount Protocol Flags    Type St Inode Path
-0000000000000000: 00000002 00000000 00010000 0001 01 242361 @stetho_com.google.android.apps.messaging_devtools_remote
-0000000000000000: 00000002 00000000 00010000 0001 01 11111 @webview_devtools_remote_4242
-0000000000000000: 00000002 00000000 00010000 0001 01 177261 @chrome_devtools_remote
-0000000000000000: 00000002 00000000 00010000 0001 01 177262 @Terrace_devtools_remote
-`
+func TestDevtoolsSocketNameMayContainAnAtSign(t *testing.T) {
+	sockets := devtoolsSocketNames("0000000000000000: 00000002 00000000 00010000 0001 01 177261 @qa@chrome_devtools_remote\n")
 
-	sockets := devtoolsSocketNames(procNetUnix)
-
-	expected := []string{"chrome_devtools_remote", "Terrace_devtools_remote", "stetho_com.google.android.apps.messaging_devtools_remote", "webview_devtools_remote_4242"}
+	expected := []string{"qa@chrome_devtools_remote"}
 	if !reflect.DeepEqual(sockets, expected) {
 		t.Fatalf("expected %v, got %v", expected, sockets)
 	}
@@ -522,9 +514,9 @@ func TestTheDevtoolsSocketOfTheForegroundAppIsChosen(t *testing.T) {
 	messages.packageName = "com.google.android.apps.messaging"
 	chrome := startFakeChrome(t, exampleTab)
 	servers := map[string]*fakeChrome{"stetho_messaging_devtools_remote": messages, "chrome_devtools_remote": chrome}
-	var released []string
+	released := make(chan string, len(servers))
 	connect := func(socket string) (cdpBrowser, func(), error) {
-		return servers[socket].browser(), func() { released = append(released, socket) }, nil
+		return servers[socket].browser(), func() { released <- socket }, nil
 	}
 
 	browser, found := findDevtoolsBrowser("com.android.chrome", []string{"stetho_messaging_devtools_remote", "chrome_devtools_remote"}, connect)
@@ -532,8 +524,34 @@ func TestTheDevtoolsSocketOfTheForegroundAppIsChosen(t *testing.T) {
 	if !found || browser != chrome.browser() {
 		t.Fatalf("expected the chrome socket to be chosen, got %+v (found=%v)", browser, found)
 	}
-	if !reflect.DeepEqual(released, []string{"stetho_messaging_devtools_remote"}) {
-		t.Fatalf("expected only the other app's socket to be released, got %v", released)
+	if socket := <-released; socket != "stetho_messaging_devtools_remote" {
+		t.Fatalf("expected only the other app's socket to be released, got %v", socket)
+	}
+}
+
+// An app that Android froze accepts a connection without ever answering it.
+func TestFrozenAppsDoNotHoldUpTheSearchForTheForegroundApp(t *testing.T) {
+	frozen, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = frozen.Close() })
+	chrome := startFakeChrome(t, exampleTab)
+	connect := func(socket string) (cdpBrowser, func(), error) {
+		if socket == "chrome_devtools_remote" {
+			return chrome.browser(), func() {}, nil
+		}
+		return cdpBrowser{addr: frozen.Addr().String()}, func() {}, nil
+	}
+
+	start := time.Now()
+	browser, found := findDevtoolsBrowser("com.android.chrome", []string{"frozen_devtools_remote", "chrome_devtools_remote"}, connect)
+
+	if !found || browser != chrome.browser() {
+		t.Fatalf("expected the chrome socket to be chosen, got %+v (found=%v)", browser, found)
+	}
+	if elapsed := time.Since(start); elapsed >= cdpDiscoveryTimeout {
+		t.Fatalf("expected not to wait for the frozen app, took %s", elapsed)
 	}
 }
 
