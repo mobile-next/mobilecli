@@ -56,6 +56,13 @@ func call(ctx context.Context, method string, params any, timeout time.Duration,
 	}
 	defer func() { _ = conn.Close() }()
 
+	if err := sendRequest(conn, method, params); err != nil {
+		return nil, err
+	}
+	if timeout > 0 {
+		_ = conn.SetReadDeadline(time.Now().Add(timeout))
+	}
+
 	// cancelling ctx asks the daemon to cancel the handler but keeps the
 	// connection open so the handler's final result (e.g. a finalized
 	// recording) still arrives. the deadline is the safety net if it never does.
@@ -64,13 +71,6 @@ func call(ctx context.Context, method string, params any, timeout time.Duration,
 		_ = conn.SetReadDeadline(time.Now().Add(cancelGrace))
 	})
 	defer stop()
-
-	if err := sendRequest(conn, method, params); err != nil {
-		return nil, err
-	}
-	if timeout > 0 {
-		_ = conn.SetReadDeadline(time.Now().Add(timeout))
-	}
 
 	result, err := readResponse(bufio.NewReader(conn), onData)
 	if err != nil && ctx.Err() != nil {

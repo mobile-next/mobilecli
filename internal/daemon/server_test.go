@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"runtime"
 	"testing"
@@ -12,6 +14,20 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDaemonReadsCancellationBufferedWithRequest(t *testing.T) {
+	rd := startTestDaemon(t, 0, nil)
+	conn, err := net.Dial("unix", rd.paths.Socket)
+	require.NoError(t, err)
+	defer conn.Close()
+	require.NoError(t, conn.SetDeadline(time.Now().Add(time.Second)))
+
+	_, err = conn.Write([]byte("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"finalize\"}\n{\"jsonrpc\":\"2.0\",\"method\":\"cancel\"}\n"))
+	require.NoError(t, err)
+	result, err := readResponse(bufio.NewReader(conn), nil)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"finalized":"yes"}`, string(result))
+}
 
 // echoDispatcher answers "echo" with its params, "fail" with an error,
 // "stream" with three notifications, and "block" by waiting for ctx: it

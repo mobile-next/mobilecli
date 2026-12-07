@@ -8,7 +8,18 @@ import (
 	"time"
 )
 
-func (c *DeviceKitMjpegClient) StartScreenCapture(format string, callback func([]byte) bool) error {
+func (c *DeviceKitMjpegClient) StartScreenCapture(stop <-chan struct{}, callback func([]byte) bool) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if stop != nil {
+		go func() {
+			select {
+			case <-stop:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+	}
 
 	client := &http.Client{
 		Timeout: 0, // no timeout for long-lived streaming requests
@@ -19,7 +30,7 @@ func (c *DeviceKitMjpegClient) StartScreenCapture(format string, callback func([
 	var resp *http.Response
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		req, err := http.NewRequestWithContext(context.Background(), "GET", c.baseURL, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL, nil)
 		if err != nil {
 			return fmt.Errorf("failed to create request: %w", err)
 		}
@@ -33,6 +44,9 @@ func (c *DeviceKitMjpegClient) StartScreenCapture(format string, callback func([
 		if resp != nil {
 			_ = resp.Body.Close()
 		}
+		if ctx.Err() != nil {
+			return nil
+		}
 
 		if time.Now().After(deadline) {
 			if err != nil {
@@ -40,7 +54,11 @@ func (c *DeviceKitMjpegClient) StartScreenCapture(format string, callback func([
 			}
 			return fmt.Errorf("MJPEG stream returned status %d", resp.StatusCode)
 		}
-		time.Sleep(500 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(500 * time.Millisecond):
+		}
 	}
 
 	defer func() { _ = resp.Body.Close() }()
@@ -48,6 +66,9 @@ func (c *DeviceKitMjpegClient) StartScreenCapture(format string, callback func([
 	buffer := make([]byte, 65536)
 	for {
 		n, err := resp.Body.Read(buffer)
+		if ctx.Err() != nil {
+			return nil
+		}
 		if n > 0 {
 			if !callback(buffer[:n]) {
 				// client wants to stop the stream
