@@ -339,24 +339,24 @@ func (d *AndroidDevice) serverRequest(method string, params any) (json.RawMessag
 	return agentRequest(port, method, params)
 }
 
-// dumpUiNodes fetches the UI hierarchy from the DeviceServer. Callers fall back
-// to uiautomator when it's unavailable.
-func (d *AndroidDevice) dumpUiNodes(opts DumpOptions) ([]uiNode, error) {
+// dumpUiNodes fetches the UI hierarchy from the DeviceServer, with the package
+// of the active window. Callers fall back to uiautomator when it's unavailable.
+func (d *AndroidDevice) dumpUiNodes(opts DumpOptions) (uiHierarchy, error) {
 	startTime := time.Now()
 
 	raw, err := d.serverRequest("device.dump.ui", dumpUiParams{WaitUntilIdle: dumpUiWaitUntilIdleMs, Full: opts.Full})
 	if err != nil {
-		return nil, fmt.Errorf("device server dump.ui: %w", err)
+		return uiHierarchy{}, fmt.Errorf("device server dump.ui: %w", err)
 	}
 
 	var hierarchy uiHierarchy
 	if err := json.Unmarshal(raw, &hierarchy); err != nil {
-		return nil, fmt.Errorf("parse device server response: %w", err)
+		return uiHierarchy{}, fmt.Errorf("parse device server response: %w", err)
 	}
 	if len(hierarchy.Hierarchy) == 0 {
-		return nil, fmt.Errorf("no hierarchy found in device server dump")
+		return uiHierarchy{}, fmt.Errorf("no hierarchy found in device server dump")
 	}
 
 	utils.Verbose("dumpUiNodes took %s", time.Since(startTime))
-	return hierarchy.Hierarchy, nil
+	return hierarchy, nil
 }

@@ -26,6 +26,20 @@ class UiTreeSerializer {
 	// the caller-supplied global timeout. Mirrors UiDevice.waitForIdle semantics.
 	private static final long IDLE_WINDOW_MS = 500;
 
+	// How a node read prefetches the nodes below it, API 33+. The default is
+	// interruptible: the app stops a batch as soon as its UI thread has other
+	// work, so a walk falls back to one binder round trip per node. Depth first
+	// is the order nodeToJson walks in, so each batch of up to 50 nodes is the
+	// next 50 it reads. Measured on a Pixel 9 emulator (API 37), median walk of
+	// the WebdriverIO demo app (51 nodes): 30-37 ms with the default, 4-6 ms
+	// with this; Settings (155 nodes): 108-119 ms against 56-64 ms.
+	private static final int PREFETCH_STRATEGY = AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_DEPTH_FIRST
+			| AccessibilityNodeInfo.FLAG_PREFETCH_UNINTERRUPTIBLE;
+
+	private static boolean canChoosePrefetch() {
+		return Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU;
+	}
+
 	@SuppressWarnings("deprecation") // recycle() is a no-op on API 33+, still frees pools below
 	static JSONObject dump(UiAutomation automation, long waitUntilIdle, boolean full) throws Exception {
 		if (waitUntilIdle > 0) {
@@ -41,24 +55,36 @@ class UiTreeSerializer {
 		clearNodeCache(automation);
 
 		List<AccessibilityNodeInfo> roots = new ArrayList<>();
-		boolean activeWindowIsSystemUi = false;
+		// The window the user interacts with: the active one, or, when no window
+		// is active (after a cold start, before the first touch), the focused one.
+		// Its package tells the host the foreground app without a `dumpsys window`
+		// of its own (an adb round trip per dump).
+		AccessibilityNodeInfo activeRoot = null;
+		AccessibilityNodeInfo focusedRoot = null;
 		for (AccessibilityWindowInfo window : automation.getWindows()) {
 			// The soft keyboard is noise for most callers: skip IME windows unless asked for a full dump.
 			if (!full && window.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
 				window.recycle();
 				continue;
 			}
-			AccessibilityNodeInfo root = window.getRoot();
+			AccessibilityNodeInfo root = canChoosePrefetch() ? window.getRoot(PREFETCH_STRATEGY) : window.getRoot();
 			boolean active = window.isActive();
+			boolean focused = window.isFocused();
 			window.recycle();
 			if (root == null) {
 				continue;
 			}
-			if (active && isSystemUi(root)) {
-				activeWindowIsSystemUi = true;
+			if (active) {
+				activeRoot = root;
+			}
+			if (focused) {
+				focusedRoot = root;
 			}
 			roots.add(root);
 		}
+		AccessibilityNodeInfo userRoot = activeRoot != null ? activeRoot : focusedRoot;
+		String activePackage = userRoot == null ? "" : str(userRoot.getPackageName());
+		boolean activeWindowIsSystemUi = userRoot != null && isSystemUi(userRoot);
 
 		if (!full && !activeWindowIsSystemUi) {
 			dropSystemUiBesideApps(roots);
@@ -68,7 +94,10 @@ class UiTreeSerializer {
 		// moment of the dump). Fall back to the active window's root.
 		if (roots.isEmpty()) {
 			AccessibilityNodeInfo active = automation.getRootInActiveWindow();
-			if (active != null) roots.add(active);
+			if (active != null) {
+				roots.add(active);
+				activePackage = str(active.getPackageName());
+			}
 		}
 
 		try {
@@ -76,7 +105,8 @@ class UiTreeSerializer {
 			for (AccessibilityNodeInfo root : roots) {
 				array.put(nodeToJson(root, 0));
 			}
-			return new JSONObject().put("hierarchy", array);
+			return new JSONObject().put("hierarchy", array).put("package", activePackage)
+					.put("packageUpdated", PackageLister.lastUpdateTime(activePackage));
 		} finally {
 			for (AccessibilityNodeInfo root : roots) root.recycle();
 		}
@@ -218,7 +248,7 @@ class UiTreeSerializer {
 
 		JSONArray children = new JSONArray();
 		for (int i = 0; i < node.getChildCount(); i++) {
-			AccessibilityNodeInfo child = node.getChild(i);
+			AccessibilityNodeInfo child = canChoosePrefetch() ? node.getChild(i, PREFETCH_STRATEGY) : node.getChild(i);
 			if (child == null) continue;
 			try {
 				children.put(nodeToJson(child, i));

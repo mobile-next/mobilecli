@@ -117,6 +117,11 @@ type AndroidDevice struct {
 	serverMu   sync.Mutex
 	serverPort int
 
+	// packages known not to be debuggable Flutter apps, with the install they
+	// were checked in, see tryDumpFlutterSourceOf
+	flutterMu          sync.Mutex
+	notFlutterPackages map[string]int64
+
 	avcStream avcHub     // fans the one AvcServer stream out to every concurrent avc capture
 	avcLaunch sync.Mutex // one AvcServer launch at a time; see launchUnlessStopped
 }
@@ -1905,6 +1910,10 @@ type uiNode struct {
 
 type uiHierarchy struct {
 	Hierarchy []uiNode `json:"hierarchy"`
+	// package of the active window, "" from a server that does not report it
+	Package string `json:"package,omitempty"`
+	// when that package was last installed, in ms since the epoch, 0 if unknown
+	PackageUpdated int64 `json:"packageUpdated,omitempty"`
 }
 
 func (d *AndroidDevice) getScreenElementRect(bounds string) types.ScreenElementRect {
@@ -2139,12 +2148,12 @@ func collectUiNodeElements(nodes []uiNode) []types.ScreenElement {
 }
 
 func (d *AndroidDevice) getDeviceServerDump(opts DumpOptions) (string, error) {
-	nodes, err := d.dumpUiNodes(opts)
+	hierarchy, err := d.dumpUiNodes(opts)
 	if err != nil {
 		return "", err
 	}
 
-	jsonBytes, err := json.Marshal(uiHierarchy{Hierarchy: nodes})
+	jsonBytes, err := json.Marshal(hierarchy)
 	if err != nil {
 		return "", fmt.Errorf("failed to serialize devicekit hierarchy: %w", err)
 	}
@@ -2195,17 +2204,23 @@ func (d *AndroidDevice) DumpSourceRaw(opts DumpOptions) (any, error) {
 
 func (d *AndroidDevice) DumpSource(opts DumpOptions) ([]ScreenElement, error) {
 	// Flutter apps render into an opaque native view, so the accessibility-based
-	// dumps below miss typed/unlabeled/non-semantic widgets. When the foreground
-	// app is a debuggable Flutter app, read its live render tree from the Dart VM
+	// dumps miss typed/unlabeled/non-semantic widgets. When the foreground app is
+	// a debuggable Flutter app, read its live render tree from the Dart VM
 	// service instead. Any failure falls through to the accessibility dump.
-	if elements, ok := d.tryDumpFlutterSource(); ok {
-		return elements, nil
-	}
-
-	if nodes, err := d.dumpUiNodes(opts); err == nil {
-		return collectUiNodeElements(nodes), nil
+	//
+	// The DeviceServer dump names the foreground app, so it goes first: finding
+	// that app with adb instead costs more than the dump itself.
+	if hierarchy, err := d.dumpUiNodes(opts); err == nil {
+		if elements, ok := d.tryDumpFlutterSourceOf(hierarchy.Package, hierarchy.PackageUpdated); ok {
+			return elements, nil
+		}
+		return collectUiNodeElements(hierarchy.Hierarchy), nil
 	} else {
 		utils.Verbose("device server dump unavailable, falling back to uiautomator: %v", err)
+	}
+
+	if elements, ok := d.tryDumpFlutterSource(); ok {
+		return elements, nil
 	}
 
 	xmlContent, err := d.getUiAutomatorDump()
@@ -2222,6 +2237,8 @@ func (d *AndroidDevice) DumpSource(opts DumpOptions) ([]ScreenElement, error) {
 }
 
 func (d *AndroidDevice) InstallApp(path string) error {
+	// the new build may be debuggable or Flutter where the old one was not
+	d.forgetFlutterVerdicts()
 	output, err := d.runAdbCommand("install", "-r", path)
 	if err != nil {
 		return fmt.Errorf("failed to install app: %v\nOutput: %s", err, string(output))
@@ -2246,6 +2263,7 @@ func (d *AndroidDevice) ClearApp(bundleID string) error {
 }
 
 func (d *AndroidDevice) UninstallApp(packageName string) (*InstalledAppInfo, error) {
+	d.forgetFlutterVerdicts()
 	appInfo := &InstalledAppInfo{
 		PackageName: packageName,
 	}

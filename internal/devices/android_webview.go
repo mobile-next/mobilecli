@@ -266,6 +266,33 @@ func (d *AndroidDevice) isAppDebuggable(pkg string) bool {
 	return err == nil
 }
 
+// runAsRefusals are how run-as says it will never run as an app: the app is
+// not debuggable, or is part of the system image ("not an application").
+// Both hold for as long as that build is installed.
+var runAsRefusals = []string{"not debuggable", "not an application"}
+
+// checkAppDebuggable is isAppDebuggable that tells a refusal by run-as apart
+// from a check that failed: refused is true only when run-as answered that it
+// will not run as pkg. Any other failure, such as adb losing the device, says
+// nothing about the app.
+func (d *AndroidDevice) checkAppDebuggable(pkg string) (debuggable, refused bool) {
+	out, err := d.runAdbCommand("shell", "run-as", pkg, "true")
+	if err == nil {
+		return true, false
+	}
+	return false, isRunAsRefusal(string(out))
+}
+
+func isRunAsRefusal(output string) bool {
+	output = strings.ToLower(output)
+	for _, refusal := range runAsRefusals {
+		if strings.Contains(output, refusal) {
+			return true
+		}
+	}
+	return false
+}
+
 // ensureAgentReady ensures the webview agent is running and reachable.
 // It reuses an existing adb forward when possible, only creating a new one
 // on the first call or after the forward has been removed.

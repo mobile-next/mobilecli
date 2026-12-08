@@ -43,6 +43,44 @@ public class PackageLister {
 		return result;
 	}
 
+	private static volatile Object packageManager;
+
+	private static Object packageManager() throws Exception {
+		if (packageManager == null) {
+			Class<?> serviceManager = Class.forName("android.os.ServiceManager");
+			IBinder binder = (IBinder) serviceManager.getMethod("getService", String.class).invoke(null, "package");
+			Class<?> ipmStub = Class.forName("android.content.pm.IPackageManager$Stub");
+			packageManager = ipmStub.getMethod("asInterface", IBinder.class).invoke(null, binder);
+		}
+		return packageManager;
+	}
+
+	/**
+	 * When the package was last installed or updated, in ms since the epoch; 0
+	 * when that cannot be read. It tells the host that an app it knows is a
+	 * new build, which may be debuggable or Flutter where the old one was not.
+	 */
+	static long lastUpdateTime(String packageName) {
+		if (packageName == null || packageName.isEmpty()) {
+			return 0;
+		}
+		try {
+			Object ipm = packageManager();
+			final int userId = 0;
+			Object info;
+			try {
+				info = ipm.getClass().getMethod("getPackageInfo", String.class, long.class, int.class)
+						.invoke(ipm, packageName, 0L, userId);
+			} catch (NoSuchMethodException e) {
+				info = ipm.getClass().getMethod("getPackageInfo", String.class, int.class, int.class)
+						.invoke(ipm, packageName, 0, userId);
+			}
+			return info == null ? 0 : ((PackageInfo) info).lastUpdateTime;
+		} catch (Exception e) {
+			return 0;
+		}
+	}
+
 	// flags became long in Android 13 (API 33); earlier releases take int
 	private static Object getInstalledPackages(Object ipm) throws Exception {
 		final int userId = 0;
