@@ -155,11 +155,12 @@ var deviceShutdownCmd = &cobra.Command{
 var settingsCmd = &cobra.Command{
 	Use:   "settings",
 	Short: "Device settings commands",
-	Long:  `Commands for applying device-level settings such as animations.`,
+	Long:  `Commands for applying device-level settings such as animations, appearance and iOS Password AutoFill.`,
 }
 
 var settingsAnimations string
 var settingsAppearance string
+var settingsPasswordAutoFill string
 
 var settingsApplyCmd = &cobra.Command{
 	Use:   "apply",
@@ -176,6 +177,10 @@ var settingsApplyCmd = &cobra.Command{
 
 		if cmd.Flags().Changed("appearance") {
 			req.Appearance = &settingsAppearance
+		}
+
+		if cmd.Flags().Changed("password-autofill") {
+			req.PasswordAutoFill = &settingsPasswordAutoFill
 		}
 
 		return runViaDaemon("cli.device.settings.apply", req)
@@ -223,4 +228,5 @@ func init() {
 	settingsApplyCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to apply settings to")
 	settingsApplyCmd.Flags().StringVar(&settingsAnimations, "animations", "", "Toggle system animations: 'on' or 'off'")
 	settingsApplyCmd.Flags().StringVar(&settingsAppearance, "appearance", "", "System appearance: 'light' or 'dark'")
+	settingsApplyCmd.Flags().StringVar(&settingsPasswordAutoFill, "password-autofill", "", "Turn off iOS Password AutoFill, the setting behind the 'Save Password?' sheet: 'off'")
 }

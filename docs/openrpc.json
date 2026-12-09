@@ -1171,6 +1171,15 @@
             "type": "string",
             "enum": ["light", "dark"]
           }
+        },
+        {
+          "name": "passwordAutoFill",
+          "description": "Turn off Password AutoFill, the setting behind the \"Save Password?\" sheet (iOS devices and simulators). Reads the setting first and opens the Settings app only when it is on",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "enum": ["off"]
+          }
         }
       ],
       "result": {

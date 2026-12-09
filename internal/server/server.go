@@ -843,6 +843,8 @@ type DeviceSettingsApplyParams struct {
 	DeviceID   string  `json:"deviceId"`
 	Animations *string `json:"animations,omitempty"` // "on" or "off"
 	Appearance *string `json:"appearance,omitempty"` // "light" or "dark"
+	// PasswordAutoFill is "off". iOS devices and simulators only.
+	PasswordAutoFill *string `json:"passwordAutoFill,omitempty"`
 }
 
 type DeviceBootParams struct {
@@ -1215,13 +1217,14 @@ func handleSettingsApply(params json.RawMessage) (any, error) {
 
 	var settingsParams DeviceSettingsApplyParams
 	if err := json.Unmarshal(params, &settingsParams); err != nil {
-		return nil, fmt.Errorf("invalid parameters: %w. Expected fields: deviceId, animations, appearance", err)
+		return nil, fmt.Errorf("invalid parameters: %w. Expected fields: deviceId, animations, appearance, passwordAutoFill", err)
 	}
 
 	req := commands.ApplySettingsRequest{
-		DeviceID:   settingsParams.DeviceID,
-		Animations: settingsParams.Animations,
-		Appearance: settingsParams.Appearance,
+		DeviceID:         settingsParams.DeviceID,
+		Animations:       settingsParams.Animations,
+		Appearance:       settingsParams.Appearance,
+		PasswordAutoFill: settingsParams.PasswordAutoFill,
 	}
 
 	response := commands.ApplySettingsCommand(req)

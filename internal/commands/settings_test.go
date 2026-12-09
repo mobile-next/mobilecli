@@ -1,0 +1,32 @@
+package commands
+
+import (
+	"testing"
+
+	"github.com/mobile-next/mobilecli/internal/devices"
+
+	"github.com/stretchr/testify/assert"
+)
+
+// iPhones and simulators turn Password AutoFill off through the Settings app
+var _ devices.PasswordAutoFillDisabler = &devices.SimulatorDevice{}
+var _ devices.PasswordAutoFillDisabler = &devices.IOSDevice{}
+
+func canTurnOffPasswordAutoFill(device any) bool {
+	_, ok := device.(devices.PasswordAutoFillDisabler)
+	return ok
+}
+
+func TestAndroidAndRemoteDevicesCannotTurnOffPasswordAutoFill(t *testing.T) {
+	assert.False(t, canTurnOffPasswordAutoFill(&devices.AndroidDevice{}))
+	assert.False(t, canTurnOffPasswordAutoFill(&devices.RemoteDevice{}))
+}
+
+func TestPasswordAutoFillOnlyAcceptsOffAndChecksBeforeLookingUpTheDevice(t *testing.T) {
+	for _, value := range []string{"on", "true", "disabled", "OFF", ""} {
+		response := ApplySettingsCommand(ApplySettingsRequest{DeviceID: "__nope__", PasswordAutoFill: &value})
+
+		assert.Equal(t, "error", response.Status, "value %q", value)
+		assert.Contains(t, response.Error, "must be 'off'", "value %q", value)
+	}
+}

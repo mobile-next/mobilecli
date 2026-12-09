@@ -1286,6 +1286,17 @@ func (d *IOSDevice) SetAppearance(appearance string) error {
 	return d.deviceKitClient.SetAppearance(appearance)
 }
 
+// IsPasswordAutoFillEnabled reports whether Password AutoFill is on
+func (d *IOSDevice) IsPasswordAutoFillEnabled() (bool, error) {
+	return d.deviceKitClient.IsPasswordAutoFillEnabled()
+}
+
+// DisablePasswordAutoFill turns Password AutoFill off in the Settings app,
+// and does nothing when it is already off
+func (d *IOSDevice) DisablePasswordAutoFill() error {
+	return disablePasswordAutoFill(d)
+}
+
 // GetVoiceOver reports whether VoiceOver is running (iOS 27+)
 func (d *IOSDevice) GetVoiceOver() (bool, error) {
 	return d.deviceKitClient.GetVoiceOver()
