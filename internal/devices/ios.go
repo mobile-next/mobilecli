@@ -1203,6 +1203,10 @@ func (d *IOSDevice) DumpSource(_ DumpOptions) ([]ScreenElement, error) {
 	return d.deviceKitClient.GetSourceElements()
 }
 
+func (d *IOSDevice) accessibilityElements() ([]ScreenElement, error) {
+	return d.deviceKitClient.GetSourceElements()
+}
+
 func (d *IOSDevice) DumpSourceRaw(_ DumpOptions) (any, error) {
 	return d.deviceKitClient.GetSourceRaw()
 }

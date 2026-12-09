@@ -25,9 +25,13 @@ type fakeSettingsApp struct {
 	readFails                  bool
 	switchIgnoresTaps          bool
 	firstLaunchShowsHomeScreen bool
+	homeScreenStaysInFront     bool
 	firstSwipeOvershoots       bool
+	switchStuckShowingOff      bool
+	switchShowsNoValue         bool
 
 	page         settingsPage
+	generalRow   int
 	autoFillRow  int
 	launched     bool
 	launches     int
@@ -38,19 +42,29 @@ type fakeSettingsApp struct {
 }
 
 // rows are 400 wide and 50 high, stacked from the top of an 800 high screen.
-// The navigation bar covers rows 0 and 1, and row 20 is past the bottom.
+// The navigation bar covers rows 0 and 1, and row 20 is past the bottom. A
+// row scrolled above the screen is not listed at all, like in a real dump.
 const (
 	rowWidth         = 400
 	rowHeight        = 50
 	knobX            = 330
+	knobWidth        = 60
+	knobHeight       = 30
+	knobInset        = 10
 	screenHeight     = 800
 	navigationBarRow = 1
 	firstContentRow  = 2
 	belowTheFold     = 20
+	aboveTheScreen   = -1
 )
 
 func iPhoneWithPasswordAutoFill(on bool) *fakeSettingsApp {
-	return &fakeSettingsApp{autoFillOn: on, autoFillRow: firstContentRow + 1}
+	return &fakeSettingsApp{autoFillOn: on, generalRow: firstContentRow, autoFillRow: firstContentRow + 1}
+}
+
+func (f *fakeSettingsApp) withGeneralRowBelowTheFold() *fakeSettingsApp {
+	f.generalRow = belowTheFold
+	return f
 }
 
 func (f *fakeSettingsApp) withAutoFillRowBelowTheFold() *fakeSettingsApp {
@@ -73,7 +87,7 @@ func (f *fakeSettingsApp) LaunchApp(bundleID string, _ LaunchOptions) error {
 	f.launched = bundleID == settingsBundleID
 	f.launches++
 	f.page = homePage
-	f.onHomeScreen = f.firstLaunchShowsHomeScreen && f.launches == 1
+	f.onHomeScreen = f.homeScreenStaysInFront || (f.firstLaunchShowsHomeScreen && f.launches == 1)
 	return nil
 }
 
@@ -95,23 +109,31 @@ func (f *fakeSettingsApp) Swipe(_, fromY, _, toY, _ int) error {
 	}
 
 	f.swipes++
+	if f.page == homePage {
+		f.generalRow = firstContentRow
+		return nil
+	}
+
 	f.autoFillRow = firstContentRow + 1
 	if f.firstSwipeOvershoots && f.swipes == 1 {
-		f.autoFillRow = 0
+		f.autoFillRow = aboveTheScreen
 	}
 	return nil
 }
 
-func (f *fakeSettingsApp) DumpSource(DumpOptions) ([]ScreenElement, error) {
+func (f *fakeSettingsApp) accessibilityElements() ([]ScreenElement, error) {
 	if f.onHomeScreen {
 		return []ScreenElement{row("Home screen icons", 0)}, nil
 	}
 
-	navigationBar := ScreenElement{Type: "NavigationBar", Rect: ScreenElementRect{Width: rowWidth, Height: (navigationBarRow + 1) * rowHeight}}
+	navigationBar := navigationBar()
 	switch f.page {
 	case homePage:
-		return []ScreenElement{navigationBar, row(generalRowID, firstContentRow)}, nil
+		return []ScreenElement{navigationBar, row(generalRowID, f.generalRow)}, nil
 	case generalPage:
+		if f.autoFillRow == aboveTheScreen {
+			return []ScreenElement{navigationBar, row("About", firstContentRow)}, nil
+		}
 		return []ScreenElement{navigationBar, row("About", firstContentRow), row(autoFillRowID, f.autoFillRow)}, nil
 	default:
 		return []ScreenElement{navigationBar, f.autoFillSwitchRow()}, nil
@@ -124,7 +146,7 @@ func (f *fakeSettingsApp) Tap(x, y int) error {
 	switch {
 	case tapped <= navigationBarRow:
 		f.page = homePage
-	case f.page == homePage && tapped == firstContentRow:
+	case f.page == homePage && tapped == f.generalRow:
 		f.page = generalPage
 	case f.page == generalPage && tapped == f.autoFillRow:
 		f.page = autoFillPage
@@ -132,6 +154,10 @@ func (f *fakeSettingsApp) Tap(x, y int) error {
 		f.autoFillOn = false
 	}
 	return nil
+}
+
+func navigationBar() ScreenElement {
+	return ScreenElement{Type: "NavigationBar", Rect: ScreenElementRect{Width: rowWidth, Height: (navigationBarRow + 1) * rowHeight}}
 }
 
 func row(identifier string, index int) ScreenElement {
@@ -148,16 +174,20 @@ func rowIndexAt(y int) int {
 
 func (f *fakeSettingsApp) autoFillSwitchRow() ScreenElement {
 	value := "0"
-	if f.autoFillOn {
+	if f.autoFillOn && !f.switchStuckShowingOff {
 		value = "1"
+	}
+	shown := &value
+	if f.switchShowsNoValue {
+		shown = nil
 	}
 	identifier := autoFillSwitchID
 	top := firstContentRow * rowHeight
-	knob := ScreenElement{Type: "Switch", Value: &value, Rect: ScreenElementRect{X: knobX, Y: top + 10, Width: 60, Height: 30}}
+	knob := ScreenElement{Type: "Switch", Value: shown, Rect: ScreenElementRect{X: knobX, Y: top + knobInset, Width: knobWidth, Height: knobHeight}}
 	return ScreenElement{
 		Type:       "Switch",
 		Identifier: &identifier,
-		Value:      &value,
+		Value:      shown,
 		Rect:       ScreenElementRect{X: 0, Y: top, Width: rowWidth, Height: rowHeight},
 		Children:   []ScreenElement{knob},
 	}
@@ -247,7 +277,7 @@ func TestSettingsIsLaunchedAgainWhenTheHomeScreenStaysInFront(t *testing.T) {
 	assert.False(t, iPhone.autoFillOn)
 }
 
-func TestARowScrolledBehindTheNavigationBarIsScrolledBackBeforeTheTap(t *testing.T) {
+func TestARowScrolledAboveTheScreenIsScrolledBackBeforeTheTap(t *testing.T) {
 	withoutWaiting(t)
 	iPhone := iPhoneWithPasswordAutoFill(true).withAutoFillRowBelowTheFold()
 	iPhone.firstSwipeOvershoots = true
@@ -255,5 +285,49 @@ func TestARowScrolledBehindTheNavigationBarIsScrolledBackBeforeTheTap(t *testing
 	require.NoError(t, disablePasswordAutoFill(iPhone))
 
 	assert.Equal(t, 1, iPhone.swipesBack)
+	assert.False(t, iPhone.autoFillOn)
+}
+
+func TestSettingsIsScrolledWhenTheGeneralRowIsBelowTheFold(t *testing.T) {
+	withoutWaiting(t)
+	iPhone := iPhoneWithPasswordAutoFill(true).withGeneralRowBelowTheFold()
+
+	require.NoError(t, disablePasswordAutoFill(iPhone))
+
+	assert.Equal(t, 1, iPhone.launches)
+	assert.False(t, iPhone.autoFillOn)
+}
+
+func TestSettingsThatNeverShowsItsFirstPageIsReported(t *testing.T) {
+	withoutWaiting(t)
+	iPhone := iPhoneWithPasswordAutoFill(true)
+	iPhone.homeScreenStaysInFront = true
+
+	err := disablePasswordAutoFill(iPhone)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "first page never appeared")
+	assert.Equal(t, settingsLaunchAttempts, iPhone.launches)
+}
+
+func TestASwitchShowingOffWhileTheReadSaysOnIsReportedWithoutATap(t *testing.T) {
+	withoutWaiting(t)
+	iPhone := iPhoneWithPasswordAutoFill(true)
+	iPhone.switchStuckShowingOff = true
+
+	err := disablePasswordAutoFill(iPhone)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Settings shows its switch off")
+	assert.True(t, iPhone.autoFillOn)
+}
+
+func TestASwitchShowingNoValueIsTappedSinceTheReadSaidOn(t *testing.T) {
+	withoutWaiting(t)
+	iPhone := iPhoneWithPasswordAutoFill(true)
+	iPhone.switchShowsNoValue = true
+
+	require.NoError(t, disablePasswordAutoFill(iPhone))
+
 	assert.False(t, iPhone.autoFillOn)
 }

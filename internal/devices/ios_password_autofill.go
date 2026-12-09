@@ -16,7 +16,9 @@ type settingsAppDriver interface {
 	Info() (*FullDeviceInfo, error)
 	LaunchApp(bundleID string, opts LaunchOptions) error
 	TerminateApp(bundleID string) error
-	DumpSource(opts DumpOptions) ([]ScreenElement, error)
+	// accessibilityElements reads the screen without the Flutter check DumpSource
+	// makes first: Settings is never a Flutter app
+	accessibilityElements() ([]ScreenElement, error)
 	Tap(x, y int) error
 	Swipe(x1, y1, x2, y2, duration int) error
 }
@@ -25,6 +27,17 @@ type settingsAppDriver interface {
 type settingsNavigator struct {
 	device settingsAppDriver
 	screen ScreenSize
+}
+
+// rowSighting is one look at the Settings screen for a row
+type rowSighting struct {
+	element  ScreenElement
+	found    bool
+	onScreen bool
+	// lostAbove is a row that was listed before and is gone now: a swipe moved
+	// it past the top of the screen, where the dump leaves it out
+	lostAbove bool
+	top       int // where the page content starts, below the navigation bar
 }
 
 const settingsBundleID = "com.apple.Preferences"
@@ -44,6 +57,7 @@ const (
 var (
 	settingsPollInterval   = 500 * time.Millisecond
 	settingsFindAttempts   = 10
+	settingsReadAttempts   = 10
 	settingsSwipeAfter     = 2
 	settingsSwipeDuration  = 500
 	settingsLaunchAttempts = 3
@@ -88,18 +102,34 @@ func disablePasswordAutoFill(device settingsAppDriver) error {
 		return err
 	}
 
-	// the read said on, so a switch showing off only needs the read to catch up
-	if !isSwitchOn(toggle) {
-		return waitForPasswordAutoFillOff(device)
+	tapped, err := settings.turnOff(toggle)
+	if err != nil {
+		return err
+	}
+
+	err = waitForPasswordAutoFillOff(device)
+	if err != nil && !tapped {
+		return errors.New("password autofill is still on, but Settings shows its switch off")
+	}
+
+	return err
+}
+
+// turnOff taps a switch row's knob unless the switch shows off, and reports
+// whether it tapped. A switch that shows no value is tapped, since the read
+// said on.
+func (s settingsNavigator) turnOff(toggle ScreenElement) (bool, error) {
+	if switchShowsOff(toggle) {
+		return false, nil
 	}
 
 	x, y := switchKnobCenter(toggle)
-	err = device.Tap(x, y)
+	err := s.device.Tap(x, y)
 	if err != nil {
-		return fmt.Errorf("failed to tap the AutoFill switch: %w", err)
+		return false, fmt.Errorf("failed to tap the AutoFill switch: %w", err)
 	}
 
-	return waitForPasswordAutoFillOff(device)
+	return true, nil
 }
 
 // openAutoFillSwitch goes Settings > General > AutoFill & Passwords and
@@ -115,9 +145,9 @@ func (s settingsNavigator) openAutoFillSwitch() (ScreenElement, error) {
 		return ScreenElement{}, err
 	}
 
-	autoFillRow, err := s.find(autoFillRowID, true)
+	autoFillRow, err := s.scrollTo(autoFillRowID)
 	if err != nil {
-		return ScreenElement{}, err
+		return ScreenElement{}, fmt.Errorf("%w, AutoFill & Passwords is under General on iOS 18 and later", err)
 	}
 
 	err = s.tap(autoFillRow)
@@ -125,7 +155,7 @@ func (s settingsNavigator) openAutoFillSwitch() (ScreenElement, error) {
 		return ScreenElement{}, err
 	}
 
-	return s.find(autoFillSwitchID, false)
+	return s.waitFor(autoFillSwitchID)
 }
 
 // openHome starts Settings on its first page, not wherever it was left, and
@@ -138,7 +168,7 @@ func (s settingsNavigator) openHome() (ScreenElement, error) {
 			return ScreenElement{}, fmt.Errorf("failed to open Settings: %w", err)
 		}
 
-		general, err := s.find(generalRowID, false)
+		general, err := s.scrollToListed(generalRowID)
 		if err == nil {
 			return general, nil
 		}
@@ -159,32 +189,52 @@ func (s settingsNavigator) tap(element ScreenElement) error {
 	return nil
 }
 
-// find waits for an element to be on screen and to stop moving, since a page
-// that is still sliding in would make the tap land on another row. With
-// scroll, it swipes the page up while the element is missing or below the
-// visible area.
-func (s settingsNavigator) find(identifier string, scroll bool) (ScreenElement, error) {
+// waitFor waits for a row that is in view as soon as its page has opened
+func (s settingsNavigator) waitFor(identifier string) (ScreenElement, error) {
+	return s.find(identifier, func(rowSighting, int) bool { return false })
+}
+
+// scrollToListed scrolls only toward a row the screen already lists, so a
+// launch that left the home screen in front is never swiped
+func (s settingsNavigator) scrollToListed(identifier string) (ScreenElement, error) {
+	return s.find(identifier, func(sighting rowSighting, _ int) bool {
+		return sighting.lostAbove || (sighting.found && !sighting.onScreen)
+	})
+}
+
+// scrollTo waits for a row, scrolling the page while the row is out of view,
+// or still missing after a short wait for the page to load
+func (s settingsNavigator) scrollTo(identifier string) (ScreenElement, error) {
+	return s.find(identifier, func(sighting rowSighting, attempt int) bool {
+		return !sighting.onScreen && (sighting.found || attempt > settingsSwipeAfter)
+	})
+}
+
+// find waits for a row to be on screen and to stop moving, since a page that
+// is still sliding in would make the tap land on another row
+func (s settingsNavigator) find(identifier string, shouldScroll func(rowSighting, int) bool) (ScreenElement, error) {
 	var previous *ScreenElementRect
+	seen := false
 	for attempt := 1; attempt <= settingsFindAttempts; attempt++ {
-		elements, err := s.device.DumpSource(DumpOptions{})
+		sighting, err := s.look(identifier)
 		if err != nil {
-			return ScreenElement{}, fmt.Errorf("failed to read the Settings screen: %w", err)
+			return ScreenElement{}, err
 		}
 
-		element, found := findElementByIdentifier(elements, identifier)
-		top := navigationBarBottom(elements)
-		onScreen := found && s.isTappable(element.Rect, top)
-		if onScreen && previous != nil && *previous == element.Rect {
-			return element, nil
+		sighting.lostAbove = seen && !sighting.found
+		seen = seen || sighting.found
+
+		if sighting.onScreen && previous != nil && *previous == sighting.element.Rect {
+			return sighting.element, nil
 		}
 
 		previous = nil
-		if onScreen {
-			previous = &element.Rect
+		if sighting.onScreen {
+			previous = &sighting.element.Rect
 		}
 
-		if scroll && !onScreen && (found || attempt > settingsSwipeAfter) {
-			err = s.scrollToward(element, found, top)
+		if shouldScroll(sighting, attempt) {
+			err = s.scrollToward(sighting)
 			if err != nil {
 				return ScreenElement{}, err
 			}
@@ -194,6 +244,22 @@ func (s settingsNavigator) find(identifier string, scroll bool) (ScreenElement, 
 	}
 
 	return ScreenElement{}, fmt.Errorf("could not find %q in the Settings app", identifier)
+}
+
+func (s settingsNavigator) look(identifier string) (rowSighting, error) {
+	elements, err := s.device.accessibilityElements()
+	if err != nil {
+		return rowSighting{}, fmt.Errorf("failed to read the Settings screen: %w", err)
+	}
+
+	element, found := findElementByIdentifier(elements, identifier)
+	top := navigationBarBottom(elements)
+	return rowSighting{
+		element:  element,
+		found:    found,
+		onScreen: found && s.isTappable(element.Rect, top),
+		top:      top,
+	}, nil
 }
 
 func (s settingsNavigator) isTappable(rect ScreenElementRect, top int) bool {
@@ -218,12 +284,12 @@ func navigationBarBottom(elements []ScreenElement) int {
 // scrollToward moves the page a quarter of the screen at a time, so a row
 // does not overshoot to behind the navigation bar: back down when the row is
 // above the visible area, further up otherwise
-func (s settingsNavigator) scrollToward(element ScreenElement, found bool, top int) error {
+func (s settingsNavigator) scrollToward(sighting rowSighting) error {
 	x := s.screen.Width / 2
 	lower, upper := s.screen.Height*5/8, s.screen.Height*3/8
 
 	from, to := lower, upper
-	if found && element.Rect.Y < top {
+	if sighting.lostAbove || (sighting.found && sighting.element.Rect.Y < sighting.top) {
 		from, to = upper, lower
 	}
 
@@ -250,8 +316,19 @@ func findElementByIdentifier(elements []ScreenElement, identifier string) (Scree
 	return ScreenElement{}, false
 }
 
-func isSwitchOn(toggle ScreenElement) bool {
-	return toggle.Value != nil && *toggle.Value == "1"
+// switchShowsOff reads the value on the switch row, or on the knob inside it
+func switchShowsOff(toggle ScreenElement) bool {
+	if toggle.Value != nil {
+		return *toggle.Value == "0"
+	}
+
+	for _, child := range toggle.Children {
+		if child.Type == "Switch" && child.Value != nil {
+			return *child.Value == "0"
+		}
+	}
+
+	return false
 }
 
 // switchKnobCenter is where to tap to flip a Settings switch row: on its knob,
@@ -273,7 +350,7 @@ func center(rect ScreenElementRect) (int, int) {
 }
 
 func waitForPasswordAutoFillOff(device settingsAppDriver) error {
-	for attempt := 1; attempt <= settingsFindAttempts; attempt++ {
+	for attempt := 1; attempt <= settingsReadAttempts; attempt++ {
 		enabled, err := device.IsPasswordAutoFillEnabled()
 		if err != nil {
 			return err

@@ -40,7 +40,7 @@ func ApplySettingsCommand(req ApplySettingsRequest) *CommandResponse {
 	}
 
 	if req.PasswordAutoFill != nil {
-		err = disablePasswordAutoFill(device)
+		err = applyPasswordAutoFill(device)
 		if err != nil {
 			return NewErrorResponse(err)
 		}
@@ -93,7 +93,7 @@ func applyAnimations(device devices.ControllableDevice, animations string) error
 	return nil
 }
 
-func disablePasswordAutoFill(device devices.ControllableDevice) error {
+func applyPasswordAutoFill(device devices.ControllableDevice) error {
 	disabler, ok := device.(devices.PasswordAutoFillDisabler)
 	if !ok {
 		return fmt.Errorf("password autofill can only be turned off on iOS devices and simulators, not on %s (%s %s)", device.ID(), device.Platform(), device.DeviceType())
