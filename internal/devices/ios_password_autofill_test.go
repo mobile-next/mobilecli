@@ -25,6 +25,8 @@ const (
 type fakeSettingsApp struct {
 	autoFillOn                 bool
 	readFails                  bool
+	readFailsAfterLaunch       bool
+	dumpFails                  bool
 	switchIgnoresTaps          bool
 	firstLaunchShowsHomeScreen bool
 	homeScreenStaysInFront     bool
@@ -84,7 +86,7 @@ func (f *fakeSettingsApp) ID() string {
 }
 
 func (f *fakeSettingsApp) IsPasswordAutoFillEnabled() (bool, error) {
-	if f.readFails {
+	if f.readFails || (f.readFailsAfterLaunch && f.launched) {
 		return false, errors.New("agent unreachable")
 	}
 	return f.autoFillOn, nil
@@ -133,6 +135,10 @@ func (f *fakeSettingsApp) Swipe(_, fromY, _, toY, _ int) error {
 }
 
 func (f *fakeSettingsApp) accessibilityElements() ([]ScreenElement, error) {
+	if f.dumpFails {
+		return nil, errors.New("agent unreachable")
+	}
+
 	if f.onHomeScreen {
 		return []ScreenElement{row("Home screen icons", 0)}, nil
 	}
@@ -359,4 +365,28 @@ func TestTwoCallsOnOneDeviceDriveSettingsOneAfterTheOther(t *testing.T) {
 	unlock()
 	wg.Wait()
 	assert.False(t, iPhone.autoFillOn)
+}
+
+func TestAScreenThatCannotBeReadStopsWithoutLaunchingSettingsAgain(t *testing.T) {
+	withoutWaiting(t)
+	iPhone := iPhoneWithPasswordAutoFill(true)
+	iPhone.dumpFails = true
+
+	err := disablePasswordAutoFill(iPhone)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to read the Settings screen")
+	assert.Equal(t, 1, iPhone.launches)
+}
+
+func TestAReadThatFailsAfterTheTapIsReportedAsIs(t *testing.T) {
+	withoutWaiting(t)
+	iPhone := iPhoneWithPasswordAutoFill(true)
+	iPhone.switchStuckShowingOff = true
+	iPhone.readFailsAfterLaunch = true
+
+	err := disablePasswordAutoFill(iPhone)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "agent unreachable")
 }

@@ -113,7 +113,7 @@ func disablePasswordAutoFill(device settingsAppDriver) error {
 	}
 
 	err = waitForPasswordAutoFillOff(device)
-	if err != nil && !tapped {
+	if errors.Is(err, errStillOn) && !tapped {
 		return errors.New("password autofill is still on, but Settings shows its switch off")
 	}
 
@@ -136,6 +136,11 @@ func (s settingsNavigator) turnOff(toggle ScreenElement) (bool, error) {
 
 	return true, nil
 }
+
+var (
+	errRowNotFound = errors.New("not found in the Settings app")
+	errStillOn     = errors.New("password autofill is still on after tapping the switch in Settings")
+)
 
 // settingsAppLocks holds one lock per device, so two calls never drive the
 // same Settings app at once: the second would relaunch it under the first,
@@ -197,6 +202,10 @@ func (s settingsNavigator) openHome() (ScreenElement, error) {
 		general, err := s.scrollToListed(generalRowID)
 		if err == nil {
 			return general, nil
+		}
+
+		if !errors.Is(err, errRowNotFound) {
+			return ScreenElement{}, err
 		}
 
 		utils.Verbose("Settings did not show its first page, launching it again")
@@ -269,7 +278,7 @@ func (s settingsNavigator) find(identifier string, shouldScroll func(rowSighting
 		time.Sleep(settingsPollInterval)
 	}
 
-	return ScreenElement{}, fmt.Errorf("could not find %q in the Settings app", identifier)
+	return ScreenElement{}, fmt.Errorf("could not find %q: %w", identifier, errRowNotFound)
 }
 
 func (s settingsNavigator) look(identifier string) (rowSighting, error) {
@@ -389,5 +398,5 @@ func waitForPasswordAutoFillOff(device settingsAppDriver) error {
 		time.Sleep(settingsPollInterval)
 	}
 
-	return errors.New("password autofill is still on after tapping the switch in Settings")
+	return errStillOn
 }
