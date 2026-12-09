@@ -3,6 +3,7 @@ package devices
 import (
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/mobile-next/mobilecli/internal/utils"
@@ -12,6 +13,7 @@ import (
 // device: a fast read of the setting, and enough UI control to flip the
 // switch in the Settings app.
 type settingsAppDriver interface {
+	ID() string
 	IsPasswordAutoFillEnabled() (bool, error)
 	Info() (*FullDeviceInfo, error)
 	LaunchApp(bundleID string, opts LaunchOptions) error
@@ -75,6 +77,9 @@ const switchKnobInset = 40
 // disablePasswordAutoFill turns iOS Password AutoFill off through the Settings
 // app. It reads the setting first and does nothing when it is already off.
 func disablePasswordAutoFill(device settingsAppDriver) error {
+	unlock := lockSettingsApp(device.ID())
+	defer unlock()
+
 	enabled, err := device.IsPasswordAutoFillEnabled()
 	if err != nil {
 		return err
@@ -130,6 +135,27 @@ func (s settingsNavigator) turnOff(toggle ScreenElement) (bool, error) {
 	}
 
 	return true, nil
+}
+
+// settingsAppLocks holds one lock per device, so two calls never drive the
+// same Settings app at once: the second would relaunch it under the first,
+// or tap the switch back on after the first turned it off
+var (
+	settingsAppLocks      = map[string]*sync.Mutex{}
+	settingsAppLocksGuard sync.Mutex
+)
+
+func lockSettingsApp(deviceID string) func() {
+	settingsAppLocksGuard.Lock()
+	mutex, ok := settingsAppLocks[deviceID]
+	if !ok {
+		mutex = &sync.Mutex{}
+		settingsAppLocks[deviceID] = mutex
+	}
+	settingsAppLocksGuard.Unlock()
+
+	mutex.Lock()
+	return mutex.Unlock
 }
 
 // openAutoFillSwitch goes Settings > General > AutoFill & Passwords and

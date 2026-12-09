@@ -2,7 +2,9 @@ package devices
 
 import (
 	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -58,6 +60,11 @@ const (
 	aboveTheScreen   = -1
 )
 
+const (
+	settingsLockWait = 100 * time.Millisecond
+	settingsLockTick = 10 * time.Millisecond
+)
+
 func iPhoneWithPasswordAutoFill(on bool) *fakeSettingsApp {
 	return &fakeSettingsApp{autoFillOn: on, generalRow: firstContentRow, autoFillRow: firstContentRow + 1}
 }
@@ -70,6 +77,10 @@ func (f *fakeSettingsApp) withGeneralRowBelowTheFold() *fakeSettingsApp {
 func (f *fakeSettingsApp) withAutoFillRowBelowTheFold() *fakeSettingsApp {
 	f.autoFillRow = belowTheFold
 	return f
+}
+
+func (f *fakeSettingsApp) ID() string {
+	return "fake-iphone"
 }
 
 func (f *fakeSettingsApp) IsPasswordAutoFillEnabled() (bool, error) {
@@ -329,5 +340,23 @@ func TestASwitchShowingNoValueIsTappedSinceTheReadSaidOn(t *testing.T) {
 
 	require.NoError(t, disablePasswordAutoFill(iPhone))
 
+	assert.False(t, iPhone.autoFillOn)
+}
+
+func TestTwoCallsOnOneDeviceDriveSettingsOneAfterTheOther(t *testing.T) {
+	withoutWaiting(t)
+	iPhone := iPhoneWithPasswordAutoFill(true)
+	unlock := lockSettingsApp(iPhone.ID())
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_ = disablePasswordAutoFill(iPhone)
+	}()
+
+	assert.Never(t, func() bool { return iPhone.launched }, settingsLockWait, settingsLockTick)
+	unlock()
+	wg.Wait()
 	assert.False(t, iPhone.autoFillOn)
 }
