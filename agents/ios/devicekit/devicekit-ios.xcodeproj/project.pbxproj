@@ -50,6 +50,7 @@
 		7865E4C42F423A8700DA0003 /* VoiceOver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7865E4C32F423A8700DA0003 /* VoiceOver.swift */; };
 		7865E4C42F423A8700DA0004 /* VoiceOverSet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7865E4C32F423A8700DA0004 /* VoiceOverSet.swift */; };
 		7865E4C42F423A8700DA0005 /* VoiceOverGet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7865E4C32F423A8700DA0005 /* VoiceOverGet.swift */; };
+		7865E4C42F423A8700DA1449 /* DeviceSettingsGet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7865E4C32F423A8700DA1449 /* DeviceSettingsGet.swift */; };
 		7865E4C42F423A8700DA0006 /* VoiceOverSpeech.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7865E4C32F423A8700DA0006 /* VoiceOverSpeech.swift */; };
 		7865E4C42F423A8700DA0007 /* VoiceOverMove.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7865E4C32F423A8700DA0007 /* VoiceOverMove.swift */; };
 		A1F00310A0000000000000A1 /* IOKeyboardStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F00310A0000000000000B1 /* IOKeyboardStatus.swift */; };
@@ -137,6 +138,7 @@
 		7865E4C32F423A8700DA0003 /* VoiceOver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceOver.swift; sourceTree = "<group>"; };
 		7865E4C32F423A8700DA0004 /* VoiceOverSet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceOverSet.swift; sourceTree = "<group>"; };
 		7865E4C32F423A8700DA0005 /* VoiceOverGet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceOverGet.swift; sourceTree = "<group>"; };
+		7865E4C32F423A8700DA1449 /* DeviceSettingsGet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceSettingsGet.swift; sourceTree = "<group>"; };
 		7865E4C32F423A8700DA0006 /* VoiceOverSpeech.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceOverSpeech.swift; sourceTree = "<group>"; };
 		7865E4C32F423A8700DA0007 /* VoiceOverMove.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceOverMove.swift; sourceTree = "<group>"; };
 		A1F00310A0000000000000B1 /* IOKeyboardStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOKeyboardStatus.swift; sourceTree = "<group>"; };
@@ -335,6 +337,7 @@
 				7865E4C32F423A8700DA0003 /* VoiceOver.swift */,
 				7865E4C32F423A8700DA0004 /* VoiceOverSet.swift */,
 				7865E4C32F423A8700DA0005 /* VoiceOverGet.swift */,
+				7865E4C32F423A8700DA1449 /* DeviceSettingsGet.swift */,
 				7865E4C32F423A8700DA0006 /* VoiceOverSpeech.swift */,
 				7865E4C32F423A8700DA0007 /* VoiceOverMove.swift */,
 				A1F00310A0000000000000B1 /* IOKeyboardStatus.swift */,
@@ -533,6 +536,7 @@
 				7865E4C42F423A8700DA0003 /* VoiceOver.swift in Sources */,
 				7865E4C42F423A8700DA0004 /* VoiceOverSet.swift in Sources */,
 				7865E4C42F423A8700DA0005 /* VoiceOverGet.swift in Sources */,
+				7865E4C42F423A8700DA1449 /* DeviceSettingsGet.swift in Sources */,
 				7865E4C42F423A8700DA0006 /* VoiceOverSpeech.swift in Sources */,
 				7865E4C42F423A8700DA0007 /* VoiceOverMove.swift in Sources */,
 				A1F00310A0000000000000A1 /* IOKeyboardStatus.swift in Sources */,

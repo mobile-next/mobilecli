@@ -604,6 +604,16 @@ test.describe("device.settings.apply", () => {
 });
 
 // ---------------------------------------------------------------------------
+// device.settings.get
+// ---------------------------------------------------------------------------
+test.describe("device.settings.get", () => {
+  test("reports password autofill as on or off", async ({ request }) => {
+    const result = returnsResult(await rpc(request, "device.settings.get"));
+    expect(["on", "off"]).toContain(result.passwordAutoFill);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // error handling
 // ---------------------------------------------------------------------------
 test.describe("error handling", () => {
