@@ -2138,6 +2138,22 @@ func collectUiNodeElements(nodes []uiNode) []types.ScreenElement {
 	return elements
 }
 
+// dropInvisibleUiNodes removes nodes the device server reports as not visible
+// to the user (AccessibilityNodeInfo.isVisibleToUser), together with their
+// subtrees: for example the off-screen pages of a ViewPager. uiautomator's own
+// dump leaves these out too, so both Android dump paths agree.
+func dropInvisibleUiNodes(nodes []uiNode) []uiNode {
+	var kept []uiNode
+	for _, node := range nodes {
+		if !node.Visible {
+			continue
+		}
+		node.Children = dropInvisibleUiNodes(node.Children)
+		kept = append(kept, node)
+	}
+	return kept
+}
+
 func (d *AndroidDevice) getDeviceServerDump(opts DumpOptions) (string, error) {
 	nodes, err := d.dumpUiNodes(opts)
 	if err != nil {
@@ -2203,6 +2219,9 @@ func (d *AndroidDevice) DumpSource(opts DumpOptions) ([]ScreenElement, error) {
 	}
 
 	if nodes, err := d.dumpUiNodes(opts); err == nil {
+		if !opts.Full {
+			nodes = dropInvisibleUiNodes(nodes)
+		}
 		return collectUiNodeElements(nodes), nil
 	} else {
 		utils.Verbose("device server dump unavailable, falling back to uiautomator: %v", err)
