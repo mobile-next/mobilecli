@@ -500,20 +500,22 @@ func (d *IOSDevice) StartAgent(config StartAgentConfig) error {
 	// 6. we need to wait for the agent to be ready ✅
 	// 7. just in case, click HOME button ✅
 
-	if _, err := d.deviceKitClient.GetStatus(); err == nil {
-		return nil
-	}
-	utils.Verbose("DeviceKit agent is not running, starting it")
-
-	agentBundleId, err := d.findInstalledAgentBundleID()
-	if err != nil {
-		return err
+	// only trust a health check on a forward this device set up itself. /health
+	// carries no device identity, so the default localhost:8100 may answer for
+	// another connected iOS device whose agent was forwarded there first.
+	d.mu.Lock()
+	ownsForwarder := d.portForwarderDeviceKitAgent != nil && d.portForwarderDeviceKitAgent.IsRunning()
+	d.mu.Unlock()
+	if ownsForwarder {
+		if _, err := d.deviceKitClient.GetStatus(); err == nil {
+			return nil
+		}
 	}
 
 	config.reportProgress("Starting tunnel")
 
 	// start tunnel if needed (only for iOS 17+)
-	err = d.startTunnel()
+	err := d.startTunnel()
 	if err != nil {
 		return err
 	}
@@ -523,12 +525,18 @@ func (d *IOSDevice) StartAgent(config StartAgentConfig) error {
 		return err
 	}
 
-	// check if the agent is already running, now that we have a port forwarder set up
+	// check if the agent is already running, now that this device's port forwarder is set up
 	status, err := d.deviceKitClient.GetStatus()
 	utils.Verbose("DeviceKit agent status %s", status)
 	if err == nil {
 		utils.Verbose("DeviceKit agent is already running")
 		return nil
+	}
+	utils.Verbose("DeviceKit agent is not running, starting it")
+
+	agentBundleId, err := d.findInstalledAgentBundleID()
+	if err != nil {
+		return err
 	}
 
 	return d.launchAgent(agentBundleId, config)
