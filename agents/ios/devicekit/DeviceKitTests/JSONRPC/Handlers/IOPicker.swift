@@ -33,7 +33,8 @@ struct IOPickerMethodHandler: RPCMethodHandler {
         let wheels = app.pickerWheels.allElementsBoundByIndex
         guard let wheel = wheels.first(where: { $0.frame.contains(point) }) else {
             throw RPCMethodError.invalidParams(
-                "No picker wheel at (\(Int(request.x)),\(Int(request.y))), \(wheels.count) picker wheel(s) on the screen"
+                // %.0f, not Int(): Int() traps on a coordinate too large for an Int
+                "No picker wheel at (\(String(format: "%.0f,%.0f", request.x, request.y))), \(wheels.count) picker wheel(s) on the screen"
             )
         }
 
