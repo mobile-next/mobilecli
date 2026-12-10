@@ -1202,15 +1202,24 @@ func (s SimulatorDevice) MoveVoiceOver(direction string) (string, error) {
 	return s.deviceKitClient.MoveVoiceOver(direction)
 }
 
+// iosSimulatorPlatform is the "platform" id crash report headers use for the iOS simulator
+const iosSimulatorPlatform = 7
+
+// crashReportHeader is the part of an .ips report's first-line JSON header we read
+type crashReportHeader struct {
+	Platform int `json:"platform"`
+}
+
 var diagnosticReportsDir = filepath.Join(os.Getenv("HOME"), "Library", "Logs", "DiagnosticReports")
 
 // crashReportIsForSimulator reports whether an .ips diagnostic report at path was
 // produced by the simulator with the given UDID. ~/Library/Logs/DiagnosticReports
 // is shared with the host, so it also holds crashes of host processes (adb,
 // CoreSimulatorBridge, chronod, …) that must not be reported as the device's.
-// Simulator reports carry "is_simulated": 1 in their first-line JSON header and
-// name the device as com.apple.CoreSimulator.SimDevice.<UDID> in the body, which
-// together scope the listing to this one simulator.
+// Simulator reports carry "platform": 7 in their first-line JSON header, and the
+// body names the device as com.apple.CoreSimulator.SimDevice.<UDID>, which
+// scopes the listing to this one simulator. ("is_simulated" in that header marks
+// a simulated crash, such as an ExcUserFault, on any platform: not a simulator.)
 func crashReportIsForSimulator(path, udid string) bool {
 	content, err := os.ReadFile(path)
 	if err != nil {
@@ -1221,30 +1230,15 @@ func crashReportIsForSimulator(path, udid string) bool {
 	if nl := bytes.IndexByte(content, '\n'); nl >= 0 {
 		header = content[:nl]
 	}
-	var meta map[string]any
+	var meta crashReportHeader
 	if err := json.Unmarshal(header, &meta); err != nil {
 		return false
 	}
-	if sim, ok := meta["is_simulated"]; !ok || !isTruthyJSON(sim) {
+	if meta.Platform != iosSimulatorPlatform {
 		return false
 	}
 
 	return bytes.Contains(content, []byte("SimDevice."+udid))
-}
-
-// isTruthyJSON treats the JSON values crash reports use for is_simulated (the
-// number 1 or the boolean true) as true.
-func isTruthyJSON(v any) bool {
-	switch t := v.(type) {
-	case bool:
-		return t
-	case float64:
-		return t != 0
-	case json.Number:
-		return t.String() != "0"
-	default:
-		return false
-	}
 }
 
 func (s SimulatorDevice) ListCrashReports() ([]CrashReport, error) {
