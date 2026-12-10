@@ -1211,8 +1211,9 @@ var diagnosticReportsDir = filepath.Join(os.Getenv("HOME"), "Library", "Logs", "
 // produced by the simulator with the given UDID. ~/Library/Logs/DiagnosticReports
 // is shared with the host, so it also holds crashes of host processes (adb,
 // CoreSimulatorBridge, chronod, …) that must not be reported as the device's.
-// Simulator reports carry "is_simulated": 1 (or, since macOS 27, only
-// "platform": 7, Apple's iOS simulator id) in their first-line JSON header and
+// Older simulator reports carry "is_simulated": 1 in their first-line JSON
+// header; on macOS 26 and 27 they carry only "platform": 7 (Apple's iOS
+// simulator id). They also
 // name the device as com.apple.CoreSimulator.SimDevice.<UDID> in the body, which
 // together scope the listing to this one simulator.
 func crashReportIsForSimulator(path, udid string) bool {

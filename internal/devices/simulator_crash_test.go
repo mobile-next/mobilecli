@@ -57,7 +57,7 @@ func TestCrashReportIsForSimulatorMatchesOnlyThisSimulator(t *testing.T) {
 	}
 }
 
-// macOS 27 simulator reports drop is_simulated and carry "platform": 7 (#539)
+// macOS 27 simulator reports, like macOS 26 ones, carry "platform": 7 and no is_simulated (#539)
 func TestCrashReportIsForSimulatorAcceptsMacOS27PlatformHeader(t *testing.T) {
 	dir := t.TempDir()
 
@@ -82,5 +82,19 @@ func TestCrashReportIsForSimulatorAcceptsMacOS27PlatformHeader(t *testing.T) {
 	}
 	if crashReportIsForSimulator(hostPlatform1, thisUDID) {
 		t.Error("a platform 1 report without is_simulated must not match")
+	}
+}
+
+// header and body lines copied from a real simulator crash report on macOS 26.6.2
+func TestCrashReportIsForSimulatorAcceptsRealMacOS26Report(t *testing.T) {
+	dir := t.TempDir()
+
+	macOS26 := writeReport(t, dir, "intelligencetasksd-2026-12-06-030121.ips",
+		`{"app_name":"intelligencetasksd","timestamp":"2026-12-06 03:01:21.00 +0100","app_version":"","slice_uuid":"b864fa4d-dd06-3137-a1af-4ff6634aa247","build_version":"","platform":7,"share_with_app_devs":0,"is_first_party":1,"bug_type":"309","os_version":"macOS 26.6.2 (25G83)","roots_installed":0,"incident_id":"CDDEE886-E3E8-4FD7-84FC-774D8891ADE0","name":"intelligencetasksd"}`,
+		`"parentProc" : "launchd_sim",
+"coalitionName" : "com.apple.CoreSimulator.SimDevice.`+thisUDID+`"`)
+
+	if !crashReportIsForSimulator(macOS26, thisUDID) {
+		t.Error("expected a real macOS 26 simulator report (platform 7, no is_simulated) to match")
 	}
 }
