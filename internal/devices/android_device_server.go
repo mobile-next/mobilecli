@@ -1,6 +1,8 @@
 package devices
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -70,6 +72,11 @@ const deviceServerVersionTimeout = 2 * time.Second
 // with a token answers it with deviceServerProof(token, challenge), so it can
 // show that it holds the token before the host sends it.
 const deviceServerChallengeHeader = "X-Mobilecli-Challenge"
+
+// deviceServerTokenHeader carries the token a DeviceServer on a TCP port
+// requires. It goes out only on a connection where the server has just proved
+// that it holds the token.
+const deviceServerTokenHeader = "X-Mobilecli-Token"
 
 // deviceServerStopTimeout bounds a whole stopDeviceServer, adb commands
 // included: a device that stopped answering must not hold up the daemon's
@@ -392,33 +399,121 @@ func deviceServerIsOurs(port int, token string, timeout time.Duration) bool {
 	return token != "" && deviceServerProvesToken(port, token, timeout)
 }
 
-// deviceServerProvesToken reports whether the server on port answers a fresh
-// challenge with deviceServerProof(token, challenge). The token is not sent.
+// deviceServerProvesToken reports whether the server on port proves, within
+// timeout, that it holds token. The token is not sent.
 func deviceServerProvesToken(port int, token string, timeout time.Duration) bool {
+	conn, _, err := dialDeviceServer(port, token, timeout)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+// deviceServerCall sends a JSON-RPC call to the DeviceServer on a TCP port, with
+// token, on a connection where the server has first proved that it holds token.
+// An app that listens on the port before DeviceServer does, or once it has gone,
+// gets neither the token nor the call.
+func deviceServerCall(port int, token, method string, params any, timeout time.Duration) (json.RawMessage, error) {
+	payload, err := json.Marshal(jsonRPCRequest{JSONRPC: jsonRPCVersion, ID: "1", Method: method, Params: params})
+	if err != nil {
+		return nil, fmt.Errorf("marshal request: %w", err)
+	}
+
+	start := time.Now()
+	defer func() {
+		utils.Verbose("deviceServerCall method=%s payloadBytes=%d elapsed=%s", method, len(payload), time.Since(start))
+	}()
+
+	conn, reader, err := dialDeviceServer(port, token, timeout)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+
+	data, err := deviceServerExchange(conn, reader, port, timeout, deviceServerTokenHeader, token, payload)
+	if err != nil {
+		return nil, err
+	}
+	return parseAgentResponse(data)
+}
+
+// dialDeviceServer connects to the DeviceServer on a TCP port and has it prove,
+// on that connection, that it holds token. The token and one request may then
+// go out on the connection, and reader reads the answer. Everything has to be
+// done within timeout.
+func dialDeviceServer(port int, token string, timeout time.Duration) (net.Conn, *bufio.Reader, error) {
+	deadline := time.Now().Add(timeout)
+	conn, err := (&net.Dialer{Deadline: deadline}).DialContext(context.Background(), "tcp", fmt.Sprintf("localhost:%d", port))
+	if err != nil {
+		return nil, nil, agentTransportError(port, timeout, err)
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		_ = conn.Close()
+		return nil, nil, agentTransportError(port, timeout, err)
+	}
+	reader := bufio.NewReader(conn)
+
 	raw := make([]byte, 16)
 	_, _ = rand.Read(raw) // crypto/rand never fails on supported platforms
 	challenge := hex.EncodeToString(raw)
-
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, fmt.Sprintf("http://localhost:%d/", port), http.NoBody)
-	if err != nil {
-		return false
+	data, err := deviceServerExchange(conn, reader, port, timeout, deviceServerChallengeHeader, challenge, nil)
+	if err == nil && !deviceServerProofMatches(data, token, challenge) {
+		err = fmt.Errorf("%w on port %d: the server there did not prove that it holds the token", errAgentUnreachable, port)
 	}
-	req.Header.Set(deviceServerChallengeHeader, challenge)
-	resp, err := (&http.Client{Timeout: timeout}).Do(req)
 	if err != nil {
-		return false
+		_ = conn.Close()
+		return nil, nil, err
+	}
+	return conn, reader, nil
+}
+
+// deviceServerExchange sends one request on conn, with header set to value and
+// payload as its body, and returns the body of the response that comes back on
+// conn. Failing to send or receive is reported as agentTransportError does.
+func deviceServerExchange(conn net.Conn, reader *bufio.Reader, port int, timeout time.Duration, header, value string, payload []byte) ([]byte, error) {
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, fmt.Sprintf("http://localhost:%d/", port), bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(header, value)
+	if err := req.Write(conn); err != nil {
+		return nil, agentTransportError(port, timeout, err)
+	}
+	resp, err := http.ReadResponse(reader, req)
+	if err != nil {
+		return nil, agentTransportError(port, timeout, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-
-	var answer struct {
-		Result struct {
-			Proof string `json:"proof"`
-		} `json:"result"`
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, agentTransportError(port, timeout, err)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&answer); err != nil {
+	return data, nil
+}
+
+// deviceServerProofMatches reports whether data is a JSON-RPC result carrying
+// deviceServerProof(token, challenge).
+func deviceServerProofMatches(data []byte, token, challenge string) bool {
+	result, err := parseAgentResponse(data)
+	if err != nil {
 		return false
 	}
-	return hmac.Equal([]byte(answer.Result.Proof), []byte(deviceServerProof(token, challenge)))
+	var answer struct {
+		Proof string `json:"proof"`
+	}
+	return json.Unmarshal(result, &answer) == nil && hmac.Equal([]byte(answer.Proof), []byte(deviceServerProof(token, challenge)))
+}
+
+// deviceServerRequest sends one call to the DeviceServer on port: through
+// deviceServerCall when the server requires token, else as a plain agent
+// request on the localabstract socket.
+func deviceServerRequest(port int, token, method string, params any) (json.RawMessage, error) {
+	if token == "" {
+		return agentRequest(port, method, params)
+	}
+	return deviceServerCall(port, token, method, params, defaultAgentTimeout)
 }
 
 // deviceServerProof is the lowercase hex HMAC-SHA256 of challenge keyed by
@@ -463,7 +558,7 @@ func (d *AndroidDevice) serverRequest(method string, params any) (json.RawMessag
 		return nil, err
 	}
 
-	raw, err := agentRequestWithToken(port, token, method, params)
+	raw, err := deviceServerRequest(port, token, method, params)
 	if !errors.Is(err, errAgentUnreachable) {
 		return raw, err
 	}
@@ -474,7 +569,7 @@ func (d *AndroidDevice) serverRequest(method string, params any) (json.RawMessag
 	if startErr != nil {
 		return nil, fmt.Errorf("%w (restart failed: %v)", err, startErr)
 	}
-	return agentRequestWithToken(port, token, method, params)
+	return deviceServerRequest(port, token, method, params)
 }
 
 // dumpUiNodes fetches the UI hierarchy from the DeviceServer. Callers fall back

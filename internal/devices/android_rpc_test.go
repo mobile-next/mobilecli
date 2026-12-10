@@ -146,20 +146,3 @@ func TestPressingNoKeysDoesNothingRatherThanAskingTheServerToPressNothing(t *tes
 	assert.NoError(t, device.PressKeys(nil))
 	assert.NoError(t, device.PressKeys([]KeyCombo{}))
 }
-
-func TestAgentRequestWithTokenSendsItAndAgentRequestSendsNone(t *testing.T) {
-	var tokens []string
-	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tokens = append(tokens, r.Header.Get("X-Mobilecli-Token"))
-		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","result":{}}`))
-	}))
-	defer agent.Close()
-	port := tcpPort(t, agent.Listener.Addr())
-
-	_, err := agentRequestWithToken(port, "s3cret", "device.version", nil)
-	require.NoError(t, err)
-	_, err = agentRequest(port, "device.version", nil)
-	require.NoError(t, err)
-
-	assert.Equal(t, []string{"s3cret", ""}, tokens)
-}

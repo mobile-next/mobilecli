@@ -1,10 +1,12 @@
 package devices
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -105,12 +107,23 @@ func deviceServerStub(t *testing.T, token string) int {
 // two round trips, a few hundred milliseconds.
 func deviceServerStubAnsweringAfter(t *testing.T, token string, delay time.Duration) int {
 	t.Helper()
+	server := deviceServerStubServer(t, token, delay)
+	return tcpPort(t, server.Listener.Addr())
+}
+
+// proofFor is the HMAC-SHA256 of challenge keyed by token, in lowercase hex.
+func proofFor(token, challenge string) string {
+	mac := hmac.New(sha256.New, []byte(token))
+	_, _ = mac.Write([]byte(challenge))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func deviceServerStubServer(t *testing.T, token string, delay time.Duration) *httptest.Server {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(delay)
 		if challenge := r.Header.Get("X-Mobilecli-Challenge"); challenge != "" && r.Header.Get("X-Mobilecli-Token") == "" {
-			mac := hmac.New(sha256.New, []byte(token))
-			_, _ = mac.Write([]byte(challenge))
-			_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":null,"result":{"proof":%q}}`, hex.EncodeToString(mac.Sum(nil)))
+			_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":null,"result":{"proof":%q}}`, proofFor(token, challenge))
 			return
 		}
 		if r.Header.Get("X-Mobilecli-Token") != token {
@@ -120,7 +133,107 @@ func deviceServerStubAnsweringAfter(t *testing.T, token string, delay time.Durat
 		_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":"1","result":{"dexSha256":%q}}`, embeddedDexSHA256())
 	}))
 	t.Cleanup(server.Close)
-	return tcpPort(t, server.Listener.Addr())
+	return server
+}
+
+// takePort listens on port of 127.0.0.1 as an app that takes DeviceServer's port
+// would, answers every read with a JSON-RPC result carrying a made-up proof, and
+// returns everything it has been sent so far.
+func takePort(t *testing.T, port int) func() string {
+	t.Helper()
+	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	body := `{"jsonrpc":"2.0","id":"1","result":{"proof":"00"}}`
+	reply := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+	var mu sync.Mutex
+	var received bytes.Buffer
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+				buf := make([]byte, 4096)
+				for {
+					n, err := conn.Read(buf)
+					mu.Lock()
+					received.Write(buf[:n])
+					mu.Unlock()
+					if err != nil {
+						return
+					}
+					_, _ = conn.Write([]byte(reply))
+				}
+			}()
+		}
+	}()
+	return func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return received.String()
+	}
+}
+
+func Test_serverRequest_sendsTheCallOnTheConnectionThatProvedTheToken(t *testing.T) {
+	t.Setenv(deviceServerTCPPortEnv, "27100")
+	var mu sync.Mutex
+	var provedOn, calledOn []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if challenge := r.Header.Get("X-Mobilecli-Challenge"); challenge != "" && r.Header.Get("X-Mobilecli-Token") == "" {
+			provedOn = append(provedOn, r.RemoteAddr)
+			_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":null,"result":{"proof":%q}}`, proofFor("s3cret", challenge))
+			return
+		}
+		if r.Header.Get("X-Mobilecli-Token") == "s3cret" {
+			calledOn = append(calledOn, r.RemoteAddr)
+		}
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","result":{}}`))
+	}))
+	t.Cleanup(server.Close)
+	device := &AndroidDevice{id: "emulator-5554", serverPort: tcpPort(t, server.Listener.Addr()), serverToken: "s3cret"}
+
+	if _, err := device.serverRequest("device.io.tap", tapParams{X: 1, Y: 2}); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calledOn) != 1 || len(provedOn) != 1 || calledOn[0] != provedOn[0] {
+		t.Errorf("proved on %v, called on %v: want one call, on the connection that proved the token", provedOn, calledOn)
+	}
+}
+
+func Test_serverRequest_sendsNeitherTokenNorCallToAListenerThatTookThePortLater(t *testing.T) {
+	t.Setenv(deviceServerTCPPortEnv, "27100")
+	server := deviceServerStubServer(t, "s3cret", 0)
+	port := tcpPort(t, server.Listener.Addr())
+	if err := waitForDeviceServer(port, "s3cret", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	fakeAdbWithForward(t, "emulator-5554", port, "tcp:27100")
+	device := &AndroidDevice{id: "emulator-5554", serverPort: port, serverToken: "s3cret"}
+
+	// DeviceServer exits, and another listener takes its port
+	server.Close()
+	received := takePort(t, port)
+
+	_, _ = device.serverRequest("device.io.text", textParams{Text: "hunter2"})
+
+	got := received()
+	if !strings.Contains(got, "X-Mobilecli-Challenge") {
+		t.Errorf("the listener that took the port got no challenge:\n%s", got)
+	}
+	if strings.Contains(got, "s3cret") || strings.Contains(got, "hunter2") {
+		t.Errorf("the listener that took the port got the token or the call:\n%s", got)
+	}
 }
 
 // squatterStub listens where DeviceServer should, as any app on the device can
