@@ -157,7 +157,9 @@ func getDeviceInfo(deviceEntry goios.DeviceEntry) (*IOSDevice, error) {
 	}
 
 	device.tunnelManager = tunnelManager
-	device.deviceKitClient = devicekit.NewDeviceKitClient("localhost:8100")
+	// No DeviceKit client yet: it is created by ensureDeviceKitAgentForwarder
+	// pointing at this device's own forwarded port. A default localhost:8100
+	// client would reach whichever device's agent was forwarded first.
 
 	return device, nil
 }
@@ -478,6 +480,23 @@ func (d *IOSDevice) startTunnel() error {
 	return d.waitForTunnelReady()
 }
 
+// ownAgentClient returns this device's agent client only when this device
+// already has its own running agent forwarder and the client points at that
+// forwarder's port. Otherwise there is no client to trust: any answer would
+// come from another device's agent.
+func (d *IOSDevice) ownAgentClient() *devicekit.DeviceKitClient {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.portForwarderDeviceKitAgent == nil || !d.portForwarderDeviceKitAgent.IsRunning() || d.deviceKitClient == nil {
+		return nil
+	}
+	srcPort, _ := d.portForwarderDeviceKitAgent.GetPorts()
+	if srcPort == 0 || d.deviceKitClient.Port() != srcPort {
+		return nil
+	}
+	return d.deviceKitClient
+}
+
 func (d *IOSDevice) StartAgent(config StartAgentConfig) error {
 	// register cleanup hook for this device
 	if config.Hook != nil {
@@ -500,20 +519,17 @@ func (d *IOSDevice) StartAgent(config StartAgentConfig) error {
 	// 6. we need to wait for the agent to be ready ✅
 	// 7. just in case, click HOME button ✅
 
-	if _, err := d.deviceKitClient.GetStatus(); err == nil {
-		return nil
+	if client := d.ownAgentClient(); client != nil {
+		if _, err := client.GetStatus(); err == nil {
+			return nil
+		}
 	}
-	utils.Verbose("DeviceKit agent is not running, starting it")
-
-	agentBundleId, err := d.findInstalledAgentBundleID()
-	if err != nil {
-		return err
-	}
+	utils.Verbose("DeviceKit agent is not reachable through this device's own forwarder, starting it")
 
 	config.reportProgress("Starting tunnel")
 
 	// start tunnel if needed (only for iOS 17+)
-	err = d.startTunnel()
+	err := d.startTunnel()
 	if err != nil {
 		return err
 	}
@@ -529,6 +545,11 @@ func (d *IOSDevice) StartAgent(config StartAgentConfig) error {
 	if err == nil {
 		utils.Verbose("DeviceKit agent is already running")
 		return nil
+	}
+
+	agentBundleId, err := d.findInstalledAgentBundleID()
+	if err != nil {
+		return err
 	}
 
 	return d.launchAgent(agentBundleId, config)
@@ -565,9 +586,10 @@ func (d *IOSDevice) ensureDeviceKitAgentForwarder() error {
 		d.mu.Unlock()
 		utils.Verbose("DeviceKit agent port forwarder already running on port %d", srcPort)
 
-		// ensure deviceKitClient is set if not already
+		// Restore the client from this device's forwarder, never a default or
+		// previously supplied endpoint belonging to another device.
 		d.mu.Lock()
-		if d.deviceKitClient == nil {
+		if d.deviceKitClient == nil || d.deviceKitClient.Port() != srcPort {
 			d.deviceKitClient = devicekit.NewDeviceKitClient(fmt.Sprintf("http://localhost:%d", srcPort))
 		}
 		d.mu.Unlock()
@@ -1177,6 +1199,10 @@ func (d *IOSDevice) StartScreenCapture(config ScreenCaptureConfig) error {
 	// mjpeg is served on the same port as the agent HTTP server at /mjpeg
 	d.mu.Lock()
 	agentPort := d.deviceKitClient.Port()
+	if agentPort == 0 {
+		d.mu.Unlock()
+		return fmt.Errorf("agent not started for device %s: call StartAgent first", d.Udid)
+	}
 	mjpegURL := buildMjpegURL(agentPort, config.FPS, config.Scale)
 	d.mjpegClient = mjpeg.NewDeviceKitMjpegClient(mjpegURL)
 	d.mu.Unlock()
