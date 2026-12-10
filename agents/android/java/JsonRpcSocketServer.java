@@ -18,6 +18,7 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Serves JSON-RPC 2.0 over a localabstract socket, one request per connection
@@ -67,6 +68,12 @@ class JsonRpcSocketServer {
 	// the accept thread past the read timeout.
 	private static final int MAX_CONTENT_LENGTH = 1 << 20; // 1 MiB
 	private static final int READ_TIMEOUT_MS = 5_000;
+	// The request line and headers come before the token check, and the server takes one connection at a time: on
+	// a TCP port any app on the device could otherwise hold it with a head that never ends. They must arrive within
+	// HEAD_DEADLINE_MS, in at most MAX_HEAD_LINES lines of at most MAX_LINE_LENGTH characters.
+	private static final long HEAD_DEADLINE_MS = READ_TIMEOUT_MS;
+	private static final int MAX_HEAD_LINES = 64;
+	private static final int MAX_LINE_LENGTH = 8 * 1024;
 
 	private final String socketName;
 	// 0: listen on the localabstract socket socketName
@@ -208,12 +215,17 @@ class JsonRpcSocketServer {
 	private void handleConnection(InputStream in, OutputStream out) throws Exception {
 		BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.ISO_8859_1));
 
-		if (reader.readLine() == null) return; // request line
+		long headDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(HEAD_DEADLINE_MS);
+		if (readHeadLine(reader, headDeadline) == null) return; // request line
 
 		int contentLength = 0;
 		String presentedToken = null;
 		String line;
-		while ((line = reader.readLine()) != null && !line.isEmpty()) {
+		int headerLines = 0;
+		while ((line = readHeadLine(reader, headDeadline)) != null && !line.isEmpty()) {
+			if (++headerLines > MAX_HEAD_LINES) {
+				throw new IOException("request head has more than " + MAX_HEAD_LINES + " header lines");
+			}
 			// Locale.ROOT: in a Turkish locale "I" lowercases to a dotless i
 			String lower = line.toLowerCase(Locale.ROOT);
 			if (lower.startsWith(CONTENT_LENGTH_PREFIX)) {
@@ -255,6 +267,36 @@ class JsonRpcSocketServer {
 		// recover the original UTF-8 bytes before parsing
 		byte[] raw = new String(body, 0, offset).getBytes(StandardCharsets.ISO_8859_1);
 		writeResponse(out, handleJsonRpc(new String(raw, StandardCharsets.UTF_8)));
+	}
+
+	/**
+	 * One line of the request head without its line terminator; null at the end of the stream before any
+	 * character. Throws once the head is past deadline (a System.nanoTime value) or a line grows past
+	 * MAX_LINE_LENGTH. A read still waits up to READ_TIMEOUT_MS, so a head takes at most HEAD_DEADLINE_MS plus one
+	 * read timeout.
+	 */
+	static String readHeadLine(BufferedReader reader, long deadline) throws IOException {
+		StringBuilder line = new StringBuilder();
+		while (true) {
+			if (System.nanoTime() - deadline > 0) {
+				throw new IOException("request head took longer than " + HEAD_DEADLINE_MS + " ms");
+			}
+			int c = reader.read();
+			if (c == -1) {
+				return line.length() == 0 ? null : line.toString();
+			}
+			if (c == '\n') {
+				int end = line.length();
+				if (end > 0 && line.charAt(end - 1) == '\r') {
+					line.setLength(end - 1);
+				}
+				return line.toString();
+			}
+			if (line.length() >= MAX_LINE_LENGTH) {
+				throw new IOException("request head line is longer than " + MAX_LINE_LENGTH + " characters");
+			}
+			line.append((char) c);
+		}
 	}
 
 	// A null body is a notification: acknowledged at the HTTP layer with no content.
