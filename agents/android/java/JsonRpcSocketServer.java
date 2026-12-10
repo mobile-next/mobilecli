@@ -16,6 +16,8 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Locale;
 
 /**
  * Serves JSON-RPC 2.0 over a localabstract socket, one request per connection
@@ -59,6 +61,7 @@ class JsonRpcSocketServer {
 
 	private static final String JSONRPC_VERSION = "2.0";
 	private static final String CONTENT_LENGTH_PREFIX = "content-length:";
+	private static final String TOKEN_PREFIX = "x-mobilecli-token:";
 
 	// A larger body is rejected before allocation, and a stalled peer can't pin
 	// the accept thread past the read timeout.
@@ -68,6 +71,8 @@ class JsonRpcSocketServer {
 	private final String socketName;
 	// 0: listen on the localabstract socket socketName
 	private final int tcpPort;
+	// null: requests need no token
+	private final String token;
 	private final Dispatcher dispatcher;
 	private volatile boolean running = true;
 	private LocalServerSocket serverSocket;
@@ -76,12 +81,17 @@ class JsonRpcSocketServer {
 	private Runnable afterReply;
 
 	JsonRpcSocketServer(String socketName, Dispatcher dispatcher) {
-		this(socketName, 0, dispatcher);
+		this(socketName, 0, null, dispatcher);
 	}
 
-	JsonRpcSocketServer(String socketName, int tcpPort, Dispatcher dispatcher) {
+	/**
+	 * With a token, every request must carry it in an X-Mobilecli-Token header:
+	 * any app on the device can reach a TCP port on its loopback.
+	 */
+	JsonRpcSocketServer(String socketName, int tcpPort, String token, Dispatcher dispatcher) {
 		this.socketName = socketName;
 		this.tcpPort = tcpPort;
+		this.token = token;
 		this.dispatcher = dispatcher;
 	}
 
@@ -201,15 +211,27 @@ class JsonRpcSocketServer {
 		if (reader.readLine() == null) return; // request line
 
 		int contentLength = 0;
+		String presentedToken = null;
 		String line;
 		while ((line = reader.readLine()) != null && !line.isEmpty()) {
-			if (line.toLowerCase().startsWith(CONTENT_LENGTH_PREFIX)) {
+			// Locale.ROOT: in a Turkish locale "I" lowercases to a dotless i
+			String lower = line.toLowerCase(Locale.ROOT);
+			if (lower.startsWith(CONTENT_LENGTH_PREFIX)) {
 				try {
 					contentLength = Integer.parseInt(line.substring(CONTENT_LENGTH_PREFIX.length()).trim());
 				} catch (NumberFormatException e) {
 					contentLength = 0;
 				}
+			} else if (lower.startsWith(TOKEN_PREFIX)) {
+				presentedToken = line.substring(TOKEN_PREFIX.length()).trim();
 			}
+		}
+
+		// checked before the body is read, so a caller without the token gets nothing dispatched
+		if (token != null && (presentedToken == null || !MessageDigest.isEqual(
+				token.getBytes(StandardCharsets.UTF_8), presentedToken.getBytes(StandardCharsets.UTF_8)))) {
+			writeResponse(out, error(null, RpcException.UNAUTHORIZED, "Unauthorized"));
+			return;
 		}
 
 		if (contentLength < 0 || contentLength > MAX_CONTENT_LENGTH) {

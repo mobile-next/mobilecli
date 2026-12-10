@@ -114,8 +114,9 @@ type AndroidDevice struct {
 	model       string
 
 	// host port of the DeviceServer once it's known to be up and current
-	serverMu   sync.Mutex
-	serverPort int
+	serverMu    sync.Mutex
+	serverPort  int
+	serverToken string // what the DeviceServer on serverPort requires; none on the localabstract socket
 
 	avcStream avcHub     // fans the one AvcServer stream out to every concurrent avc capture
 	avcLaunch sync.Mutex // one AvcServer launch at a time; see launchUnlessStopped
@@ -1497,14 +1498,30 @@ func (d *AndroidDevice) currentScreenSize() (width, height int, known bool, err 
 	return width, height, known, nil
 }
 
-// currentDisplaySize matches the first display's size in its current
-// orientation in `dumpsys window displays`, e.g. "init=1080x2400 420dpi ... cur=1080x2400 app=1080x2205".
+// defaultDisplayHeader starts display 0's block in `dumpsys window displays`;
+// displayHeader starts any display's block. The default display is not always
+// printed first.
+var (
+	defaultDisplayHeader = regexp.MustCompile(`(?m)^\s*Display: mDisplayId=0\b`)
+	displayHeader        = regexp.MustCompile(`(?m)^\s*Display: mDisplayId=`)
+)
+
+// currentDisplaySize matches a display's size in its current orientation, e.g.
+// "init=1080x2400 420dpi ... cur=1080x2400 app=1080x2205".
 var currentDisplaySize = regexp.MustCompile(`\bcur=(\d+)x(\d+)\b`)
 
-// parseCurrentDisplaySize reads the size the first display is drawn at, in its
-// current orientation, from `dumpsys window displays` output.
+// parseCurrentDisplaySize reads the size the default display is drawn at, in
+// its current orientation, from `dumpsys window displays` output.
 func parseCurrentDisplaySize(output string) (int, int, bool) {
-	match := currentDisplaySize.FindStringSubmatch(output)
+	header := defaultDisplayHeader.FindStringIndex(output)
+	if header == nil {
+		return 0, 0, false
+	}
+	block := output[header[1]:]
+	if next := displayHeader.FindStringIndex(block); next != nil {
+		block = block[:next[0]]
+	}
+	match := currentDisplaySize.FindStringSubmatch(block)
 	if match == nil {
 		return 0, 0, false
 	}

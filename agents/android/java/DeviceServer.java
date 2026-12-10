@@ -41,6 +41,8 @@ public class DeviceServer {
 	private static final String IDLE_TIMEOUT_ARG = "--idle-timeout-ms=";
 	// listen on this TCP port on the device's loopback instead of SOCKET_NAME
 	private static final String TCP_PORT_ARG = "--tcp-port=";
+	// the token every request on the TCP port must carry
+	private static final String TOKEN_ARG = "--token=";
 	private static final long DEFAULT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 	private static final long IDLE_CHECK_INTERVAL_MS = 1000;
 
@@ -57,12 +59,20 @@ public class DeviceServer {
 	private static final String DEX_SHA256 = hashClassPath();
 
 	public static void main(String[] args) {
+		int tcpPort = tcpPort(args);
+		String token = token(args);
+		if (tcpPort > 0 && token == null) {
+			// any app on the device can reach the port, so it never serves without a token;
+			// checked before the UiAutomation is taken
+			System.err.println("Error: " + TCP_PORT_ARG + " needs " + TOKEN_ARG);
+			System.exit(2);
+		}
 		try {
 			UiAutomation automation = UiAutomationFactory.createAndConnect();
 			UiAutomationFactory.configureForWindowRetrieval(automation);
 
-			new JsonRpcSocketServer(SOCKET_NAME, tcpPort(args), (method, params) -> dispatch(automation, method, params))
-					.startDaemon();
+			new JsonRpcSocketServer(SOCKET_NAME, tcpPort, tcpPort > 0 ? token : null,
+					(method, params) -> dispatch(automation, method, params)).startDaemon();
 			startIdleWatchdog(idleTimeoutMs(args));
 
 			// the accessibility framework posts callbacks to the main looper
@@ -87,6 +97,16 @@ public class DeviceServer {
 			}
 		}
 		return 0;
+	}
+
+	// null unless a non-empty --token is given
+	static String token(String[] args) {
+		for (String arg : args) {
+			if (arg.startsWith(TOKEN_ARG) && arg.length() > TOKEN_ARG.length()) {
+				return arg.substring(TOKEN_ARG.length());
+			}
+		}
+		return null;
 	}
 
 	static long idleTimeoutMs(String[] args) {
