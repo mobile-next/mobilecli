@@ -4,7 +4,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -86,7 +90,17 @@ func Test_deviceServerForwardTarget_ignoresAValueThatIsNotATCPPort(t *testing.T)
 // does, and refuses any request without that token.
 func deviceServerStub(t *testing.T, token string) int {
 	t.Helper()
+	return deviceServerStubAnsweringAfter(t, token, 0)
+}
+
+// deviceServerStubAnsweringAfter is deviceServerStub behind a forward that
+// takes delay to answer each request. A forward that carries every connection
+// over a network to the device, as AWS Device Farm's Device Connect does, needs
+// two round trips, a few hundred milliseconds.
+func deviceServerStubAnsweringAfter(t *testing.T, token string, delay time.Duration) int {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(delay)
 		if r.Header.Get("X-Mobilecli-Token") != token {
 			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"Unauthorized"}}`))
 			return
@@ -100,6 +114,49 @@ func deviceServerStub(t *testing.T, token string) int {
 func Test_waitForDeviceServer_takesTheServerItStarted(t *testing.T) {
 	if err := waitForDeviceServer(deviceServerStub(t, "s3cret"), "s3cret", time.Second); err != nil {
 		t.Errorf("got %v, want the server taken", err)
+	}
+}
+
+func Test_waitForDeviceServer_takesTheServerBehindASlowForward(t *testing.T) {
+	port := deviceServerStubAnsweringAfter(t, "s3cret", 400*time.Millisecond)
+
+	if err := waitForDeviceServer(port, "s3cret", 5*time.Second); err != nil {
+		t.Errorf("got %v, want the server taken", err)
+	}
+}
+
+// fakeAdbWithForward puts an adb on the SDK path whose `forward --list` shows
+// serial forwarding port to target, and returns the file it logs each call to.
+func fakeAdbWithForward(t *testing.T, serial string, port int, target string) string {
+	t.Helper()
+	if runtime.GOOS == goosWindows {
+		t.Skip("the fake adb is a shell script")
+	}
+	sdk := t.TempDir()
+	calls := filepath.Join(sdk, "calls")
+	createFakeSdk(t, sdk, false)
+	script := fmt.Sprintf("#!/bin/sh\necho \"$*\" >> '%s'\ncase \"$*\" in *'forward --list'*) echo '%s tcp:%d %s' ;; esac\n",
+		calls, serial, port, target)
+	if err := os.WriteFile(adbIn(sdk), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANDROID_HOME", sdk)
+	return calls
+}
+
+func Test_startDeviceServer_keepsItsServerBehindASlowForward(t *testing.T) {
+	t.Setenv(deviceServerTCPPortEnv, "27100")
+	port := deviceServerStubAnsweringAfter(t, "s3cret", 400*time.Millisecond)
+	calls := fakeAdbWithForward(t, "emulator-5554", port, "tcp:27100")
+	device := &AndroidDevice{id: "emulator-5554", serverToken: "s3cret"}
+
+	gotPort, gotToken, err := device.startDeviceServer()
+
+	if err != nil || gotPort != port || gotToken != "s3cret" {
+		t.Fatalf("got port %d, token %q, %v; want the server on port %d kept", gotPort, gotToken, err, port)
+	}
+	if log, _ := os.ReadFile(calls); strings.Contains(string(log), "shell") {
+		t.Errorf("the running server was restarted:\n%s", log)
 	}
 }
 

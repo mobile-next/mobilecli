@@ -57,7 +57,9 @@ const deviceServerIdleTimeoutEnv = "MOBILECLI_DEVICE_SERVER_IDLE_TIMEOUT"
 const defaultDeviceServerIdleTimeout = 30 * time.Minute
 
 // deviceServerVersionTimeout bounds the device.version call that tells a
-// DeviceServer from anything else answering on its port.
+// DeviceServer from anything else answering on its port. A forward that carries
+// every connection over a network to the device, as AWS Device Farm's Device
+// Connect does, needs a few hundred milliseconds for one answer.
 const deviceServerVersionTimeout = 2 * time.Second
 
 // deviceServerStopTimeout bounds a whole stopDeviceServer, adb commands
@@ -232,12 +234,12 @@ func (d *AndroidDevice) forgetDeviceServer() {
 // serving subsequent mobilecli calls.
 func (d *AndroidDevice) startDeviceServer() (int, string, error) {
 	target := deviceServerForwardTarget()
-	if port := d.findForward(target); port != 0 && isAgentReady(port) {
+	if port := d.findForward(target); port != 0 {
 		// a server this daemon did not start has a token it does not know, so it is restarted
 		if deviceServerMatchesEmbeddedDex(port, d.serverToken) {
 			return port, d.serverToken, nil
 		}
-		utils.Verbose("device server is from another mobilecli build, restarting it")
+		utils.Verbose("no device server of this mobilecli build answers on port %d, restarting it", port)
 		d.removeForward(port)
 	}
 
@@ -276,12 +278,12 @@ func (d *AndroidDevice) startDeviceServer() (int, string, error) {
 }
 
 // waitForDeviceServer returns once the DeviceServer started with token answers
-// on port, or an error after timeout. Any HTTP answer shows that something
-// listens; only device.version with this binary's dex hash shows that it is that
-// server, since a TCP port on the device may belong to another HTTP service.
+// on port, or an error after timeout. Only device.version with this binary's dex
+// hash shows that it is that server, since a TCP port on the device may belong
+// to another HTTP service.
 func waitForDeviceServer(port int, token string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
-	for !isAgentReady(port) || !deviceServerMatchesEmbeddedDex(port, token) {
+	for !deviceServerMatchesEmbeddedDex(port, token) {
 		if time.Now().After(deadline) {
 			return fmt.Errorf("device server did not start within %s on port %d", timeout, port)
 		}
