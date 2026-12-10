@@ -37,6 +37,7 @@ JSON-RPC API for mobile device automation and control
 - [device.io.longpress](#deviceiolongpress)
 - [device.io.orientation.get](#deviceioorientationget)
 - [device.io.orientation.set](#deviceioorientationset)
+- [device.io.picker](#deviceiopicker)
 - [device.io.pinch](#deviceiopinch)
 - [device.io.swipe](#deviceioswipe)
 - [device.io.tap](#deviceiotap)
@@ -1161,6 +1162,44 @@ Operation result
   "params": {
     "deviceId": "string",
     "orientation": "string"
+  },
+  "id": 1
+}
+```
+
+
+### device.io.picker
+
+**Turn a picker wheel**
+
+Turns the picker wheel at the given coordinates to a value, iOS only. Typing does not move a wheel; this steps it until it shows the value, and fails when the wheel has no such value or there is no picker wheel at the point. On Android a dropdown is a list: tap its item instead
+
+#### Parameters
+
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| `deviceId` | `string` | ✓ | ID of the target device |
+| `x` | `integer` | ✓ | X coordinate of a point on the picker wheel |
+| `y` | `integer` | ✓ | Y coordinate of a point on the picker wheel |
+| `value` | `string` | ✓ | Value to turn the wheel to, as the wheel shows it |
+
+#### Response
+
+**Type:** [`SuccessResult`](#successresult)
+
+Operation result
+
+#### Example Request
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "device.io.picker",
+  "params": {
+    "deviceId": "string",
+    "x": 0,
+    "y": 0,
+    "value": "string"
   },
   "id": 1
 }
