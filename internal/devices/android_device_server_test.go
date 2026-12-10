@@ -197,6 +197,23 @@ func Test_startDeviceServer_keepsItsServerBehindASlowForward(t *testing.T) {
 	}
 }
 
+func Test_waitForDeviceServer_givesUpAtItsDeadline(t *testing.T) {
+	t.Setenv(deviceServerTCPPortEnv, "27100")
+	// it answers, but only after the deadline
+	port := deviceServerStubAnsweringAfter(t, "s3cret", time.Second)
+
+	start := time.Now()
+	err := waitForDeviceServer(port, "s3cret", 300*time.Millisecond)
+	elapsed := time.Since(start)
+
+	if err == nil {
+		t.Error("a server that answered after the deadline was taken")
+	}
+	if elapsed > 800*time.Millisecond {
+		t.Errorf("waited %s past a 300ms deadline", elapsed)
+	}
+}
+
 func Test_waitForDeviceServer_sendsNoTokenToAListenerThatCannotProveIt(t *testing.T) {
 	t.Setenv(deviceServerTCPPortEnv, "27100")
 	port, tokensSeen := squatterStub(t)

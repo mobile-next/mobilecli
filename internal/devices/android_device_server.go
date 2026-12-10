@@ -245,7 +245,7 @@ func (d *AndroidDevice) startDeviceServer() (int, string, error) {
 	target := deviceServerForwardTarget()
 	if port := d.findForward(target); port != 0 {
 		// a server this daemon did not start has a token it does not know, so it is restarted
-		if deviceServerIsOurs(port, d.serverToken) {
+		if deviceServerIsOurs(port, d.serverToken, deviceServerVersionTimeout) {
 			return port, d.serverToken, nil
 		}
 		utils.Verbose("no device server of this mobilecli build answers on port %d, restarting it", port)
@@ -287,16 +287,20 @@ func (d *AndroidDevice) startDeviceServer() (int, string, error) {
 }
 
 // waitForDeviceServer returns once the DeviceServer started with token answers
-// on port, as deviceServerIsOurs tells, or an error after timeout.
+// on port, as deviceServerIsOurs tells, or an error once timeout has passed. No
+// check runs past the deadline: each gets at most the time left.
 func waitForDeviceServer(port int, token string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
-	for !deviceServerIsOurs(port, token) {
-		if time.Now().After(deadline) {
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
 			return fmt.Errorf("device server did not start within %s on port %d", timeout, port)
 		}
-		time.Sleep(100 * time.Millisecond)
+		if deviceServerIsOurs(port, token, min(remaining, deviceServerVersionTimeout)) {
+			return nil
+		}
+		time.Sleep(min(100*time.Millisecond, time.Until(deadline)))
 	}
-	return nil
 }
 
 // abandonDeviceServer kills a DeviceServer this host cannot reach. Left
@@ -380,17 +384,17 @@ func (d *AndroidDevice) removeForward(port int) {
 // token, and it has to prove that it holds the token before the token is sent:
 // any app on the device can listen on that port before DeviceServer does, and
 // the dex hash is public. On the localabstract socket it is a server built from
-// this binary's dex.
-func deviceServerIsOurs(port int, token string) bool {
+// this binary's dex. The check gives up after timeout.
+func deviceServerIsOurs(port int, token string, timeout time.Duration) bool {
 	if deviceServerTCPPort() == 0 {
-		return deviceServerMatchesEmbeddedDex(port)
+		return deviceServerMatchesEmbeddedDex(port, timeout)
 	}
-	return token != "" && deviceServerProvesToken(port, token)
+	return token != "" && deviceServerProvesToken(port, token, timeout)
 }
 
 // deviceServerProvesToken reports whether the server on port answers a fresh
 // challenge with deviceServerProof(token, challenge). The token is not sent.
-func deviceServerProvesToken(port int, token string) bool {
+func deviceServerProvesToken(port int, token string, timeout time.Duration) bool {
 	raw := make([]byte, 16)
 	_, _ = rand.Read(raw) // crypto/rand never fails on supported platforms
 	challenge := hex.EncodeToString(raw)
@@ -400,7 +404,7 @@ func deviceServerProvesToken(port int, token string) bool {
 		return false
 	}
 	req.Header.Set(deviceServerChallengeHeader, challenge)
-	resp, err := (&http.Client{Timeout: deviceServerVersionTimeout}).Do(req)
+	resp, err := (&http.Client{Timeout: timeout}).Do(req)
 	if err != nil {
 		return false
 	}
@@ -428,8 +432,8 @@ func deviceServerProof(token, challenge string) string {
 // deviceServerMatchesEmbeddedDex reports whether the running server was started
 // from the dex embedded in this binary. A server left over from an older
 // mobilecli build would otherwise keep serving old code indefinitely.
-func deviceServerMatchesEmbeddedDex(port int) bool {
-	raw, err := agentRequestWithTimeout(port, "device.version", nil, deviceServerVersionTimeout)
+func deviceServerMatchesEmbeddedDex(port int, timeout time.Duration) bool {
+	raw, err := agentRequestWithTimeout(port, "device.version", nil, timeout)
 	if err != nil {
 		return false
 	}
