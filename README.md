@@ -570,6 +570,8 @@ The CLI and daemon talk JSON-RPC over a unix domain socket in `~/.mobilecli/` (o
 
 On Android, the daemon keeps a small server running on the device (`com.mobilenext.mobilecli.DeviceServer`) that holds the device's only UiAutomation connection, so other UiAutomator clients such as `uiautomator dump` or Appium cannot run alongside it. The daemon stops that server when it exits, so `mobilecli daemon stop` hands the device back to other tools; the server also exits by itself after 30 minutes without requests (`MOBILECLI_DEVICE_SERVER_IDLE_TIMEOUT=5m` shortens that).
 
+The daemon reaches that server with `adb forward tcp:N localabstract:mobilecli-server`. Some adb servers forward only to TCP ports, such as the bridge of AWS Device Farm's Device Connect; with `MOBILECLI_DEVICE_SERVER_TCP_PORT=<port>`, the server listens on that port on the device's loopback instead, and the daemon forwards `tcp:N tcp:<port>`. Any app on the device can reach that port, so the server then requires a token that the daemon gives it at launch, and the daemon sends that token, with each request, only on a connection where the server has just proved that it holds it. A server the daemon cannot reach is stopped again, so `uiautomator dump` can still run as the fallback.
+
 ## HTTP API 🔌
 
 ***mobilecli*** provides an http interface for all the functionality that is available through command line. The server is a thin front for the daemon above, so HTTP clients and the CLI share one set of devices and tunnels.

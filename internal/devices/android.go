@@ -114,8 +114,9 @@ type AndroidDevice struct {
 	model       string
 
 	// host port of the DeviceServer once it's known to be up and current
-	serverMu   sync.Mutex
-	serverPort int
+	serverMu    sync.Mutex
+	serverPort  int
+	serverToken string // what the DeviceServer on serverPort requires; none on the localabstract socket
 
 	avcStream avcHub     // fans the one AvcServer stream out to every concurrent avc capture
 	avcLaunch sync.Mutex // one AvcServer launch at a time; see launchUnlessStopped
@@ -1472,6 +1473,13 @@ func (d *AndroidDevice) currentScreenSize() (width, height int, known bool, err 
 	// one round trip for wm size and the rotation on Android 13+
 	output, err := d.runAdbCommand("shell", "wm size && { cmd display get-displays 2>/dev/null; true; }")
 	if err != nil {
+		// AWS Device Farm refuses `wm size`, which can also resize the display;
+		// `dumpsys window displays` gives the size in the current orientation.
+		if windows, dumpErr := d.runAdbCommand("shell", "dumpsys", "window", "displays"); dumpErr == nil {
+			if width, height, ok := parseCurrentDisplaySize(string(windows)); ok {
+				return width, height, true, nil
+			}
+		}
 		return 0, 0, false, fmt.Errorf("failed to get screen size: %v", err)
 	}
 
@@ -1488,6 +1496,41 @@ func (d *AndroidDevice) currentScreenSize() (width, height int, known bool, err 
 		width, height = height, width
 	}
 	return width, height, known, nil
+}
+
+// defaultDisplayHeader starts display 0's block in `dumpsys window displays`;
+// displayHeader starts any display's block. The default display is not always
+// printed first.
+var (
+	defaultDisplayHeader = regexp.MustCompile(`(?m)^\s*Display: mDisplayId=0\b`)
+	displayHeader        = regexp.MustCompile(`(?m)^\s*Display: mDisplayId=`)
+)
+
+// currentDisplaySize matches a display's size in its current orientation, e.g.
+// "init=1080x2400 420dpi ... cur=1080x2400 app=1080x2205".
+var currentDisplaySize = regexp.MustCompile(`\bcur=(\d+)x(\d+)\b`)
+
+// parseCurrentDisplaySize reads the size the default display is drawn at, in
+// its current orientation, from `dumpsys window displays` output.
+func parseCurrentDisplaySize(output string) (int, int, bool) {
+	header := defaultDisplayHeader.FindStringIndex(output)
+	if header == nil {
+		return 0, 0, false
+	}
+	block := output[header[1]:]
+	if next := displayHeader.FindStringIndex(block); next != nil {
+		block = block[:next[0]]
+	}
+	match := currentDisplaySize.FindStringSubmatch(block)
+	if match == nil {
+		return 0, 0, false
+	}
+	width, widthErr := strconv.Atoi(match[1])
+	height, heightErr := strconv.Atoi(match[2])
+	if widthErr != nil || heightErr != nil || width <= 0 || height <= 0 {
+		return 0, 0, false
+	}
+	return width, height, true
 }
 
 // parseWmSize reads the size the display is drawn at from `wm size` output,

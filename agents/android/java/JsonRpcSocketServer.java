@@ -7,15 +7,30 @@ import android.util.Log;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.Closeable;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Locale;
+import java.util.concurrent.TimeUnit;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Serves JSON-RPC 2.0 over a localabstract socket, one request per connection
  * framed as HTTP/1.1 (Content-Length + body). The host reaches it with
  * `adb forward tcp:N localabstract:<name>` and a plain POST.
+ *
+ * With a TCP port it listens on the device's loopback instead, for adb servers
+ * that forward only to TCP ports (`adb forward tcp:N tcp:<port>`), such as AWS
+ * Device Farm's Device Connect.
  *
  * Shared by the standalone app_process tools that need a control channel
  * (UiDumpServer, AvcServer); only the dispatched methods differ.
@@ -50,21 +65,46 @@ class JsonRpcSocketServer {
 
 	private static final String JSONRPC_VERSION = "2.0";
 	private static final String CONTENT_LENGTH_PREFIX = "content-length:";
+	private static final String TOKEN_PREFIX = "x-mobilecli-token:";
+	private static final String CHALLENGE_PREFIX = "x-mobilecli-challenge:";
 
 	// A larger body is rejected before allocation, and a stalled peer can't pin
 	// the accept thread past the read timeout.
 	private static final int MAX_CONTENT_LENGTH = 1 << 20; // 1 MiB
 	private static final int READ_TIMEOUT_MS = 5_000;
+	// The request line and headers come before the token check, and the server takes one connection at a time: on
+	// a TCP port any app on the device could otherwise hold it with a head that never ends. They must arrive within
+	// HEAD_DEADLINE_MS, in at most MAX_HEAD_LINES lines of at most MAX_LINE_LENGTH characters.
+	private static final long HEAD_DEADLINE_MS = READ_TIMEOUT_MS;
+	private static final int MAX_HEAD_LINES = 64;
+	private static final int MAX_LINE_LENGTH = 8 * 1024;
 
 	private final String socketName;
+	// 0: listen on the localabstract socket socketName
+	private final int tcpPort;
+	// null: requests need no token
+	private final String token;
 	private final Dispatcher dispatcher;
 	private volatile boolean running = true;
 	private LocalServerSocket serverSocket;
+	private ServerSocket tcpServerSocket;
 	// set by a dispatched method that must act only once its reply has gone out
 	private Runnable afterReply;
 
 	JsonRpcSocketServer(String socketName, Dispatcher dispatcher) {
+		this(socketName, 0, null, dispatcher);
+	}
+
+	/**
+	 * With a token, every request must carry it in an X-Mobilecli-Token header:
+	 * any app on the device can reach a TCP port on its loopback. A request with
+	 * an X-Mobilecli-Challenge header instead gets tokenProof(token, challenge),
+	 * and the same connection then carries the request that needs the token.
+	 */
+	JsonRpcSocketServer(String socketName, int tcpPort, String token, Dispatcher dispatcher) {
 		this.socketName = socketName;
+		this.tcpPort = tcpPort;
+		this.token = token;
 		this.dispatcher = dispatcher;
 	}
 
@@ -92,21 +132,41 @@ class JsonRpcSocketServer {
 	}
 
 	private void bind() throws IOException {
+		if (tcpPort > 0) {
+			// loopback only: adbd's forward connects there, and nothing off the device can
+			tcpServerSocket = new ServerSocket(tcpPort, 50, InetAddress.getLoopbackAddress());
+			Log.i(TAG, "Listening on tcp:" + tcpPort);
+			return;
+		}
 		serverSocket = new LocalServerSocket(socketName);
 		Log.i(TAG, "Listening on localabstract:" + socketName);
 	}
 
 	private void serve() throws Exception {
 		while (running) {
-			LocalSocket conn;
+			Closeable conn;
+			InputStream in;
+			OutputStream out;
 			try {
-				conn = serverSocket.accept();
+				if (tcpServerSocket != null) {
+					Socket socket = tcpServerSocket.accept();
+					socket.setSoTimeout(READ_TIMEOUT_MS);
+					conn = socket;
+					in = socket.getInputStream();
+					out = socket.getOutputStream();
+				} else {
+					LocalSocket socket = serverSocket.accept();
+					socket.setSoTimeout(READ_TIMEOUT_MS);
+					conn = socket;
+					in = socket.getInputStream();
+					out = socket.getOutputStream();
+				}
 			} catch (Exception e) {
 				if (running) Log.e(TAG, "accept failed on " + socketName, e);
 				break;
 			}
 			try {
-				handleConnection(conn);
+				handleConnection(in, out);
 			} catch (Exception e) {
 				Log.e(TAG, "Error handling connection", e);
 			} finally {
@@ -152,30 +212,73 @@ class JsonRpcSocketServer {
 		running = false;
 		try {
 			if (serverSocket != null) serverSocket.close();
+			if (tcpServerSocket != null) tcpServerSocket.close();
 		} catch (Exception ignored) {
 		}
 	}
 
-	private void handleConnection(LocalSocket conn) throws Exception {
-		conn.setSoTimeout(READ_TIMEOUT_MS);
-		BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.ISO_8859_1));
+	/** What this server reads from a request head. */
+	private static final class RequestHead {
+		int contentLength;
+		String token;
+		String challenge;
+	}
 
-		if (reader.readLine() == null) return; // request line
+	/** Reads a request head within HEAD_DEADLINE_MS; null when the peer closes before a request line. */
+	private static RequestHead readHead(BufferedReader reader) throws IOException {
+		long headDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(HEAD_DEADLINE_MS);
+		if (readHeadLine(reader, headDeadline) == null) return null; // request line
 
-		int contentLength = 0;
+		RequestHead head = new RequestHead();
 		String line;
-		while ((line = reader.readLine()) != null && !line.isEmpty()) {
-			if (line.toLowerCase().startsWith(CONTENT_LENGTH_PREFIX)) {
+		int headerLines = 0;
+		while ((line = readHeadLine(reader, headDeadline)) != null && !line.isEmpty()) {
+			if (++headerLines > MAX_HEAD_LINES) {
+				throw new IOException("request head has more than " + MAX_HEAD_LINES + " header lines");
+			}
+			// Locale.ROOT: in a Turkish locale "I" lowercases to a dotless i
+			String lower = line.toLowerCase(Locale.ROOT);
+			if (lower.startsWith(CONTENT_LENGTH_PREFIX)) {
 				try {
-					contentLength = Integer.parseInt(line.substring(CONTENT_LENGTH_PREFIX.length()).trim());
+					head.contentLength = Integer.parseInt(line.substring(CONTENT_LENGTH_PREFIX.length()).trim());
 				} catch (NumberFormatException e) {
-					contentLength = 0;
+					head.contentLength = 0;
 				}
+			} else if (lower.startsWith(TOKEN_PREFIX)) {
+				head.token = line.substring(TOKEN_PREFIX.length()).trim();
+			} else if (lower.startsWith(CHALLENGE_PREFIX)) {
+				head.challenge = line.substring(CHALLENGE_PREFIX.length()).trim();
 			}
 		}
+		return head;
+	}
+
+	// the read timeout is set on the connection when it is accepted
+	private void handleConnection(InputStream in, OutputStream out) throws Exception {
+		BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.ISO_8859_1));
+		RequestHead head = readHead(reader);
+		if (head == null) return;
+
+		// Any app on the device can listen on the TCP port before this server does, or once it has gone. So the host
+		// sends the token, and its request, only on a connection where the server has first answered a challenge
+		// with the proof that it holds the token: one proof, then that one request, on this connection.
+		if (token != null && head.token == null && head.challenge != null && !head.challenge.isEmpty()) {
+			writeResponse(out, result(null, new JSONObject().put("proof", tokenProof(token, head.challenge))), false);
+			head = readHead(reader);
+			if (head == null) return;
+		}
+
+		// checked before the body is read, so a caller without the token gets nothing dispatched
+		if (token != null && (head.token == null || !MessageDigest.isEqual(
+				token.getBytes(StandardCharsets.UTF_8), head.token.getBytes(StandardCharsets.UTF_8)))) {
+			writeResponse(out, error(null, RpcException.UNAUTHORIZED, "Unauthorized"));
+			return;
+		}
+
+		int contentLength = head.contentLength;
 
 		if (contentLength < 0 || contentLength > MAX_CONTENT_LENGTH) {
-			writeResponse(conn, error(null, RpcException.INVALID_REQUEST, "Content-Length out of bounds"));
+			writeResponse(out, error(null, RpcException.INVALID_REQUEST, "Content-Length out of bounds"));
 			return;
 		}
 
@@ -187,19 +290,53 @@ class JsonRpcSocketServer {
 			offset += n;
 		}
 		if (offset < contentLength) {
-			writeResponse(conn, error(null, RpcException.INVALID_REQUEST, "Incomplete request body"));
+			writeResponse(out, error(null, RpcException.INVALID_REQUEST, "Incomplete request body"));
 			return;
 		}
 
 		// the reader is ISO-8859-1 so Content-Length (bytes) maps 1:1 to chars;
 		// recover the original UTF-8 bytes before parsing
 		byte[] raw = new String(body, 0, offset).getBytes(StandardCharsets.ISO_8859_1);
-		writeResponse(conn, handleJsonRpc(new String(raw, StandardCharsets.UTF_8)));
+		writeResponse(out, handleJsonRpc(new String(raw, StandardCharsets.UTF_8)));
+	}
+
+	/**
+	 * One line of the request head without its line terminator; null at the end of the stream before any
+	 * character. Throws once the head is past deadline (a System.nanoTime value) or a line grows past
+	 * MAX_LINE_LENGTH. A read still waits up to READ_TIMEOUT_MS, so a head takes at most HEAD_DEADLINE_MS plus one
+	 * read timeout.
+	 */
+	static String readHeadLine(BufferedReader reader, long deadline) throws IOException {
+		StringBuilder line = new StringBuilder();
+		while (true) {
+			if (System.nanoTime() - deadline > 0) {
+				throw new IOException("request head took longer than " + HEAD_DEADLINE_MS + " ms");
+			}
+			int c = reader.read();
+			if (c == -1) {
+				return line.length() == 0 ? null : line.toString();
+			}
+			if (c == '\n') {
+				int end = line.length();
+				if (end > 0 && line.charAt(end - 1) == '\r') {
+					line.setLength(end - 1);
+				}
+				return line.toString();
+			}
+			if (line.length() >= MAX_LINE_LENGTH) {
+				throw new IOException("request head line is longer than " + MAX_LINE_LENGTH + " characters");
+			}
+			line.append((char) c);
+		}
 	}
 
 	// A null body is a notification: acknowledged at the HTTP layer with no content.
-	private void writeResponse(LocalSocket conn, String json) throws Exception {
-		OutputStream out = conn.getOutputStream();
+	private void writeResponse(OutputStream out, String json) throws Exception {
+		writeResponse(out, json, true);
+	}
+
+	// close false: the response says nothing of closing, as the connection carries one more request
+	private void writeResponse(OutputStream out, String json, boolean close) throws Exception {
 		if (json == null) {
 			out.write("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.UTF_8));
 			out.flush();
@@ -207,7 +344,7 @@ class JsonRpcSocketServer {
 		}
 		byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
 		String head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-				+ "Content-Length: " + bytes.length + "\r\nConnection: close\r\n\r\n";
+				+ "Content-Length: " + bytes.length + "\r\n" + (close ? "Connection: close\r\n" : "") + "\r\n";
 		out.write(head.getBytes(StandardCharsets.UTF_8));
 		out.write(bytes);
 		out.flush();
@@ -245,6 +382,15 @@ class JsonRpcSocketServer {
 			Log.e(TAG, "Internal error", e);
 			return isNotification ? null : error(id, RpcException.INTERNAL_ERROR, "Internal error: " + e.getMessage());
 		}
+	}
+
+	/** Lowercase hex HMAC-SHA256 of the challenge, keyed by the token; both as UTF-8. */
+	static String tokenProof(String token, String challenge) throws Exception {
+		Mac mac = Mac.getInstance("HmacSHA256");
+		mac.init(new SecretKeySpec(token.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+		StringBuilder hex = new StringBuilder();
+		for (byte b : mac.doFinal(challenge.getBytes(StandardCharsets.UTF_8))) hex.append(String.format("%02x", b));
+		return hex.toString();
 	}
 
 	private static String result(Object id, Object result) {

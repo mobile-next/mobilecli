@@ -1,14 +1,21 @@
 package devices
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +45,11 @@ const deviceServerKillCommand = "pkill -f '[D]eviceServer'; pkill -f '[U]iDumpSe
 // UiAutomation-connect cost on every call.
 const deviceServerTarget = "localabstract:mobilecli-server"
 
+// deviceServerTCPPortEnv makes DeviceServer listen on this TCP port on the
+// device's loopback instead, reached with `adb forward tcp:N tcp:<port>`: some
+// adb servers forward only to TCP ports, such as AWS Device Farm's Device Connect.
+const deviceServerTCPPortEnv = "MOBILECLI_DEVICE_SERVER_TCP_PORT"
+
 // dumpUiWaitUntilIdleMs is how long a dump waits for the UI to settle.
 const dumpUiWaitUntilIdleMs = 2000
 
@@ -48,6 +60,23 @@ const deviceServerIdleTimeoutEnv = "MOBILECLI_DEVICE_SERVER_IDLE_TIMEOUT"
 // defaultDeviceServerIdleTimeout matches the daemon's own idle timeout: as long
 // as the daemon is being used, the server stays warm.
 const defaultDeviceServerIdleTimeout = 30 * time.Minute
+
+// deviceServerVersionTimeout bounds each call that tells a DeviceServer from
+// anything else answering on its port: device.version, or the token proof on a
+// TCP port. A forward that carries every connection over a network to the
+// device, as AWS Device Farm's Device Connect does, needs a few hundred
+// milliseconds for one answer.
+const deviceServerVersionTimeout = 2 * time.Second
+
+// deviceServerChallengeHeader carries a random challenge. A DeviceServer started
+// with a token answers it with deviceServerProof(token, challenge), so it can
+// show that it holds the token before the host sends it.
+const deviceServerChallengeHeader = "X-Mobilecli-Challenge"
+
+// deviceServerTokenHeader carries the token a DeviceServer on a TCP port
+// requires. It goes out only on a connection where the server has just proved
+// that it holds the token.
+const deviceServerTokenHeader = "X-Mobilecli-Token"
 
 // deviceServerStopTimeout bounds a whole stopDeviceServer, adb commands
 // included: a device that stopped answering must not hold up the daemon's
@@ -74,6 +103,45 @@ func deviceServerIdleTimeout() time.Duration {
 		return defaultDeviceServerIdleTimeout
 	}
 	return timeout
+}
+
+// deviceServerTCPPort returns the port deviceServerTCPPortEnv sets, or 0 for
+// the localabstract socket when it is unset or not a TCP port.
+func deviceServerTCPPort() int {
+	value := os.Getenv(deviceServerTCPPortEnv)
+	if value == "" {
+		return 0
+	}
+	port, err := strconv.Atoi(value)
+	if err != nil || port <= 0 || port > 65535 {
+		utils.Verbose("ignoring %s=%q: not a TCP port", deviceServerTCPPortEnv, value)
+		return 0
+	}
+	return port
+}
+
+// deviceServerForwardTarget is what the host forward points at on the device:
+// the TCP port deviceServerTCPPortEnv sets, else the localabstract socket.
+func deviceServerForwardTarget() string {
+	if port := deviceServerTCPPort(); port != 0 {
+		return fmt.Sprintf("tcp:%d", port)
+	}
+	return deviceServerTarget
+}
+
+// deviceServerLaunchArgs returns the extra DeviceServer arguments for a TCP
+// port, with a fresh token the server then requires on every request: any app
+// on the device can reach a port on its loopback, unlike the localabstract
+// socket. Only shell and root see the token on the server's command line.
+func deviceServerLaunchArgs() (args, token string) {
+	port := deviceServerTCPPort()
+	if port == 0 {
+		return "", ""
+	}
+	raw := make([]byte, 16)
+	_, _ = rand.Read(raw) // crypto/rand never fails on supported platforms
+	token = hex.EncodeToString(raw)
+	return fmt.Sprintf(" --tcp-port=%d --token=%s", port, token), token
 }
 
 func rememberDeviceServerInUse(d *AndroidDevice) {
@@ -150,21 +218,21 @@ func (d *AndroidDevice) isDeviceServerProcessRunning(ctx context.Context) (bool,
 // `adb forward --list` process plus two round trips, which is more than most
 // calls it guards. serverRequest drops it and comes back here if the server
 // turns out to be gone.
-func (d *AndroidDevice) ensureDeviceServerReady() (int, error) {
+func (d *AndroidDevice) ensureDeviceServerReady() (int, string, error) {
 	d.serverMu.Lock()
 	defer d.serverMu.Unlock()
 
 	if d.serverPort != 0 {
-		return d.serverPort, nil
+		return d.serverPort, d.serverToken, nil
 	}
 
-	port, err := d.startDeviceServer()
+	port, token, err := d.startDeviceServer()
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
-	d.serverPort = port
+	d.serverPort, d.serverToken = port, token
 	rememberDeviceServerInUse(d)
-	return port, nil
+	return port, token, nil
 }
 
 // forgetDeviceServer drops the remembered port, so the next call checks the
@@ -176,20 +244,23 @@ func (d *AndroidDevice) forgetDeviceServer() {
 }
 
 // startDeviceServer finds or launches the DeviceServer and returns its host
-// port, reusing an existing forward when possible. It's launched detached
+// port and the token it requires (none on the localabstract socket), reusing an
+// existing forward when possible. It's launched detached
 // (nohup + &) on the device shell so it outlives this CLI invocation and keeps
 // serving subsequent mobilecli calls.
-func (d *AndroidDevice) startDeviceServer() (int, error) {
-	if port := d.findForward(deviceServerTarget); port != 0 && isAgentReady(port) {
-		if d.deviceServerMatchesEmbeddedDex(port) {
-			return port, nil
+func (d *AndroidDevice) startDeviceServer() (int, string, error) {
+	target := deviceServerForwardTarget()
+	if port := d.findForward(target); port != 0 {
+		// a server this daemon did not start has a token it does not know, so it is restarted
+		if deviceServerIsOurs(port, d.serverToken, deviceServerVersionTimeout) {
+			return port, d.serverToken, nil
 		}
-		utils.Verbose("device server is from another mobilecli build, restarting it")
+		utils.Verbose("no device server of this mobilecli build answers on port %d, restarting it", port)
 		d.removeForward(port)
 	}
 
 	if err := d.pushTempFile(agentassets.AndroidMobilecliDEX, androidDexPath); err != nil {
-		return 0, fmt.Errorf("push .dex: %w", err)
+		return 0, "", fmt.Errorf("push .dex: %w", err)
 	}
 
 	// Only one UiAutomation may be registered system-wide: a stale server (or the
@@ -201,27 +272,51 @@ func (d *AndroidDevice) startDeviceServer() (int, error) {
 	// nohup+& detaches the server from this adb shell session so it survives
 	// after this command returns. The server exits by itself once idle, so a
 	// daemon that dies without stopping it does not leave it behind for good.
-	launchCmd := fmt.Sprintf("CLASSPATH=%s nohup app_process / %s --idle-timeout-ms=%d >/dev/null 2>&1 &",
-		androidDexPath, deviceServerClass, deviceServerIdleTimeout().Milliseconds())
+	launchArgs, token := deviceServerLaunchArgs()
+	launchCmd := fmt.Sprintf("CLASSPATH=%s nohup app_process / %s --idle-timeout-ms=%d%s >/dev/null 2>&1 &",
+		androidDexPath, deviceServerClass, deviceServerIdleTimeout().Milliseconds(), launchArgs)
 	if out, err := d.runAdbCommand("shell", launchCmd); err != nil {
-		return 0, fmt.Errorf("launch device server: %s: %w", strings.TrimSpace(string(out)), err)
+		return 0, "", fmt.Errorf("launch device server: %s: %w", strings.TrimSpace(string(out)), err)
 	}
 
-	port, err := d.addForward(deviceServerTarget)
+	port, err := d.addForward(target)
 	if err != nil {
-		return 0, err
+		d.abandonDeviceServer()
+		return 0, "", err
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
-	for !isAgentReady(port) {
-		if time.Now().After(deadline) {
-			d.removeForward(port)
-			return 0, fmt.Errorf("device server did not start within 5s on port %d", port)
+	if err := waitForDeviceServer(port, token, 5*time.Second); err != nil {
+		d.removeForward(port)
+		d.abandonDeviceServer()
+		return 0, "", err
+	}
+	return port, token, nil
+}
+
+// waitForDeviceServer returns once the DeviceServer started with token answers
+// on port, as deviceServerIsOurs tells, or an error once timeout has passed. No
+// check runs past the deadline: each gets at most the time left.
+func waitForDeviceServer(port int, token string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return fmt.Errorf("device server did not start within %s on port %d", timeout, port)
 		}
-		time.Sleep(100 * time.Millisecond)
+		if deviceServerIsOurs(port, token, min(remaining, deviceServerVersionTimeout)) {
+			return nil
+		}
+		time.Sleep(min(100*time.Millisecond, time.Until(deadline)))
 	}
+}
 
-	return port, nil
+// abandonDeviceServer kills a DeviceServer this host cannot reach. Left
+// running, it would hold the device's only UiAutomation for its idle timeout and
+// kill the uiautomator dump the caller falls back to.
+func (d *AndroidDevice) abandonDeviceServer() {
+	if out, err := d.runAdbCommand("shell", deviceServerKillCommand); err != nil {
+		utils.Verbose("failed to stop unreachable device server: %s: %v", strings.TrimSpace(string(out)), err)
+	}
 }
 
 // addForward creates a host TCP forward to target (e.g.
@@ -291,11 +386,149 @@ func (d *AndroidDevice) removeForward(port int) {
 	}
 }
 
+// deviceServerIsOurs reports whether this host may send its requests to the
+// server answering on port. On a TCP port that is only the server started with
+// token, and it has to prove that it holds the token before the token is sent:
+// any app on the device can listen on that port before DeviceServer does, and
+// the dex hash is public. On the localabstract socket it is a server built from
+// this binary's dex. The check gives up after timeout.
+func deviceServerIsOurs(port int, token string, timeout time.Duration) bool {
+	if deviceServerTCPPort() == 0 {
+		return deviceServerMatchesEmbeddedDex(port, timeout)
+	}
+	return token != "" && deviceServerProvesToken(port, token, timeout)
+}
+
+// deviceServerProvesToken reports whether the server on port proves, within
+// timeout, that it holds token. The token is not sent.
+func deviceServerProvesToken(port int, token string, timeout time.Duration) bool {
+	conn, _, err := dialDeviceServer(port, token, timeout)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+// deviceServerCall sends a JSON-RPC call to the DeviceServer on a TCP port, with
+// token, on a connection where the server has first proved that it holds token.
+// An app that listens on the port before DeviceServer does, or once it has gone,
+// gets neither the token nor the call.
+func deviceServerCall(port int, token, method string, params any, timeout time.Duration) (json.RawMessage, error) {
+	payload, err := json.Marshal(jsonRPCRequest{JSONRPC: jsonRPCVersion, ID: "1", Method: method, Params: params})
+	if err != nil {
+		return nil, fmt.Errorf("marshal request: %w", err)
+	}
+
+	start := time.Now()
+	defer func() {
+		utils.Verbose("deviceServerCall method=%s payloadBytes=%d elapsed=%s", method, len(payload), time.Since(start))
+	}()
+
+	conn, reader, err := dialDeviceServer(port, token, timeout)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+
+	data, err := deviceServerExchange(conn, reader, port, timeout, deviceServerTokenHeader, token, payload)
+	if err != nil {
+		return nil, err
+	}
+	return parseAgentResponse(data)
+}
+
+// dialDeviceServer connects to the DeviceServer on a TCP port and has it prove,
+// on that connection, that it holds token. The token and one request may then
+// go out on the connection, and reader reads the answer. Everything has to be
+// done within timeout.
+func dialDeviceServer(port int, token string, timeout time.Duration) (net.Conn, *bufio.Reader, error) {
+	deadline := time.Now().Add(timeout)
+	conn, err := (&net.Dialer{Deadline: deadline}).DialContext(context.Background(), "tcp", fmt.Sprintf("localhost:%d", port))
+	if err != nil {
+		return nil, nil, agentTransportError(port, timeout, err)
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		_ = conn.Close()
+		return nil, nil, agentTransportError(port, timeout, err)
+	}
+	reader := bufio.NewReader(conn)
+
+	raw := make([]byte, 16)
+	_, _ = rand.Read(raw) // crypto/rand never fails on supported platforms
+	challenge := hex.EncodeToString(raw)
+	data, err := deviceServerExchange(conn, reader, port, timeout, deviceServerChallengeHeader, challenge, nil)
+	if err == nil && !deviceServerProofMatches(data, token, challenge) {
+		err = fmt.Errorf("%w on port %d: the server there did not prove that it holds the token", errAgentUnreachable, port)
+	}
+	if err != nil {
+		_ = conn.Close()
+		return nil, nil, err
+	}
+	return conn, reader, nil
+}
+
+// deviceServerExchange sends one request on conn, with header set to value and
+// payload as its body, and returns the body of the response that comes back on
+// conn. Failing to send or receive is reported as agentTransportError does.
+func deviceServerExchange(conn net.Conn, reader *bufio.Reader, port int, timeout time.Duration, header, value string, payload []byte) ([]byte, error) {
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, fmt.Sprintf("http://localhost:%d/", port), bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(header, value)
+	if err := req.Write(conn); err != nil {
+		return nil, agentTransportError(port, timeout, err)
+	}
+	resp, err := http.ReadResponse(reader, req)
+	if err != nil {
+		return nil, agentTransportError(port, timeout, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, agentTransportError(port, timeout, err)
+	}
+	return data, nil
+}
+
+// deviceServerProofMatches reports whether data is a JSON-RPC result carrying
+// deviceServerProof(token, challenge).
+func deviceServerProofMatches(data []byte, token, challenge string) bool {
+	result, err := parseAgentResponse(data)
+	if err != nil {
+		return false
+	}
+	var answer struct {
+		Proof string `json:"proof"`
+	}
+	return json.Unmarshal(result, &answer) == nil && hmac.Equal([]byte(answer.Proof), []byte(deviceServerProof(token, challenge)))
+}
+
+// deviceServerRequest sends one call to the DeviceServer on port: through
+// deviceServerCall when the server requires token, else as a plain agent
+// request on the localabstract socket.
+func deviceServerRequest(port int, token, method string, params any) (json.RawMessage, error) {
+	if token == "" {
+		return agentRequest(port, method, params)
+	}
+	return deviceServerCall(port, token, method, params, defaultAgentTimeout)
+}
+
+// deviceServerProof is the lowercase hex HMAC-SHA256 of challenge keyed by
+// token, as DeviceServer computes it (JsonRpcSocketServer.tokenProof).
+func deviceServerProof(token, challenge string) string {
+	mac := hmac.New(sha256.New, []byte(token))
+	_, _ = mac.Write([]byte(challenge))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 // deviceServerMatchesEmbeddedDex reports whether the running server was started
 // from the dex embedded in this binary. A server left over from an older
 // mobilecli build would otherwise keep serving old code indefinitely.
-func (d *AndroidDevice) deviceServerMatchesEmbeddedDex(port int) bool {
-	raw, err := agentRequest(port, "device.version", nil)
+func deviceServerMatchesEmbeddedDex(port int, timeout time.Duration) bool {
+	raw, err := agentRequestWithTimeout(port, "device.version", nil, timeout)
 	if err != nil {
 		return false
 	}
@@ -320,23 +553,23 @@ func embeddedDexSHA256() string {
 // resent: the server may still be running it, and repeating a tap or a line of
 // text is worse than reporting the timeout.
 func (d *AndroidDevice) serverRequest(method string, params any) (json.RawMessage, error) {
-	port, err := d.ensureDeviceServerReady()
+	port, token, err := d.ensureDeviceServerReady()
 	if err != nil {
 		return nil, err
 	}
 
-	raw, err := agentRequest(port, method, params)
+	raw, err := deviceServerRequest(port, token, method, params)
 	if !errors.Is(err, errAgentUnreachable) {
 		return raw, err
 	}
 
 	utils.Verbose("device server on port %d is gone, starting it again", port)
 	d.forgetDeviceServer()
-	port, startErr := d.ensureDeviceServerReady()
+	port, token, startErr := d.ensureDeviceServerReady()
 	if startErr != nil {
 		return nil, fmt.Errorf("%w (restart failed: %v)", err, startErr)
 	}
-	return agentRequest(port, method, params)
+	return deviceServerRequest(port, token, method, params)
 }
 
 // dumpUiNodes fetches the UI hierarchy from the DeviceServer. Callers fall back

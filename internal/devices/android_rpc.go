@@ -63,10 +63,7 @@ func agentRequestWithTimeout(port int, method string, params any, timeout time.D
 	client := &http.Client{Timeout: timeout}
 	resp, err := postJSON(client, port, bytes.NewReader(payload))
 	if err != nil {
-		if netErr := net.Error(nil); errors.As(err, &netErr) && netErr.Timeout() {
-			return nil, fmt.Errorf("%w on port %d after %s: %v", errAgentTimedOut, port, timeout, err)
-		}
-		return nil, fmt.Errorf("%w on port %d: %v", errAgentUnreachable, port, err)
+		return nil, agentTransportError(port, timeout, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -74,7 +71,21 @@ func agentRequestWithTimeout(port int, method string, params any, timeout time.D
 	if err != nil {
 		return nil, fmt.Errorf("read agent response: %w", err)
 	}
+	return parseAgentResponse(data)
+}
 
+// agentTransportError tells an agent that could not be reached on port from one
+// that did not answer within timeout, which may still be working on the request.
+func agentTransportError(port int, timeout time.Duration, err error) error {
+	if netErr := net.Error(nil); errors.As(err, &netErr) && netErr.Timeout() {
+		return fmt.Errorf("%w on port %d after %s: %v", errAgentTimedOut, port, timeout, err)
+	}
+	return fmt.Errorf("%w on port %d: %v", errAgentUnreachable, port, err)
+}
+
+// parseAgentResponse returns the result of a JSON-RPC response, or the error it
+// carries.
+func parseAgentResponse(data []byte) (json.RawMessage, error) {
 	var rpc struct {
 		Result json.RawMessage `json:"result"`
 		Error  *struct {
