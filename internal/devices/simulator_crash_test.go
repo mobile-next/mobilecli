@@ -20,31 +20,23 @@ func writeReport(t *testing.T, dir, name, header, body string) string {
 func TestCrashReportIsForSimulatorMatchesOnlyThisSimulator(t *testing.T) {
 	dir := t.TempDir()
 
-	// a crash from this simulator: is_simulated + this device's coalition
+	// a crash from this simulator: platform 7 + this device's coalition
 	sim := writeReport(t, dir, "MobileSafari.ips",
-		`{"is_simulated":1,"app_name":"MobileSafari","bug_type":"309"}`,
+		`{"app_name":"MobileSafari","platform":7,"bug_type":"309"}`,
 		`{"coalitionName":"com.apple.CoreSimulator.SimDevice.`+thisUDID+`"}`)
 
-	// a host process crash: no is_simulated
+	// a host process crash: platform 1 (macOS)
 	host := writeReport(t, dir, "adb.ips",
-		`{"app_name":"adb","bug_type":"309"}`,
+		`{"app_name":"adb","platform":1,"bug_type":"309"}`,
 		`{"coalitionName":"adb"}`)
 
 	// a crash from a *different* simulator
 	otherSim := writeReport(t, dir, "Other.ips",
-		`{"is_simulated":1,"app_name":"Maps"}`,
+		`{"app_name":"Maps","platform":7,"bug_type":"309"}`,
 		`{"coalitionName":"com.apple.CoreSimulator.SimDevice.00000000-0000-0000-0000-000000000000"}`)
-
-	// is_simulated expressed as a boolean should also count
-	simBool := writeReport(t, dir, "Bool.ips",
-		`{"is_simulated":true,"app_name":"Health"}`,
-		`com.apple.CoreSimulator.SimDevice.`+thisUDID)
 
 	if !crashReportIsForSimulator(sim, thisUDID) {
 		t.Error("expected this simulator's report to match")
-	}
-	if !crashReportIsForSimulator(simBool, thisUDID) {
-		t.Error("expected is_simulated:true report to match")
 	}
 	if crashReportIsForSimulator(host, thisUDID) {
 		t.Error("host-process report must not match")
@@ -57,8 +49,21 @@ func TestCrashReportIsForSimulatorMatchesOnlyThisSimulator(t *testing.T) {
 	}
 }
 
-// macOS 27 simulator reports, like macOS 26 ones, carry "platform": 7 and no is_simulated (#539)
-func TestCrashReportIsForSimulatorAcceptsMacOS27PlatformHeader(t *testing.T) {
+// is_simulated marks a simulated crash (ExcUserFault) on any platform, not a simulator
+func TestCrashReportIsForSimulatorIgnoresIsSimulated(t *testing.T) {
+	dir := t.TempDir()
+
+	hostFault := writeReport(t, dir, "ExcUserFault_gssc.ips",
+		`{"is_simulated":1,"app_name":"gssc","platform":1,"bug_type":"308"}`,
+		`com.apple.CoreSimulator.SimDevice.`+thisUDID)
+
+	if crashReportIsForSimulator(hostFault, thisUDID) {
+		t.Error("a host is_simulated report must not match")
+	}
+}
+
+// the macOS 27 header from #539
+func TestCrashReportIsForSimulatorAcceptsMacOS27Report(t *testing.T) {
 	dir := t.TempDir()
 
 	macOS27 := writeReport(t, dir, "Preferences.ips",
@@ -66,22 +71,8 @@ func TestCrashReportIsForSimulatorAcceptsMacOS27PlatformHeader(t *testing.T) {
 		`"coalitionName" : "com.apple.CoreSimulator.SimDevice.`+thisUDID+`",
 "parentProc" : "launchd_sim"`)
 
-	hostPlatform1 := writeReport(t, dir, "Host.ips",
-		`{"app_name":"chronod","platform":1,"bug_type":"309"}`,
-		`com.apple.CoreSimulator.SimDevice.`+thisUDID)
-
-	otherSimMacOS27 := writeReport(t, dir, "OtherPreferences.ips",
-		`{"app_name":"Preferences","platform":7,"bug_type":"309"}`,
-		`com.apple.CoreSimulator.SimDevice.00000000-0000-0000-0000-000000000000`)
-
-	if crashReportIsForSimulator(otherSimMacOS27, thisUDID) {
-		t.Error("another simulator's platform 7 report must not match")
-	}
 	if !crashReportIsForSimulator(macOS27, thisUDID) {
-		t.Error("expected a macOS 27 simulator report (platform 7, no is_simulated) to match")
-	}
-	if crashReportIsForSimulator(hostPlatform1, thisUDID) {
-		t.Error("a platform 1 report without is_simulated must not match")
+		t.Error("expected a macOS 27 simulator report to match")
 	}
 }
 
@@ -95,6 +86,6 @@ func TestCrashReportIsForSimulatorAcceptsRealMacOS26Report(t *testing.T) {
 "coalitionName" : "com.apple.CoreSimulator.SimDevice.`+thisUDID+`"`)
 
 	if !crashReportIsForSimulator(macOS26, thisUDID) {
-		t.Error("expected a real macOS 26 simulator report (platform 7, no is_simulated) to match")
+		t.Error("expected a real macOS 26 simulator report to match")
 	}
 }

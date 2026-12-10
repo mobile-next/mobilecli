@@ -309,7 +309,7 @@ test.describe('iOS Simulator Tests', () => {
 				test.skip(!simulatorId, 'simulator not found');
 
 				// ~/Library/Logs/DiagnosticReports is shared with the host, so the
-				// listing must include simulator reports (is_simulated + this UDID) and
+				// listing must include simulator reports (platform 7 + this UDID) and
 				// exclude host-process crashes. Plant one of each and check.
 				const reportsDir = path.join(os.homedir(), 'Library', 'Logs', 'DiagnosticReports');
 				fs.mkdirSync(reportsDir, {recursive: true});
@@ -321,10 +321,10 @@ test.describe('iOS Simulator Tests', () => {
 				const simReport = path.join(reportsDir, `mobilecliSim${rnd}-${stamp}.ips`);
 				const hostReport = path.join(reportsDir, `mobilecliHost${rnd}-${stamp}.ips`);
 				fs.writeFileSync(simReport,
-					`{"is_simulated":1,"app_name":"mobilecli-sim-${stamp}","bug_type":"309"}\n` +
+					`{"app_name":"mobilecli-sim-${stamp}","platform":7,"bug_type":"309"}\n` +
 					`{"coalitionName":"com.apple.CoreSimulator.SimDevice.${simulatorId}"}`);
 				fs.writeFileSync(hostReport,
-					`{"app_name":"mobilecli-host-${stamp}","bug_type":"309"}\n{"coalitionName":"mobilecli-host"}`);
+					`{"app_name":"mobilecli-host-${stamp}","platform":1,"bug_type":"309"}\n{"coalitionName":"mobilecli-host"}`);
 
 				try {
 					const ids = mobilecli(['device', 'crashes', 'list', '--device', simulatorId])
