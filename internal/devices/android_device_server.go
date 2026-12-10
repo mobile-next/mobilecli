@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +38,11 @@ const deviceServerKillCommand = "pkill -f '[D]eviceServer'; pkill -f '[U]iDumpSe
 // launched. Reusing one persistent process avoids paying process-fork and
 // UiAutomation-connect cost on every call.
 const deviceServerTarget = "localabstract:mobilecli-server"
+
+// deviceServerTCPPortEnv makes DeviceServer listen on this TCP port on the
+// device's loopback instead, reached with `adb forward tcp:N tcp:<port>`: some
+// adb servers forward only to TCP ports, such as AWS Device Farm's Device Connect.
+const deviceServerTCPPortEnv = "MOBILECLI_DEVICE_SERVER_TCP_PORT"
 
 // dumpUiWaitUntilIdleMs is how long a dump waits for the UI to settle.
 const dumpUiWaitUntilIdleMs = 2000
@@ -74,6 +80,30 @@ func deviceServerIdleTimeout() time.Duration {
 		return defaultDeviceServerIdleTimeout
 	}
 	return timeout
+}
+
+// deviceServerTCPPort returns the port deviceServerTCPPortEnv sets, or 0 for
+// the localabstract socket when it is unset or not a TCP port.
+func deviceServerTCPPort() int {
+	value := os.Getenv(deviceServerTCPPortEnv)
+	if value == "" {
+		return 0
+	}
+	port, err := strconv.Atoi(value)
+	if err != nil || port <= 0 || port > 65535 {
+		utils.Verbose("ignoring %s=%q: not a TCP port", deviceServerTCPPortEnv, value)
+		return 0
+	}
+	return port
+}
+
+// deviceServerForwardTarget is what the host forward points at on the device,
+// and the extra DeviceServer argument that makes it listen there.
+func deviceServerForwardTarget() (target, launchArg string) {
+	if port := deviceServerTCPPort(); port != 0 {
+		return fmt.Sprintf("tcp:%d", port), fmt.Sprintf(" --tcp-port=%d", port)
+	}
+	return deviceServerTarget, ""
 }
 
 func rememberDeviceServerInUse(d *AndroidDevice) {
@@ -180,7 +210,8 @@ func (d *AndroidDevice) forgetDeviceServer() {
 // (nohup + &) on the device shell so it outlives this CLI invocation and keeps
 // serving subsequent mobilecli calls.
 func (d *AndroidDevice) startDeviceServer() (int, error) {
-	if port := d.findForward(deviceServerTarget); port != 0 && isAgentReady(port) {
+	target, launchArg := deviceServerForwardTarget()
+	if port := d.findForward(target); port != 0 && isAgentReady(port) {
 		if d.deviceServerMatchesEmbeddedDex(port) {
 			return port, nil
 		}
@@ -201,14 +232,15 @@ func (d *AndroidDevice) startDeviceServer() (int, error) {
 	// nohup+& detaches the server from this adb shell session so it survives
 	// after this command returns. The server exits by itself once idle, so a
 	// daemon that dies without stopping it does not leave it behind for good.
-	launchCmd := fmt.Sprintf("CLASSPATH=%s nohup app_process / %s --idle-timeout-ms=%d >/dev/null 2>&1 &",
-		androidDexPath, deviceServerClass, deviceServerIdleTimeout().Milliseconds())
+	launchCmd := fmt.Sprintf("CLASSPATH=%s nohup app_process / %s --idle-timeout-ms=%d%s >/dev/null 2>&1 &",
+		androidDexPath, deviceServerClass, deviceServerIdleTimeout().Milliseconds(), launchArg)
 	if out, err := d.runAdbCommand("shell", launchCmd); err != nil {
 		return 0, fmt.Errorf("launch device server: %s: %w", strings.TrimSpace(string(out)), err)
 	}
 
-	port, err := d.addForward(deviceServerTarget)
+	port, err := d.addForward(target)
 	if err != nil {
+		d.abandonDeviceServer()
 		return 0, err
 	}
 
@@ -216,12 +248,22 @@ func (d *AndroidDevice) startDeviceServer() (int, error) {
 	for !isAgentReady(port) {
 		if time.Now().After(deadline) {
 			d.removeForward(port)
+			d.abandonDeviceServer()
 			return 0, fmt.Errorf("device server did not start within 5s on port %d", port)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 
 	return port, nil
+}
+
+// abandonDeviceServer kills a DeviceServer this host cannot reach. Left
+// running, it would hold the device's only UiAutomation for its idle timeout and
+// kill the uiautomator dump the caller falls back to.
+func (d *AndroidDevice) abandonDeviceServer() {
+	if out, err := d.runAdbCommand("shell", deviceServerKillCommand); err != nil {
+		utils.Verbose("failed to stop unreachable device server: %s: %v", strings.TrimSpace(string(out)), err)
+	}
 }
 
 // addForward creates a host TCP forward to target (e.g.

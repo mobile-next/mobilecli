@@ -7,15 +7,24 @@ import android.util.Log;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.Closeable;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 
 /**
  * Serves JSON-RPC 2.0 over a localabstract socket, one request per connection
  * framed as HTTP/1.1 (Content-Length + body). The host reaches it with
  * `adb forward tcp:N localabstract:<name>` and a plain POST.
+ *
+ * With a TCP port it listens on the device's loopback instead, for adb servers
+ * that forward only to TCP ports (`adb forward tcp:N tcp:<port>`), such as AWS
+ * Device Farm's Device Connect.
  *
  * Shared by the standalone app_process tools that need a control channel
  * (UiDumpServer, AvcServer); only the dispatched methods differ.
@@ -57,14 +66,22 @@ class JsonRpcSocketServer {
 	private static final int READ_TIMEOUT_MS = 5_000;
 
 	private final String socketName;
+	// 0: listen on the localabstract socket socketName
+	private final int tcpPort;
 	private final Dispatcher dispatcher;
 	private volatile boolean running = true;
 	private LocalServerSocket serverSocket;
+	private ServerSocket tcpServerSocket;
 	// set by a dispatched method that must act only once its reply has gone out
 	private Runnable afterReply;
 
 	JsonRpcSocketServer(String socketName, Dispatcher dispatcher) {
+		this(socketName, 0, dispatcher);
+	}
+
+	JsonRpcSocketServer(String socketName, int tcpPort, Dispatcher dispatcher) {
 		this.socketName = socketName;
+		this.tcpPort = tcpPort;
 		this.dispatcher = dispatcher;
 	}
 
@@ -92,21 +109,41 @@ class JsonRpcSocketServer {
 	}
 
 	private void bind() throws IOException {
+		if (tcpPort > 0) {
+			// loopback only: adbd's forward connects there, and nothing off the device can
+			tcpServerSocket = new ServerSocket(tcpPort, 50, InetAddress.getLoopbackAddress());
+			Log.i(TAG, "Listening on tcp:" + tcpPort);
+			return;
+		}
 		serverSocket = new LocalServerSocket(socketName);
 		Log.i(TAG, "Listening on localabstract:" + socketName);
 	}
 
 	private void serve() throws Exception {
 		while (running) {
-			LocalSocket conn;
+			Closeable conn;
+			InputStream in;
+			OutputStream out;
 			try {
-				conn = serverSocket.accept();
+				if (tcpServerSocket != null) {
+					Socket socket = tcpServerSocket.accept();
+					socket.setSoTimeout(READ_TIMEOUT_MS);
+					conn = socket;
+					in = socket.getInputStream();
+					out = socket.getOutputStream();
+				} else {
+					LocalSocket socket = serverSocket.accept();
+					socket.setSoTimeout(READ_TIMEOUT_MS);
+					conn = socket;
+					in = socket.getInputStream();
+					out = socket.getOutputStream();
+				}
 			} catch (Exception e) {
 				if (running) Log.e(TAG, "accept failed on " + socketName, e);
 				break;
 			}
 			try {
-				handleConnection(conn);
+				handleConnection(in, out);
 			} catch (Exception e) {
 				Log.e(TAG, "Error handling connection", e);
 			} finally {
@@ -152,13 +189,14 @@ class JsonRpcSocketServer {
 		running = false;
 		try {
 			if (serverSocket != null) serverSocket.close();
+			if (tcpServerSocket != null) tcpServerSocket.close();
 		} catch (Exception ignored) {
 		}
 	}
 
-	private void handleConnection(LocalSocket conn) throws Exception {
-		conn.setSoTimeout(READ_TIMEOUT_MS);
-		BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.ISO_8859_1));
+	// the read timeout is set on the connection when it is accepted
+	private void handleConnection(InputStream in, OutputStream out) throws Exception {
+		BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.ISO_8859_1));
 
 		if (reader.readLine() == null) return; // request line
 
@@ -175,7 +213,7 @@ class JsonRpcSocketServer {
 		}
 
 		if (contentLength < 0 || contentLength > MAX_CONTENT_LENGTH) {
-			writeResponse(conn, error(null, RpcException.INVALID_REQUEST, "Content-Length out of bounds"));
+			writeResponse(out, error(null, RpcException.INVALID_REQUEST, "Content-Length out of bounds"));
 			return;
 		}
 
@@ -187,19 +225,18 @@ class JsonRpcSocketServer {
 			offset += n;
 		}
 		if (offset < contentLength) {
-			writeResponse(conn, error(null, RpcException.INVALID_REQUEST, "Incomplete request body"));
+			writeResponse(out, error(null, RpcException.INVALID_REQUEST, "Incomplete request body"));
 			return;
 		}
 
 		// the reader is ISO-8859-1 so Content-Length (bytes) maps 1:1 to chars;
 		// recover the original UTF-8 bytes before parsing
 		byte[] raw = new String(body, 0, offset).getBytes(StandardCharsets.ISO_8859_1);
-		writeResponse(conn, handleJsonRpc(new String(raw, StandardCharsets.UTF_8)));
+		writeResponse(out, handleJsonRpc(new String(raw, StandardCharsets.UTF_8)));
 	}
 
 	// A null body is a notification: acknowledged at the HTTP layer with no content.
-	private void writeResponse(LocalSocket conn, String json) throws Exception {
-		OutputStream out = conn.getOutputStream();
+	private void writeResponse(OutputStream out, String json) throws Exception {
 		if (json == null) {
 			out.write("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.UTF_8));
 			out.flush();
