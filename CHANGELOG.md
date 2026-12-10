@@ -1,3 +1,8 @@
+## [1.0.27](https://github.com/mobile-next/mobilecli/releases/tag/1.0.27) (2026-12-10)
+* Fix(ports): check port availability on 127.0.0.1, where agents listen ([#630](https://github.com/mobile-next/mobilecli/pull/630))
+* Fix(simulator): `device crashes list` lists the simulator's real crash reports, matched by platform 7 instead of `is_simulated` ([#631](https://github.com/mobile-next/mobilecli/pull/631))
+* Fix(android): find chrome without waiting for frozen apps ([#638](https://github.com/mobile-next/mobilecli/pull/638))
+
 ## [1.0.26](https://github.com/mobile-next/mobilecli/releases/tag/1.0.26) (2026-12-05)
 * Fix: keep executable bit on Unix release ZIPs ([#625](https://github.com/mobile-next/mobilecli/pull/625)), thanks to [@viftode4](https://github.com/viftode4)
 * Feat(ios): minimum supported iOS version is now 15, required to build devicekit with Xcode 27 ([#626](https://github.com/mobile-next/mobilecli/pull/626))
