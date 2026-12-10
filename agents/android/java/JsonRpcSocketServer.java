@@ -20,6 +20,9 @@ import java.security.MessageDigest;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
 /**
  * Serves JSON-RPC 2.0 over a localabstract socket, one request per connection
  * framed as HTTP/1.1 (Content-Length + body). The host reaches it with
@@ -63,6 +66,7 @@ class JsonRpcSocketServer {
 	private static final String JSONRPC_VERSION = "2.0";
 	private static final String CONTENT_LENGTH_PREFIX = "content-length:";
 	private static final String TOKEN_PREFIX = "x-mobilecli-token:";
+	private static final String CHALLENGE_PREFIX = "x-mobilecli-challenge:";
 
 	// A larger body is rejected before allocation, and a stalled peer can't pin
 	// the accept thread past the read timeout.
@@ -93,7 +97,8 @@ class JsonRpcSocketServer {
 
 	/**
 	 * With a token, every request must carry it in an X-Mobilecli-Token header:
-	 * any app on the device can reach a TCP port on its loopback.
+	 * any app on the device can reach a TCP port on its loopback. A request with
+	 * an X-Mobilecli-Challenge header instead gets tokenProof(token, challenge).
 	 */
 	JsonRpcSocketServer(String socketName, int tcpPort, String token, Dispatcher dispatcher) {
 		this.socketName = socketName;
@@ -220,6 +225,7 @@ class JsonRpcSocketServer {
 
 		int contentLength = 0;
 		String presentedToken = null;
+		String challenge = null;
 		String line;
 		int headerLines = 0;
 		while ((line = readHeadLine(reader, headDeadline)) != null && !line.isEmpty()) {
@@ -236,13 +242,21 @@ class JsonRpcSocketServer {
 				}
 			} else if (lower.startsWith(TOKEN_PREFIX)) {
 				presentedToken = line.substring(TOKEN_PREFIX.length()).trim();
+			} else if (lower.startsWith(CHALLENGE_PREFIX)) {
+				challenge = line.substring(CHALLENGE_PREFIX.length()).trim();
 			}
 		}
 
 		// checked before the body is read, so a caller without the token gets nothing dispatched
 		if (token != null && (presentedToken == null || !MessageDigest.isEqual(
 				token.getBytes(StandardCharsets.UTF_8), presentedToken.getBytes(StandardCharsets.UTF_8)))) {
-			writeResponse(out, error(null, RpcException.UNAUTHORIZED, "Unauthorized"));
+			// Any app on the device can listen on the TCP port before this server does, so the host sends the token
+			// only once the server has answered a challenge with the proof that it holds the token.
+			if (presentedToken == null && challenge != null && !challenge.isEmpty()) {
+				writeResponse(out, result(null, new JSONObject().put("proof", tokenProof(token, challenge))));
+			} else {
+				writeResponse(out, error(null, RpcException.UNAUTHORIZED, "Unauthorized"));
+			}
 			return;
 		}
 
@@ -346,6 +360,15 @@ class JsonRpcSocketServer {
 			Log.e(TAG, "Internal error", e);
 			return isNotification ? null : error(id, RpcException.INTERNAL_ERROR, "Internal error: " + e.getMessage());
 		}
+	}
+
+	/** Lowercase hex HMAC-SHA256 of the challenge, keyed by the token; both as UTF-8. */
+	static String tokenProof(String token, String challenge) throws Exception {
+		Mac mac = Mac.getInstance("HmacSHA256");
+		mac.init(new SecretKeySpec(token.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+		StringBuilder hex = new StringBuilder();
+		for (byte b : mac.doFinal(challenge.getBytes(StandardCharsets.UTF_8))) hex.append(String.format("%02x", b));
+		return hex.toString();
 	}
 
 	private static String result(Object id, Object result) {

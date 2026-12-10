@@ -2,13 +2,16 @@ package devices
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -56,11 +59,17 @@ const deviceServerIdleTimeoutEnv = "MOBILECLI_DEVICE_SERVER_IDLE_TIMEOUT"
 // as the daemon is being used, the server stays warm.
 const defaultDeviceServerIdleTimeout = 30 * time.Minute
 
-// deviceServerVersionTimeout bounds the device.version call that tells a
-// DeviceServer from anything else answering on its port. A forward that carries
-// every connection over a network to the device, as AWS Device Farm's Device
-// Connect does, needs a few hundred milliseconds for one answer.
+// deviceServerVersionTimeout bounds each call that tells a DeviceServer from
+// anything else answering on its port: device.version, or the token proof on a
+// TCP port. A forward that carries every connection over a network to the
+// device, as AWS Device Farm's Device Connect does, needs a few hundred
+// milliseconds for one answer.
 const deviceServerVersionTimeout = 2 * time.Second
+
+// deviceServerChallengeHeader carries a random challenge. A DeviceServer started
+// with a token answers it with deviceServerProof(token, challenge), so it can
+// show that it holds the token before the host sends it.
+const deviceServerChallengeHeader = "X-Mobilecli-Challenge"
 
 // deviceServerStopTimeout bounds a whole stopDeviceServer, adb commands
 // included: a device that stopped answering must not hold up the daemon's
@@ -236,7 +245,7 @@ func (d *AndroidDevice) startDeviceServer() (int, string, error) {
 	target := deviceServerForwardTarget()
 	if port := d.findForward(target); port != 0 {
 		// a server this daemon did not start has a token it does not know, so it is restarted
-		if deviceServerMatchesEmbeddedDex(port, d.serverToken) {
+		if deviceServerIsOurs(port, d.serverToken) {
 			return port, d.serverToken, nil
 		}
 		utils.Verbose("no device server of this mobilecli build answers on port %d, restarting it", port)
@@ -278,12 +287,10 @@ func (d *AndroidDevice) startDeviceServer() (int, string, error) {
 }
 
 // waitForDeviceServer returns once the DeviceServer started with token answers
-// on port, or an error after timeout. Only device.version with this binary's dex
-// hash shows that it is that server, since a TCP port on the device may belong
-// to another HTTP service.
+// on port, as deviceServerIsOurs tells, or an error after timeout.
 func waitForDeviceServer(port int, token string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
-	for !deviceServerMatchesEmbeddedDex(port, token) {
+	for !deviceServerIsOurs(port, token) {
 		if time.Now().After(deadline) {
 			return fmt.Errorf("device server did not start within %s on port %d", timeout, port)
 		}
@@ -368,11 +375,61 @@ func (d *AndroidDevice) removeForward(port int) {
 	}
 }
 
+// deviceServerIsOurs reports whether this host may send its requests to the
+// server answering on port. On a TCP port that is only the server started with
+// token, and it has to prove that it holds the token before the token is sent:
+// any app on the device can listen on that port before DeviceServer does, and
+// the dex hash is public. On the localabstract socket it is a server built from
+// this binary's dex.
+func deviceServerIsOurs(port int, token string) bool {
+	if deviceServerTCPPort() == 0 {
+		return deviceServerMatchesEmbeddedDex(port)
+	}
+	return token != "" && deviceServerProvesToken(port, token)
+}
+
+// deviceServerProvesToken reports whether the server on port answers a fresh
+// challenge with deviceServerProof(token, challenge). The token is not sent.
+func deviceServerProvesToken(port int, token string) bool {
+	raw := make([]byte, 16)
+	_, _ = rand.Read(raw) // crypto/rand never fails on supported platforms
+	challenge := hex.EncodeToString(raw)
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, fmt.Sprintf("http://localhost:%d/", port), http.NoBody)
+	if err != nil {
+		return false
+	}
+	req.Header.Set(deviceServerChallengeHeader, challenge)
+	resp, err := (&http.Client{Timeout: deviceServerVersionTimeout}).Do(req)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	var answer struct {
+		Result struct {
+			Proof string `json:"proof"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&answer); err != nil {
+		return false
+	}
+	return hmac.Equal([]byte(answer.Result.Proof), []byte(deviceServerProof(token, challenge)))
+}
+
+// deviceServerProof is the lowercase hex HMAC-SHA256 of challenge keyed by
+// token, as DeviceServer computes it (JsonRpcSocketServer.tokenProof).
+func deviceServerProof(token, challenge string) string {
+	mac := hmac.New(sha256.New, []byte(token))
+	_, _ = mac.Write([]byte(challenge))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 // deviceServerMatchesEmbeddedDex reports whether the running server was started
 // from the dex embedded in this binary. A server left over from an older
 // mobilecli build would otherwise keep serving old code indefinitely.
-func deviceServerMatchesEmbeddedDex(port int, token string) bool {
-	raw, err := agentCall(port, token, "device.version", nil, deviceServerVersionTimeout)
+func deviceServerMatchesEmbeddedDex(port int) bool {
+	raw, err := agentRequestWithTimeout(port, "device.version", nil, deviceServerVersionTimeout)
 	if err != nil {
 		return false
 	}
