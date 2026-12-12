@@ -31,10 +31,11 @@ func ensureDaemon() error {
 }
 
 // rpcTimeout bounds a forwarded call, reusing the HTTP write-deadline table
-// for methods known to be slow.
+// for methods known to be slow. It never goes below the default: WebSocket
+// callers have no HTTP write deadline to keep up with.
 func rpcTimeout(method string) time.Duration {
 	if d, ok := extendedWriteDeadline(method); ok {
-		return d
+		return max(d, daemon.DefaultCallTimeout)
 	}
 	return daemon.DefaultCallTimeout
 }
