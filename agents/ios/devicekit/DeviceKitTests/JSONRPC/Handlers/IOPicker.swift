@@ -67,7 +67,13 @@ struct IOPickerMethodHandler: RPCMethodHandler {
                 logger.info("Turning the picker wheel at \(point.x), \(point.y) to '\(request.value)', turn \(turns)")
                 wheel.adjust(toPickerWheelValue: request.value)
             }
-            value = await Self.stoppedValue(of: wheel)
+            let (stopped, isStill) = await Self.stoppedValue(of: wheel)
+            value = stopped
+            guard isStill else {
+                throw RPCMethodError.internalError(
+                    "The picker wheel did not stop on a row within \(Int(Constants.stopTimeout))s, it last showed '\(value)'"
+                )
+            }
             if value == request.value {
                 logger.info("Picker wheel set to '\(value)' in \(Date().timeIntervalSince(start))s, \(turns) turn(s)")
                 return .object(["success": .bool(true), "value": .string(value)])
@@ -107,22 +113,25 @@ struct IOPickerMethodHandler: RPCMethodHandler {
     /// Reads the value of the wheel once it has stopped on a row.
     ///
     /// The value counts as stopped when it stayed the same for `Constants.stopTime`.
-    /// After `Constants.stopTimeout` the last value is returned as it is.
-    private static func stoppedValue(of wheel: XCUIElement) async -> String {
+    /// A wheel that still changes after `Constants.stopTimeout` returns its last value
+    /// with `stopped` false, so that a value it only passed is never taken as the answer.
+    private static func stoppedValue(of wheel: XCUIElement) async -> (value: String, stopped: Bool) {
         let deadline = Date().addingTimeInterval(Constants.stopTimeout)
         var value = Self.value(of: wheel)
         var since = Date()
-        while Date() < deadline {
+        while true {
             try? await Task.sleep(nanoseconds: Constants.stopInterval)
             let next = Self.value(of: wheel)
             if next != value {
                 value = next
                 since = Date()
             } else if Date().timeIntervalSince(since) >= Constants.stopTime {
-                break
+                return (value, true)
+            }
+            if Date() >= deadline {
+                return (value, false)
             }
         }
-        return value
     }
 
     private static func value(of wheel: XCUIElement) -> String {
