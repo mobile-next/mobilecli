@@ -203,6 +203,9 @@ mobilecli io text --device <device-id> 'hello world'
 # Replace the focused field's text in one step ('' clears it)
 mobilecli io fill --device <device-id> 'hello world'
 
+# Turn an iOS picker wheel to a value (at x,y or an element ref)
+mobilecli io picker --device <device-id> 200,760 'Appium is awesome'
+
 # Read device clipboard
 mobilecli io clipboard get --device <device-id>
 

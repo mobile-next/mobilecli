@@ -240,6 +240,11 @@ func (d *IOSDevice) LongPress(x, y, duration int) error {
 	return d.deviceKitClient.LongPress(x, y, duration)
 }
 
+// SetPickerValue turns the picker wheel at x,y to value
+func (d *IOSDevice) SetPickerValue(x, y int, value string) error {
+	return d.deviceKitClient.SetPickerValue(x, y, value)
+}
+
 func (d *IOSDevice) Swipe(x1, y1, x2, y2, duration int) error {
 	return d.deviceKitClient.Swipe(x1, y1, x2, y2, duration)
 }

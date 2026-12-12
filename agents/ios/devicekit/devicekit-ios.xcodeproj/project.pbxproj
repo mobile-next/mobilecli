@@ -38,6 +38,7 @@
 		78E4A1B12F5C110200D4F1AA /* IOKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78E4A1B02F5C110200D4F1AA /* IOKeys.swift */; };
 		78147F3D2F27BDBC00E61E3B /* AppsLaunch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78147F3C2F27BDBC00E61E3B /* AppsLaunch.swift */; };
 		78147FCB2F27C04400E61E3B /* IOSwipe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78147FCA2F27C03500E61E3B /* IOSwipe.swift */; };
+		A1B2C3D42F50000100000001 /* IOPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42F50000100000002 /* IOPicker.swift */; };
 		7814800B2F27C56100E61E3B /* IOLongpress.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7814800A2F27C55500E61E3B /* IOLongpress.swift */; };
 		781480372F27CEF000E61E3B /* Screenshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 781480362F27CEF000E61E3B /* Screenshot.swift */; };
 		781480752F27D2BB00E61E3B /* URL.swift in Sources */ = {isa = PBXBuildFile; fileRef = 781480742F27D2B900E61E3B /* URL.swift */; };
@@ -124,6 +125,7 @@
 		78E4A1B02F5C110200D4F1AA /* IOKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOKeys.swift; sourceTree = "<group>"; };
 		78147F3C2F27BDBC00E61E3B /* AppsLaunch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppsLaunch.swift; sourceTree = "<group>"; };
 		78147FCA2F27C03500E61E3B /* IOSwipe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSwipe.swift; sourceTree = "<group>"; };
+		A1B2C3D42F50000100000002 /* IOPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOPicker.swift; sourceTree = "<group>"; };
 		7814800A2F27C55500E61E3B /* IOLongpress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOLongpress.swift; sourceTree = "<group>"; };
 		781480362F27CEF000E61E3B /* Screenshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screenshot.swift; sourceTree = "<group>"; };
 		781480742F27D2B900E61E3B /* URL.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = URL.swift; sourceTree = "<group>"; };
@@ -342,6 +344,7 @@
 				781480742F27D2B900E61E3B /* URL.swift */,
 				781480362F27CEF000E61E3B /* Screenshot.swift */,
 				7814800A2F27C55500E61E3B /* IOLongpress.swift */,
+				A1B2C3D42F50000100000002 /* IOPicker.swift */,
 				78A190B52F3A3ADA007F24E0 /* IOButton.swift */,
 				78A190D22F3A3ADA007F24E2 /* ClipboardSet.swift */,
 				78A190D02F3A3ADA007F24E2 /* ClipboardGet.swift */,
@@ -539,6 +542,7 @@
 				7865E4C52F423A8700D0F45F /* IOOrientationGet.swift in Sources */,
 				787C47982F227F6B0027A012 /* RPCMethodHandler.swift in Sources */,
 				7814800B2F27C56100E61E3B /* IOLongpress.swift in Sources */,
+				A1B2C3D42F50000100000001 /* IOPicker.swift in Sources */,
 				781480372F27CEF000E61E3B /* Screenshot.swift in Sources */,
 				787C47992F227F6B0027A012 /* XCTestServer.swift in Sources */,
 				781480752F27D2BB00E61E3B /* URL.swift in Sources */,
