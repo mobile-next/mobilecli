@@ -20,6 +20,9 @@ import (
 // app in front. Not knowing the foreground app leaves it to the injected agent,
 // which reports why it cannot be reached.
 func (d *IOSDevice) safariInForeground() (safariWebViews, bool) {
+	if d.coreDevice != nil {
+		return safariWebViews{}, false
+	}
 	if err := d.StartAgent(StartAgentConfig{}); err != nil {
 		utils.Verbose("could not start the device agent to look up the foreground app: %v", err)
 		return safariWebViews{}, false

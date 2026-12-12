@@ -1,0 +1,344 @@
+package devices
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/jpeg"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mobile-next/mobilecli/internal/devices/devicekit"
+	"howett.net/plist"
+)
+
+// fixtures are real `xcrun devicectl ... --json-output` documents from an
+// iPhone 15 Pro on iOS 27.2.1 (devicectl 651.32), trimmed to a few entries.
+func devicectlResult(t *testing.T, name string) json.RawMessage {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "coredevice", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := parseDevicectlOutput(data)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return result
+}
+
+func TestParseDevicectlDevicesKeepsOnlyPhysicalDevices(t *testing.T) {
+	found, err := parseDevicectlDevices(devicectlResult(t, "list-devices.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []coreDevice{{
+		UDID:        "00008130-000A1B2C3D4E5F60",
+		Name:        "iPhone",
+		OSVersion:   "27.2.1",
+		ProductType: "iPhone16,1",
+		TunnelIP:    "fd00:1111:2222::1",
+	}}
+	if !reflect.DeepEqual(found, want) {
+		t.Fatalf("got %+v, want %+v", found, want)
+	}
+}
+
+func TestParseDevicectlDevicesSkipsUnavailableTunnels(t *testing.T) {
+	result := json.RawMessage(`{"devices":[
+		{"hardwareProperties":{"udid":"A","reality":"physical"},"connectionProperties":{"tunnelState":"unavailable"}},
+		{"hardwareProperties":{"udid":"B","reality":"physical"},"connectionProperties":{"tunnelState":"disconnected"}}]}`)
+	found, err := parseDevicectlDevices(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 1 || found[0].UDID != "B" || found[0].TunnelIP != "" {
+		t.Fatalf("got %+v, want only B with no tunnel address yet", found)
+	}
+}
+
+func TestParseDevicectlTunnelIP(t *testing.T) {
+	ip, err := parseDevicectlTunnelIP(devicectlResult(t, "device-details.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ip != "fd00:1111:2222::1" {
+		t.Fatalf("got %q", ip)
+	}
+
+	_, err = parseDevicectlTunnelIP(json.RawMessage(`{"connectionProperties":{"tunnelState":"disconnected"}}`))
+	if err == nil || !strings.Contains(err.Error(), `"disconnected"`) {
+		t.Fatalf("want an error naming the tunnel state, got %v", err)
+	}
+}
+
+func TestParseDevicectlOutputReturnsDevicectlError(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "coredevice", "device-not-found.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = parseDevicectlOutput(data)
+	if err == nil || err.Error() != "The specified device was not found. (Name: 00000000-BAD)" {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestCoreDevicesToUse(t *testing.T) {
+	found := []coreDevice{{UDID: "usb"}, {UDID: "wifi"}}
+	onUSB := map[string]bool{"usb": true}
+
+	if got := coreDevicesToUse(found, onUSB, false); len(got) != 1 || got[0].UDID != "wifi" {
+		t.Fatalf("a device usbmuxd has on USB stays on usbmux, got %+v", got)
+	}
+	if got := coreDevicesToUse(found, onUSB, true); len(got) != 2 {
+		t.Fatalf("forced coredevice takes every device, got %+v", got)
+	}
+}
+
+func TestParseDevicectlApps(t *testing.T) {
+	apps, err := parseDevicectlApps(devicectlResult(t, "device-apps.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings *devicectlApp
+	for i := range apps {
+		if apps[i].BundleIdentifier == "com.apple.Preferences" {
+			settings = &apps[i]
+		}
+	}
+	if len(apps) != 3 || settings == nil || settings.Name != "Settings" || settings.URL != "file:///Applications/Preferences.app/" {
+		t.Fatalf("got %+v", apps)
+	}
+}
+
+func TestAppProcessIDPicksTheMainExecutable(t *testing.T) {
+	processes, err := parseDevicectlProcesses(devicectlResult(t, "device-processes.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	apps, err := parseDevicectlApps(devicectlResult(t, "device-apps.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	urls := map[string]string{}
+	for _, app := range apps {
+		urls[app.BundleIdentifier] = app.URL
+	}
+
+	// Notes runs with two extensions under PlugIns/
+	if pid, ok := appProcessID(urls["com.apple.mobilenotes"], processes); !ok || pid != 34224 {
+		t.Fatalf("got %d, %v", pid, ok)
+	}
+	if _, ok := appProcessID(urls["com.apple.Preferences"], processes); ok {
+		t.Fatal("Settings is not running")
+	}
+}
+
+func TestDevicekitXctestrun(t *testing.T) {
+	data, err := devicekitXctestrun("/agents/ios/X/devicekit-iosUITests-Runner.app", "team.com.mobilenext.devicekit-iosUITests.xctrunner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var run map[string]map[string]any
+	if _, err := plist.Unmarshal(data, &run); err != nil {
+		t.Fatal(err)
+	}
+	target := run["devicekit-iosUITests"]
+	if target["TestHostPath"] != "/agents/ios/X/devicekit-iosUITests-Runner.app" ||
+		target["TestBundlePath"] != "__TESTHOST__/PlugIns/devicekit-iosUITests.xctest" ||
+		target["IsUITestBundle"] != true || target["TestTimeoutsEnabled"] != false {
+		t.Fatalf("got %+v", target)
+	}
+}
+
+func TestDeviceKitURLBracketsIPv6(t *testing.T) {
+	if got := deviceKitURL("fd00:1111:2222::1"); got != "http://[fd00:1111:2222::1]:12004" {
+		t.Fatalf("got %q", got)
+	}
+	if got := buildMjpegURL(deviceKitURL("fd14::1"), 30, 1); got != "http://[fd14::1]:12004/mjpeg?fps=30" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestCoreDeviceRefusesUsbmuxFeatures(t *testing.T) {
+	d := newCoreDeviceIOSDevice(coreDevice{UDID: "X", TunnelIP: "fd14::1"})
+	if d.Transport() != IOSTransportCoreDevice {
+		t.Fatalf("got %s", d.Transport())
+	}
+	if _, err := d.getEnhancedDevice(); err == nil || !strings.Contains(err.Error(), "coredevice") {
+		t.Fatalf("want a coredevice transport error, got %v", err)
+	}
+	if err := d.StreamLogs(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "device logs") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestTransportChanged(t *testing.T) {
+	reached := func() bool { return true }
+	unreached := func() bool { return false }
+	cases := []struct {
+		name    string
+		current IOSTransport
+		onUSB   bool
+		reached func() bool
+		want    bool
+	}{
+		{"coredevice back on USB", IOSTransportCoreDevice, true, reached, true},
+		{"coredevice off USB", IOSTransportCoreDevice, false, unreached, false},
+		{"usbmux on USB", IOSTransportUsbmux, true, reached, false},
+		{"usbmux off USB, devicectl reaches it", IOSTransportUsbmux, false, reached, true},
+		{"usbmux off USB, devicectl does not reach it", IOSTransportUsbmux, false, unreached, false},
+	}
+	for _, c := range cases {
+		if got := transportChanged(c.current, c.onUSB, c.reached); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestCoreDeviceRefusesWebviews(t *testing.T) {
+	d := newCoreDeviceIOSDevice(coreDevice{UDID: "X", TunnelIP: "fd14::1"})
+	_, err := d.ListWebViews()
+	if err == nil || !strings.Contains(err.Error(), "webview control is not supported over the coredevice transport") {
+		t.Fatalf("want a coredevice webview error, got %v", err)
+	}
+}
+
+func TestWatchFFmpegProgressReportsTheFirstEncodedFrame(t *testing.T) {
+	calls := 0
+	watchFFmpegProgress(strings.NewReader("frame=0\nfps=0.00\nprogress=continue\nframe=0\nframe=12\nprogress=continue\nframe=40\nprogress=end\n"), func() { calls++ })
+	if calls != 1 {
+		t.Fatalf("got %d calls, want 1", calls)
+	}
+	watchFFmpegProgress(strings.NewReader("frame=0\nprogress=continue\nframe=0\nprogress=end\n"), func() { calls++ })
+	if calls != 1 {
+		t.Fatalf("a stream with no encoded frame reported one")
+	}
+}
+
+// mjpegServer serves a multipart JPEG stream like DeviceKit's /mjpeg, or only
+// its headers when frames is false.
+// mjpegServer streams frames after the given delay, or none when frames is false.
+func mjpegServer(t *testing.T, frames bool, delay time.Duration) *httptest.Server {
+	t.Helper()
+	var frame bytes.Buffer
+	if err := jpeg.Encode(&frame, image.NewGray(image.Rect(0, 0, 64, 64)), nil); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+		flush := http.NewResponseController(w).Flush
+		_ = flush()
+		start := time.Now()
+		for {
+			if frames && time.Since(start) >= delay {
+				_, _ = fmt.Fprintf(w, "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", frame.Len())
+				_, _ = w.Write(frame.Bytes())
+				_, _ = io.WriteString(w, "\r\n")
+				_ = flush()
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(33 * time.Millisecond):
+			}
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func recordFrom(t *testing.T, server *httptest.Server, timeLimit int, stop <-chan struct{}, onLive func()) (string, error) {
+	t.Helper()
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("needs ffmpeg")
+	}
+	d := newCoreDeviceIOSDevice(coreDevice{UDID: "X"})
+	d.deviceKitClient = devicekit.NewDeviceKitClient(server.URL)
+	output := filepath.Join(t.TempDir(), "recording.mp4")
+	return output, d.ScreenRecord(output, timeLimit, stop, onLive)
+}
+
+func TestScreenRecordOverCoreDeviceIsLiveOnceFramesArrive(t *testing.T) {
+	stop := make(chan struct{})
+	live := make(chan struct{})
+	go func() {
+		select {
+		case <-live:
+		case <-time.After(20 * time.Second):
+		}
+		close(stop)
+	}()
+	output, err := recordFrom(t, mjpegServer(t, true, 0), 0, stop, func() { close(live) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-live:
+	default:
+		t.Fatal("never reported live")
+	}
+	if info, err := os.Stat(output); err != nil || info.Size() == 0 {
+		t.Fatalf("no recording written: %v", err)
+	}
+}
+
+func TestScreenRecordOverCoreDeviceFailsWithoutFrames(t *testing.T) {
+	stop := make(chan struct{})
+	time.AfterFunc(2*time.Second, func() { close(stop) })
+	wentLive := false
+	_, err := recordFrom(t, mjpegServer(t, false, 0), 0, stop, func() { wentLive = true })
+	if err == nil || wentLive {
+		t.Fatalf("a stream that sent no frames recorded (err %v, live %v)", err, wentLive)
+	}
+}
+
+func TestScreenRecordOverCoreDeviceTimesFromTheFirstFrame(t *testing.T) {
+	live := false
+	_, err := recordFrom(t, mjpegServer(t, true, 2*time.Second), 1, nil, func() { live = true })
+	if err != nil || !live {
+		t.Fatalf("a 1 s recording of a stream that starts after 2 s failed (err %v, live %v)", err, live)
+	}
+}
+
+// stopFakeFFmpeg runs a stand-in for ffmpeg that reports an encoded frame and
+// exits with the given status on SIGINT, then stops it as a recording would be.
+func stopFakeFFmpeg(t *testing.T, exitOnInterrupt int) error {
+	t.Helper()
+	script := filepath.Join(t.TempDir(), "ffmpeg")
+	body := fmt.Sprintf("#!/bin/sh\ntrap 'exit %d' INT\necho frame=1\nwhile :; do sleep 0.05; done\n", exitOnInterrupt)
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd, live, done, err := startFFmpeg(script, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-live:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stand-in never reported a frame")
+	}
+	return stopFFmpeg(cmd, live, done, "test stream")
+}
+
+func TestStopFFmpegAcceptsTheExitAfterSIGINT(t *testing.T) {
+	if err := stopFakeFFmpeg(t, 255); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStopFFmpegReportsAFailedFinish(t *testing.T) {
+	if err := stopFakeFFmpeg(t, 1); err == nil {
+		t.Fatal("a recording whose ffmpeg failed while finishing reported success")
+	}
+}
