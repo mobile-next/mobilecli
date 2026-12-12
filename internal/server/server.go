@@ -301,6 +301,10 @@ func extendedWriteDeadline(method string) (time.Duration, bool) {
 		// in-app agent and the wait for the keyboard to close
 		return 60 * time.Second, true
 	}
+	if strings.HasPrefix(method, "device.webview.") {
+		// the first call can have to inject the in-app agent
+		return 30 * time.Second, true
+	}
 	return 0, false
 }
 

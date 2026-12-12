@@ -1,6 +1,7 @@
 package server
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -30,6 +31,24 @@ func TestExtendedWriteDeadlineForSlowMethods(t *testing.T) {
 		if got != want {
 			t.Errorf("%s: expected deadline %s, got %s", method, want, got)
 		}
+	}
+}
+
+// The first webview call on a real iOS device maps the agent into the app, which can
+// take longer than the default WriteTimeout, and any webview method can be that call.
+func TestExtendedWriteDeadlineForEveryWebViewMethod(t *testing.T) {
+	found := 0
+	for method := range GetMethodRegistry() {
+		if !strings.HasPrefix(method, "device.webview.") {
+			continue
+		}
+		found++
+		if got, ok := extendedWriteDeadline(method); !ok || got != 30*time.Second {
+			t.Errorf("%s: expected deadline 30s, got %s (extended=%t)", method, got, ok)
+		}
+	}
+	if found == 0 {
+		t.Fatal("no device.webview.* methods are registered")
 	}
 }
 
