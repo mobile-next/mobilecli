@@ -18,8 +18,13 @@ struct OrientationGeometry {
     private static let springboardBundleId = "com.apple.springboard"
 
     static func current() -> OrientationGeometry {
-        let app = RunningApp.getForegroundApp()
-            ?? XCUIApplication(bundleIdentifier: springboardBundleId)
+        current(of: RunningApp.getForegroundApp())
+    }
+
+    // for a caller that already looked up the foreground app. nil means that no
+    // app was found, and uses springboard without looking again
+    static func current(of foregroundApp: XCUIApplication?) -> OrientationGeometry {
+        let app = foregroundApp ?? XCUIApplication(bundleIdentifier: springboardBundleId)
 
         var size = app.frame.size
         if size.width <= 0 || size.height <= 0 {

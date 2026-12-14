@@ -21,11 +21,11 @@ struct IOLongpressMethodHandler: RPCMethodHandler {
     func execute(params: JSONValue?) async throws -> JSONValue {
         let request = try decodeParams(IOLongpressRequest.self, from: params)
 
-        await RunningApp.waitForAnimationsToEnd(
+        let app = await RunningApp.foregroundAppAfterAnimations(
             timeout: request.animationTimeout.map { $0 / 1000 } ?? RunningApp.defaultAnimationTimeout
         )
 
-        let geometry = OrientationGeometry.current()
+        let geometry = OrientationGeometry.current(of: app)
         let point = geometry.touchPoint(for: CGPoint(x: CGFloat(request.x), y: CGFloat(request.y)))
 
         logger.info("Long pressing \(point.x), \(point.y) for \(request.duration)s")

@@ -36,6 +36,26 @@ struct RunningApp {
     /// How long a touch waits at most for the animations of the app in front to end.
     static let defaultAnimationTimeout: TimeInterval = 1.0
 
+    /// The app in front, after waiting for its animations to end (`waitForAnimationsToEnd`).
+    ///
+    /// A touch needs that app twice: to wait on, and for OrientationGeometry to place the touch.
+    /// Finding it can take 1 s per active app when the daemon does not answer, so it is found
+    /// once and passed on. Only when another app came to the front during the wait, it is
+    /// found again.
+    ///
+    /// - Returns: nil when no app was found, so there was nothing to wait for.
+    @MainActor
+    static func foregroundAppAfterAnimations(
+        timeout: TimeInterval = defaultAnimationTimeout
+    ) async -> XCUIApplication? {
+        guard let app = getForegroundApp() else {
+            return nil
+        }
+
+        await waitForAnimationsToEnd(of: app, timeout: timeout)
+        return app.state == .runningForeground ? app : getForegroundApp()
+    }
+
     /// Wait until the main run loop of the app in front has been idle and no animations are
     /// running, for at most `timeout` seconds.
     ///
@@ -60,8 +80,8 @@ struct RunningApp {
     ///   or the time was up.
     @MainActor
     @discardableResult
-    static func waitForAnimationsToEnd(timeout: TimeInterval = defaultAnimationTimeout) async -> Bool {
-        guard timeout > 0, let app = getForegroundApp() else {
+    static func waitForAnimationsToEnd(of app: XCUIApplication, timeout: TimeInterval) async -> Bool {
+        guard timeout > 0 else {
             return false
         }
 
