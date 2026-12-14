@@ -11,6 +11,7 @@ import {
 } from './simctl';
 import {randomUUID} from "node:crypto";
 import {coverageEnv} from './coverage';
+import {describeFsEdgeCases, type FsCommands} from './fs-edge-cases';
 import {eventually} from './poll';
 import {
 	expectAppShape,
@@ -308,7 +309,7 @@ test.describe('iOS Simulator Tests', () => {
 				test.skip(!simulatorId, 'simulator not found');
 
 				// ~/Library/Logs/DiagnosticReports is shared with the host, so the
-				// listing must include simulator reports (is_simulated + this UDID) and
+				// listing must include simulator reports (platform 7 + this UDID) and
 				// exclude host-process crashes. Plant one of each and check.
 				const reportsDir = path.join(os.homedir(), 'Library', 'Logs', 'DiagnosticReports');
 				fs.mkdirSync(reportsDir, {recursive: true});
@@ -320,10 +321,10 @@ test.describe('iOS Simulator Tests', () => {
 				const simReport = path.join(reportsDir, `mobilecliSim${rnd}-${stamp}.ips`);
 				const hostReport = path.join(reportsDir, `mobilecliHost${rnd}-${stamp}.ips`);
 				fs.writeFileSync(simReport,
-					`{"is_simulated":1,"app_name":"mobilecli-sim-${stamp}","bug_type":"309"}\n` +
+					`{"app_name":"mobilecli-sim-${stamp}","platform":7,"bug_type":"309"}\n` +
 					`{"coalitionName":"com.apple.CoreSimulator.SimDevice.${simulatorId}"}`);
 				fs.writeFileSync(hostReport,
-					`{"app_name":"mobilecli-host-${stamp}","bug_type":"309"}\n{"coalitionName":"mobilecli-host"}`);
+					`{"app_name":"mobilecli-host-${stamp}","platform":1,"bug_type":"309"}\n{"coalitionName":"mobilecli-host"}`);
 
 				try {
 					const ids = mobilecli(['device', 'crashes', 'list', '--device', simulatorId])
@@ -837,6 +838,11 @@ test.describe('iOS Simulator Tests', () => {
 				});
 			});
 
+			describeFsEdgeCases({
+				commands: () => simulatorId ? fsCommandsFor(simulatorId) : null,
+				writableDir: () => `${getAppContainerPath(simulatorId, PLAYGROUND_PACKAGE)}/Documents`,
+			});
+
 			test.describe('apps clear (com.mobilenext.playground)', () => {
 				test('should reset privacy permissions so the app asks again', async () => {
 					test.skip(!simulatorId, 'simulator not found');
@@ -1312,6 +1318,16 @@ function fsMkdir(simulatorId: string, remotePath: string, parents: boolean): voi
 
 function fsRm(simulatorId: string, remotePath: string, recursive: boolean): void {
 	mobilecli(['fs', 'rm', '--device', simulatorId, ...(recursive ? ['-r'] : []), remotePath]);
+}
+
+function fsCommandsFor(simulatorId: string): FsCommands {
+	return {
+		push: (localPath, remotePath) => fsPush(simulatorId, localPath, remotePath),
+		pull: (remotePath, localPath) => fsPull(simulatorId, remotePath, localPath),
+		mkdir: (remotePath, parents) => fsMkdir(simulatorId, remotePath, parents),
+		rm: (remotePath, recursive) => fsRm(simulatorId, remotePath, recursive),
+		ls: remotePath => fsList(simulatorId, remotePath),
+	};
 }
 
 function writeTempFile(content: string): string {

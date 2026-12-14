@@ -113,22 +113,71 @@ class DisplayUtils {
 
 			@Override
 			public synchronized void release() {
-				destroyDisplay(display);
+				if (display != null) {
+					destroyDisplay(display);
+					display = null;
+				}
 			}
 
 			@Override
 			public synchronized void refresh() {
-				// a new display is composed once when it appears; re-applying the same
-				// surface to the old one changes nothing and draws nothing
+				// The display is composed again when its surface is taken away and
+				// given back. Giving it back also points the display at the screen as
+				// it is now, so a refresh after a rotation picks up the new size. It is never recreated: a second display on the encoder's
+				// surface does not draw while the first holds it, and on some devices
+				// (seen on Android 13) one created after the first is destroyed does
+				// not draw either. Both left the stream open with no video.
 				try {
-					IBinder fresh = createMirrorDisplay(name, width, height, surface);
-					destroyDisplay(display);
-					display = fresh;
+					detachMirror(display);
 				} catch (Exception e) {
+					// still attached: nothing was drawn, and nothing was lost
 					Log.w(TAG, "Failed to refresh the mirror display", e);
+					return;
+				}
+
+				try {
+					attachMirror(display, width, height, surface);
+				} catch (Exception e) {
+					// Nothing draws into the encoder any more. End the stream, so its
+					// reader learns of it, rather than leave it open with no video.
+					throw new IllegalStateException("the screen mirror lost its surface", e);
 				}
 			}
 		};
+	}
+
+	/** Takes the surface away from a mirror display, in its own transaction. */
+	private static void detachMirror(IBinder display) throws Exception {
+		Class<?> sc = Class.forName("android.view.SurfaceControl");
+		sc.getMethod("openTransaction").invoke(null);
+		try {
+			sc.getMethod("setDisplaySurface", IBinder.class, Surface.class).invoke(null, display, (Surface) null);
+		} finally {
+			sc.getMethod("closeTransaction").invoke(null);
+		}
+	}
+
+	/**
+	 * Points a mirror display at surface and at the default display as it is now
+	 * (its logical size changes when the device rotates), in one transaction.
+	 */
+	private static void attachMirror(IBinder display, int width, int height, Surface surface) throws Exception {
+		Object dm = displayManager();
+		Object info = dm.getClass().getMethod("getDisplayInfo", int.class).invoke(dm, Display.DEFAULT_DISPLAY);
+		Class<?> infoClass = info.getClass();
+		Rect source = new Rect(0, 0, infoClass.getField("logicalWidth").getInt(info), infoClass.getField("logicalHeight").getInt(info));
+		int layerStack = infoClass.getField("layerStack").getInt(info);
+
+		Class<?> sc = Class.forName("android.view.SurfaceControl");
+		sc.getMethod("openTransaction").invoke(null);
+		try {
+			sc.getMethod("setDisplaySurface", IBinder.class, Surface.class).invoke(null, display, surface);
+			sc.getMethod("setDisplayProjection", IBinder.class, int.class, Rect.class, Rect.class)
+					.invoke(null, display, Surface.ROTATION_0, source, new Rect(0, 0, width, height));
+			sc.getMethod("setDisplayLayerStack", IBinder.class, int.class).invoke(null, display, layerStack);
+		} finally {
+			sc.getMethod("closeTransaction").invoke(null);
+		}
 	}
 
 	private static void destroyDisplay(IBinder display) {
@@ -140,26 +189,10 @@ class DisplayUtils {
 	}
 
 	private static IBinder createMirrorDisplay(String name, int width, int height, Surface surface) throws Exception {
-		Object dm = displayManager();
-		Object info = dm.getClass().getMethod("getDisplayInfo", int.class).invoke(dm, Display.DEFAULT_DISPLAY);
-		Class<?> infoClass = info.getClass();
-		Rect source = new Rect(0, 0, infoClass.getField("logicalWidth").getInt(info), infoClass.getField("logicalHeight").getInt(info));
-		int layerStack = infoClass.getField("layerStack").getInt(info);
-
 		Class<?> sc = Class.forName("android.view.SurfaceControl");
 		boolean secure = false;
 		IBinder display = (IBinder) sc.getMethod("createDisplay", String.class, boolean.class).invoke(null, name, secure);
-
-		sc.getMethod("openTransaction").invoke(null);
-		try {
-			sc.getMethod("setDisplaySurface", IBinder.class, Surface.class).invoke(null, display, surface);
-			sc.getMethod("setDisplayProjection", IBinder.class, int.class, Rect.class, Rect.class)
-					.invoke(null, display, Surface.ROTATION_0, source, new Rect(0, 0, width, height));
-			sc.getMethod("setDisplayLayerStack", IBinder.class, int.class).invoke(null, display, layerStack);
-		} finally {
-			sc.getMethod("closeTransaction").invoke(null);
-		}
-
+		attachMirror(display, width, height, surface);
 		return display;
 	}
 }

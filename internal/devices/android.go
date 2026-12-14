@@ -32,6 +32,12 @@ import (
 
 const androidDiscoveryGetpropTimeout = 5 * time.Second
 
+// uiAutomatorDumpRunner runs one `uiautomator dump` and returns its raw output
+type uiAutomatorDumpRunner func() ([]byte, error)
+
+// uiAutomatorRetryDelay is the pause between `uiautomator dump` tries
+const uiAutomatorRetryDelay = 250 * time.Millisecond
+
 // androidVersionUnknown is reported for a device whose Android version cannot be read.
 const androidVersionUnknown = "unknown"
 
@@ -116,6 +122,9 @@ type AndroidDevice struct {
 	// host port of the DeviceServer once it's known to be up and current
 	serverMu   sync.Mutex
 	serverPort int
+
+	avcStream avcHub     // fans the one AvcServer stream out to every concurrent avc capture
+	avcLaunch sync.Mutex // one AvcServer launch at a time; see launchUnlessStopped
 }
 
 func (d *AndroidDevice) ID() string {
@@ -147,73 +156,66 @@ func (d *AndroidDevice) State() string {
 	return d.state
 }
 
-func getAndroidSdkPath() string {
-	sdkPath := os.Getenv("ANDROID_HOME")
-	if sdkPath != "" {
-		if _, err := os.Stat(sdkPath); err == nil {
-			return sdkPath
+// androidSdkCandidates lists the places an Android SDK may live, in order:
+// ANDROID_HOME, the deprecated ANDROID_SDK_ROOT (still set by many CI images
+// and older setups), then Android Studio's default install location for the
+// current OS.
+func androidSdkCandidates() []string {
+	var candidates []string
+	for _, env := range []string{"ANDROID_HOME", "ANDROID_SDK_ROOT"} {
+		if p := os.Getenv(env); p != "" {
+			candidates = append(candidates, p)
 		}
 	}
 
-	// try default Android SDK location on macOS
 	homeDir := os.Getenv("HOME")
 	if homeDir != "" {
-		defaultPath := filepath.Join(homeDir, "Library", "Android", "sdk")
-		if _, err := os.Stat(defaultPath); err == nil {
-			return defaultPath
-		}
+		// Android Studio's default on macOS
+		candidates = append(candidates, filepath.Join(homeDir, "Library", "Android", "sdk"))
 	}
 
-	// try default Android SDK location on Windows
 	if runtime.GOOS == goosWindows {
-		localAppData := os.Getenv("LOCALAPPDATA")
-		if localAppData != "" {
-			defaultPath := filepath.Join(localAppData, "Android", "Sdk")
-			if _, err := os.Stat(defaultPath); err == nil {
-				return defaultPath
-			}
+		if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
+			candidates = append(candidates, filepath.Join(localAppData, "Android", "Sdk"))
 		}
-
-		// fallback to USERPROFILE on Windows
-		userProfile := os.Getenv("USERPROFILE")
-		if userProfile != "" {
-			defaultPath := filepath.Join(userProfile, "AppData", "Local", "Android", "Sdk")
-			if _, err := os.Stat(defaultPath); err == nil {
-				return defaultPath
-			}
+		if userProfile := os.Getenv("USERPROFILE"); userProfile != "" {
+			candidates = append(candidates, filepath.Join(userProfile, "AppData", "Local", "Android", "Sdk"))
 		}
+	} else if homeDir != "" {
+		// Android Studio's default on Linux
+		candidates = append(candidates, filepath.Join(homeDir, "Android", "Sdk"))
 	}
 
+	return candidates
+}
+
+// findInAndroidSdk returns the first SDK candidate's sdk/dir/tool (tool.exe
+// on Windows) that is an executable file, or "" if none has it.
+func findInAndroidSdk(dir, tool string) string {
+	if runtime.GOOS == goosWindows {
+		tool += ".exe"
+	}
+	for _, sdk := range androidSdkCandidates() {
+		p := filepath.Join(sdk, dir, tool)
+		if _, err := exec.LookPath(p); err == nil {
+			return p
+		}
+	}
 	return ""
 }
 
 func getAdbPath() string {
-	sdkPath := getAndroidSdkPath()
-	if sdkPath != "" {
-		adbPath := filepath.Join(sdkPath, "platform-tools", "adb")
-		if runtime.GOOS == goosWindows {
-			adbPath += ".exe"
-		}
-
-		return adbPath
+	if p := findInAndroidSdk("platform-tools", "adb"); p != "" {
+		return p
 	}
-
 	// best effort, look in path
 	return "adb"
 }
 
 func getEmulatorPath() string {
-	sdkPath := getAndroidSdkPath()
-	if sdkPath != "" {
-		emulatorPath := filepath.Join(sdkPath, "emulator", "emulator")
-		if runtime.GOOS == goosWindows {
-			emulatorPath += ".exe"
-		}
-		if _, err := os.Stat(emulatorPath); err == nil {
-			return emulatorPath
-		}
+	if p := findInAndroidSdk("emulator", "emulator"); p != "" {
+		return p
 	}
-
 	// best effort, look in path
 	return DeviceTypeEmulator
 }
@@ -1641,26 +1643,23 @@ func (d *AndroidDevice) StartScreenCapture(config ScreenCaptureConfig) error {
 		return fmt.Errorf("unsupported format: %s, only 'mjpeg' and 'avc' are supported", config.Format)
 	}
 
+	// every avc capture of the device shares one AvcServer; see startSharedAvcCapture
+	if config.Format == FormatAVC {
+		return d.startSharedAvcCapture(config)
+	}
+
+	// mjpeg: one MjpegServer per capture. it binds no socket, so several can run.
 	if err := d.pushTempFile(agentassets.AndroidMobilecliDEX, androidDexPath); err != nil {
 		return fmt.Errorf("push .dex: %w", err)
 	}
 
 	serverClass := "com.mobilenext.mobilecli.MjpegServer"
-	if config.Format == FormatAVC {
-		serverClass = "com.mobilenext.mobilecli.AvcServer"
-	}
-
 	if config.OnProgress != nil {
 		config.OnProgress("Starting Agent")
 	}
 
 	utils.Verbose("Starting %s via mobilecli.dex", serverClass)
 	cmdArgs := append([]string{"-s", d.getAdbIdentifier()}, "exec-out", "CLASSPATH="+androidDexPath, "app_process", "/", serverClass, "--quality", fmt.Sprintf("%d", config.Quality), "--scale", fmt.Sprintf("%.4f", config.Scale), "--fps", fmt.Sprintf("%d", config.FPS))
-
-	// bitrate only applies to AvcServer
-	if config.Format == FormatAVC && config.Bitrate > 0 {
-		cmdArgs = append(cmdArgs, "--bitrate", fmt.Sprintf("%d", config.Bitrate))
-	}
 	utils.Verbose("Running command: %s %s", getAdbPath(), strings.Join(cmdArgs, " "))
 	cmd := exec.CommandContext(context.Background(), getAdbPath(), cmdArgs...)
 
@@ -1965,12 +1964,40 @@ type androidNodeAttrs struct {
 }
 
 // isScreenElement reports whether the node is worth listing: it has text, a pane title,
-// content-desc, hint, resource-id, or is interactable (clickable or checkable,
-// e.g. Flutter icon-only buttons), and has a positive width and height.
+// content-desc, hint, resource-id, is interactable (clickable or checkable,
+// e.g. Flutter icon-only buttons) or is a WebView, and has a positive width and height.
+// A WebView is always kept: callers map page coordinates onto its bounds, and
+// Chromium's accessibility provider can report it with no label or resource-id.
 func (a androidNodeAttrs) isScreenElement() bool {
 	isLabeled := a.text != "" || a.contentDesc != "" || a.hint != "" || a.resourceID != "" || a.value != "" || a.paneTitle != ""
 	isInteractable := a.clickable || a.checkable
-	return (isLabeled || isInteractable) && a.rect.Width > 0 && a.rect.Height > 0
+	return (isLabeled || isInteractable || a.isWebView()) && a.rect.Width > 0 && a.rect.Height > 0
+}
+
+func (a androidNodeAttrs) isWebView() bool {
+	return a.class == androidWebViewClass
+}
+
+const androidWebViewClass = "android.webkit.WebView"
+
+// unwrapNestedWebView returns the children of a WebView's single child when that
+// child is a second WebView node with the same bounds, as Chromium reports it,
+// so the page shows up as one WebView rather than two. An inner WebView that
+// carries a label is kept, so its text and identifier are not lost.
+func (a androidNodeAttrs) unwrapNestedWebView(children []types.ScreenElement) []types.ScreenElement {
+	if !a.isWebView() || len(children) != 1 {
+		return children
+	}
+	inner := children[0]
+	if inner.Type != androidWebViewClass || inner.Rect != a.rect || isLabeledElement(inner) {
+		return children
+	}
+	return inner.Children
+}
+
+func isLabeledElement(e types.ScreenElement) bool {
+	hasText := e.Text != nil && *e.Text != ""
+	return hasText || e.Label != nil || e.Identifier != nil || e.Placeholder != nil || e.Value != nil || e.PaneTitle != nil
 }
 
 func (a androidNodeAttrs) toScreenElement(children []types.ScreenElement) types.ScreenElement {
@@ -1978,7 +2005,7 @@ func (a androidNodeAttrs) toScreenElement(children []types.ScreenElement) types.
 		Type:     a.class,
 		Text:     &a.text,
 		Rect:     a.rect,
-		Children: children,
+		Children: a.unwrapNestedWebView(children),
 	}
 
 	// set placeholder from hint; text is left as the source reported it
@@ -2132,29 +2159,40 @@ func (d *AndroidDevice) getDeviceServerDump(opts DumpOptions) (string, error) {
 }
 
 func (d *AndroidDevice) getUiAutomatorDump() (string, error) {
+	return readUiAutomatorXML(func() ([]byte, error) {
+		return d.runAdbCommand("exec-out", "uiautomator", "dump", "/dev/tty")
+	}, uiAutomatorRetryDelay)
+}
+
+// readUiAutomatorXML runs the dump until it returns an XML document, retrying
+// the transient failures uiautomator reports while a window is busy, waiting
+// retryDelay between tries so a window that is still drawing can settle
+func readUiAutomatorXML(runDump uiAutomatorDumpRunner, retryDelay time.Duration) (string, error) {
+	lastLine := ""
 	for tries := 0; tries < 10; tries++ {
-		output, err := d.runAdbCommand("exec-out", "uiautomator", "dump", "/dev/tty")
+		if tries > 0 {
+			time.Sleep(retryDelay)
+		}
+
+		output, err := runDump()
 		if err != nil {
 			return "", fmt.Errorf("failed to run uiautomator dump: %w", err)
 		}
 
 		dump := string(output)
 
-		// check for known error condition
-		if strings.Contains(dump, "null root node returned by UiTestAutomationBridge") {
-			continue
-		}
-
-		// find the start of XML content
+		// a null root node, or no XML at all (uiautomator printed an error while
+		// a window was still drawing), is transient: try again
 		xmlStart := strings.Index(dump, "<?xml")
-		if xmlStart == -1 {
-			return "", fmt.Errorf("no XML content found in uiautomator dump")
+		if xmlStart == -1 || strings.Contains(dump, "null root node returned by UiTestAutomationBridge") {
+			lastLine, _, _ = strings.Cut(strings.TrimSpace(dump), "\n")
+			continue
 		}
 
 		return dump[xmlStart:], nil
 	}
 
-	return "", fmt.Errorf("failed to get UIAutomator XML after 10 tries")
+	return "", fmt.Errorf("no XML content found in uiautomator dump after 10 tries: %q", lastLine)
 }
 
 func (d *AndroidDevice) DumpSourceRaw(opts DumpOptions) (any, error) {

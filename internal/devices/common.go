@@ -130,7 +130,21 @@ type ScreenCaptureConfig struct {
 	OnReady    func()               // optional: called once capture is confirmed live (e.g. after the ReplayKit broadcast picker is clicked), before streaming begins
 	OnData     func([]byte) bool    // data callback - return false to stop
 	StopChan   <-chan struct{}      // optional (avc only): stops this capture when closed, even while no frames are arriving
+	StopMode   StopMode             // optional (avc only): how this capture leaves once StopChan closes
 }
+
+// StopMode is how an avc capture leaves the stream once its StopChan closes.
+type StopMode int
+
+const (
+	// StopRightAway leaves at once.
+	StopRightAway StopMode = iota
+	// StopAfterAFinalFrame (Android) asks the encoder for a fresh frame and
+	// keeps taking the stream until it arrived, for at most avcFinalFrameLimit.
+	// A static screen sends no frames, so without it a recording would end at
+	// the last change on screen rather than at the stop.
+	StopAfterAFinalFrame
+)
 
 // StartAgentConfig contains configuration for agent startup operations
 type StartAgentConfig struct {
@@ -295,6 +309,67 @@ type WebViewable interface {
 type KeyboardControllable interface {
 	HideKeyboard() (bool, error)
 	IsKeyboardVisible() (bool, error)
+}
+
+// the two words the cli and json-rpc take in place of a list of app-link domains
+const (
+	appLinksApproveAll  = "all"
+	appLinksApproveNone = "none"
+)
+
+// AppLinksApproval is the set of an app's app-link domains to approve. When All
+// is false, exactly Domains are approved, and an empty Domains approves none.
+type AppLinksApproval struct {
+	All     bool
+	Domains []string
+}
+
+// String gives the approval back in the form the cli and json-rpc accept:
+// "all", "none" or a comma-separated list of domains.
+func (a AppLinksApproval) String() string {
+	if a.All {
+		return appLinksApproveAll
+	}
+	if len(a.Domains) == 0 {
+		return appLinksApproveNone
+	}
+	return strings.Join(a.Domains, ",")
+}
+
+// ParseAppLinksApproval reads "all", "none" or a comma-separated list of
+// domains, the form String gives back. Entries are trimmed, lowercased since
+// domains are host names, and de-duplicated; empty entries, and "all" or
+// "none" inside a list or in another case, are rejected.
+func ParseAppLinksApproval(s string) (AppLinksApproval, error) {
+	switch s {
+	case appLinksApproveAll:
+		return AppLinksApproval{All: true}, nil
+	case appLinksApproveNone:
+		return AppLinksApproval{}, nil
+	}
+
+	var domains []string
+	seen := make(map[string]bool)
+	for _, entry := range strings.Split(s, ",") {
+		domain := strings.ToLower(strings.TrimSpace(entry))
+		if domain == "" {
+			return AppLinksApproval{}, fmt.Errorf("invalid domains %q, expected all, none or a comma-separated list of domains", s)
+		}
+		if domain == appLinksApproveAll || domain == appLinksApproveNone {
+			return AppLinksApproval{}, fmt.Errorf("invalid domains %q, all and none must be given alone and in lowercase", s)
+		}
+		if !seen[domain] {
+			seen[domain] = true
+			domains = append(domains, domain)
+		}
+	}
+	return AppLinksApproval{Domains: domains}, nil
+}
+
+// AppLinksApprovable is implemented by devices that can approve the app-link
+// domains an app declares. Devices that don't implement it report it as unsupported.
+type AppLinksApprovable interface {
+	SetAppLinksApproval(bundleID string, approval AppLinksApproval) error
 }
 
 // GetAllControllableDevices aggregates all known devices with options

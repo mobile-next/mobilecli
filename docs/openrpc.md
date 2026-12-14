@@ -12,6 +12,7 @@ JSON-RPC API for mobile device automation and control
 - [device.apps.launch](#deviceappslaunch)
 - [device.apps.list](#deviceappslist)
 - [device.apps.path](#deviceappspath)
+- [device.apps.permissions.links](#deviceappspermissionslinks)
 - [device.apps.terminate](#deviceappsterminate)
 - [device.apps.uninstall](#deviceappsuninstall)
 - [device.boot](#deviceboot)
@@ -278,6 +279,42 @@ Data container path
   "params": {
     "deviceId": "string",
     "bundleId": "string"
+  },
+  "id": 1
+}
+```
+
+
+### device.apps.permissions.links
+
+**Approve app-link domains**
+
+Replaces the set of approved app-link domains of an application, so links to those domains open in the app instead of the browser. Listed domains must be declared by the app with autoVerify; if any is not, nothing is changed. Supported on Android 12 and later. Not supported on iOS.
+
+#### Parameters
+
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| `deviceId` | `string` | ✓ | ID of the target device |
+| `bundleId` | `string` | ✓ | Package name of the application |
+| `domains` | `string` | ✓ | "all" to approve every declared domain, "none" to approve none, or a comma-separated list of domains to approve exactly those |
+
+#### Response
+
+**Type:** [`SuccessResult`](#successresult)
+
+Operation result
+
+#### Example Request
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "device.apps.permissions.links",
+  "params": {
+    "deviceId": "string",
+    "bundleId": "string",
+    "domains": "string"
   },
   "id": 1
 }

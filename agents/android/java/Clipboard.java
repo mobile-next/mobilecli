@@ -101,6 +101,10 @@ public class Clipboard {
 			} else if (params[i] == int.class) {
 				intSeen++;
 				args[i] = (intSeen == 1) ? USER_ID : DEVICE_ID; // userId, then deviceId
+			} else if (params[i] == boolean.class) {
+				args[i] = false; // newer releases append flags; null cannot unbox into a primitive
+			} else if (params[i] == long.class) {
+				args[i] = 0L;
 			} else {
 				args[i] = null;
 			}

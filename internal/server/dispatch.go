@@ -56,6 +56,7 @@ func GetMethodRegistry() map[string]HandlerFunc {
 		"device.apps.install":                   handleAppsInstall,
 		"device.apps.uninstall":                 handleAppsUninstall,
 		"device.apps.clear":                     handleAppsClear,
+		"device.apps.permissions.links":         handleAppsPermissionsLinks,
 		"device.screenrecord":                   handleScreenRecord,
 		"device.screenrecord.stop":              handleScreenRecordStop,
 		"device.logs":                           handleLogsSession,
