@@ -90,16 +90,7 @@ func disablePasswordAutoFill(device settingsAppDriver) error {
 		return nil
 	}
 
-	info, err := device.Info()
-	if err != nil {
-		return err
-	}
-
-	if info.ScreenSize == nil {
-		return errors.New("failed to read the screen size")
-	}
-
-	settings := settingsNavigator{device: device, screen: *info.ScreenSize}
+	settings := &settingsNavigator{device: device}
 	defer func() { _ = device.TerminateApp(settingsBundleID) }()
 
 	toggle, err := settings.openAutoFillSwitch()
@@ -123,7 +114,7 @@ func disablePasswordAutoFill(device settingsAppDriver) error {
 // turnOff taps a switch row's knob unless the switch shows off, and reports
 // whether it tapped. A switch that shows no value is tapped, since the read
 // said on.
-func (s settingsNavigator) turnOff(toggle ScreenElement) (bool, error) {
+func (s *settingsNavigator) turnOff(toggle ScreenElement) (bool, error) {
 	if switchShowsOff(toggle) {
 		return false, nil
 	}
@@ -165,7 +156,7 @@ func lockSettingsApp(deviceID string) func() {
 
 // openAutoFillSwitch goes Settings > General > AutoFill & Passwords and
 // returns the AutoFill switch row
-func (s settingsNavigator) openAutoFillSwitch() (ScreenElement, error) {
+func (s *settingsNavigator) openAutoFillSwitch() (ScreenElement, error) {
 	general, err := s.openHome()
 	if err != nil {
 		return ScreenElement{}, err
@@ -191,12 +182,17 @@ func (s settingsNavigator) openAutoFillSwitch() (ScreenElement, error) {
 
 // openHome starts Settings on its first page, not wherever it was left, and
 // returns the General row once it is on screen
-func (s settingsNavigator) openHome() (ScreenElement, error) {
+func (s *settingsNavigator) openHome() (ScreenElement, error) {
 	for launch := 1; launch <= settingsLaunchAttempts; launch++ {
 		_ = s.device.TerminateApp(settingsBundleID)
 		err := s.device.LaunchApp(settingsBundleID, LaunchOptions{})
 		if err != nil {
 			return ScreenElement{}, fmt.Errorf("failed to open Settings: %w", err)
+		}
+
+		err = s.readScreenSize()
+		if err != nil {
+			return ScreenElement{}, err
 		}
 
 		general, err := s.scrollToListed(generalRowID)
@@ -214,7 +210,24 @@ func (s settingsNavigator) openHome() (ScreenElement, error) {
 	return ScreenElement{}, errors.New("failed to open Settings: its first page never appeared")
 }
 
-func (s settingsNavigator) tap(element ScreenElement) error {
+// readScreenSize reads the screen once Settings is in front: the app that was
+// in front before may have been in landscape, while Settings on an iPhone is
+// always in portrait
+func (s *settingsNavigator) readScreenSize() error {
+	info, err := s.device.Info()
+	if err != nil {
+		return err
+	}
+
+	if info.ScreenSize == nil {
+		return errors.New("failed to read the screen size")
+	}
+
+	s.screen = *info.ScreenSize
+	return nil
+}
+
+func (s *settingsNavigator) tap(element ScreenElement) error {
 	x, y := center(element.Rect)
 	err := s.device.Tap(x, y)
 	if err != nil {
@@ -225,13 +238,13 @@ func (s settingsNavigator) tap(element ScreenElement) error {
 }
 
 // waitFor waits for a row that is in view as soon as its page has opened
-func (s settingsNavigator) waitFor(identifier string) (ScreenElement, error) {
+func (s *settingsNavigator) waitFor(identifier string) (ScreenElement, error) {
 	return s.find(identifier, func(rowSighting, int) bool { return false })
 }
 
 // scrollToListed scrolls only toward a row the screen already lists, so a
 // launch that left the home screen in front is never swiped
-func (s settingsNavigator) scrollToListed(identifier string) (ScreenElement, error) {
+func (s *settingsNavigator) scrollToListed(identifier string) (ScreenElement, error) {
 	return s.find(identifier, func(sighting rowSighting, _ int) bool {
 		return sighting.lostAbove || (sighting.found && !sighting.onScreen)
 	})
@@ -239,7 +252,7 @@ func (s settingsNavigator) scrollToListed(identifier string) (ScreenElement, err
 
 // scrollTo waits for a row, scrolling the page while the row is out of view,
 // or still missing after a short wait for the page to load
-func (s settingsNavigator) scrollTo(identifier string) (ScreenElement, error) {
+func (s *settingsNavigator) scrollTo(identifier string) (ScreenElement, error) {
 	return s.find(identifier, func(sighting rowSighting, attempt int) bool {
 		return !sighting.onScreen && (sighting.found || attempt > settingsSwipeAfter)
 	})
@@ -247,7 +260,7 @@ func (s settingsNavigator) scrollTo(identifier string) (ScreenElement, error) {
 
 // find waits for a row to be on screen and to stop moving, since a page that
 // is still sliding in would make the tap land on another row
-func (s settingsNavigator) find(identifier string, shouldScroll func(rowSighting, int) bool) (ScreenElement, error) {
+func (s *settingsNavigator) find(identifier string, shouldScroll func(rowSighting, int) bool) (ScreenElement, error) {
 	var previous *ScreenElementRect
 	seen := false
 	for attempt := 1; attempt <= settingsFindAttempts; attempt++ {
@@ -281,7 +294,7 @@ func (s settingsNavigator) find(identifier string, shouldScroll func(rowSighting
 	return ScreenElement{}, fmt.Errorf("could not find %q: %w", identifier, errRowNotFound)
 }
 
-func (s settingsNavigator) look(identifier string) (rowSighting, error) {
+func (s *settingsNavigator) look(identifier string) (rowSighting, error) {
 	elements, err := s.device.accessibilityElements()
 	if err != nil {
 		return rowSighting{}, fmt.Errorf("failed to read the Settings screen: %w", err)
@@ -297,7 +310,7 @@ func (s settingsNavigator) look(identifier string) (rowSighting, error) {
 	}, nil
 }
 
-func (s settingsNavigator) isTappable(rect ScreenElementRect, top int) bool {
+func (s *settingsNavigator) isTappable(rect ScreenElementRect, top int) bool {
 	return rect.Y >= top && rect.Y+rect.Height <= s.screen.Height-settingsBottomInset
 }
 
@@ -319,7 +332,7 @@ func navigationBarBottom(elements []ScreenElement) int {
 // scrollToward moves the page a quarter of the screen at a time, so a row
 // does not overshoot to behind the navigation bar: back down when the row is
 // above the visible area, further up otherwise
-func (s settingsNavigator) scrollToward(sighting rowSighting) error {
+func (s *settingsNavigator) scrollToward(sighting rowSighting) error {
 	x := s.screen.Width / 2
 	lower, upper := s.screen.Height*5/8, s.screen.Height*3/8
 

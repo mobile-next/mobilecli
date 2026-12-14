@@ -296,6 +296,10 @@ func extendedWriteDeadline(method string) (time.Duration, bool) {
 		return 35 * time.Second, true
 	case "device.dump.ui":
 		return 60 * time.Second, true
+	case "device.settings.apply":
+		// turning Password AutoFill off on iOS walks the Settings app, which
+		// takes up to half a minute on a real iPhone
+		return 2 * time.Minute, true
 	case "device.io.keyboard.status", "device.io.keyboard.hide":
 		// status can have to start the on-device agent; hide adds injecting the
 		// in-app agent and the wait for the keyboard to close

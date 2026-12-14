@@ -11,6 +11,9 @@ const (
 	autofillServiceSetting = "autofill_service"
 	// noAutofillService is how Android prints, and accepts, an unset service
 	noAutofillService = "null"
+	// without --user, settings reads and writes the system user, not the one
+	// in front when a secondary user is running
+	foregroundUser = "current"
 )
 
 // DisablePasswordAutoFill clears the system autofill service, which offers to
@@ -27,7 +30,7 @@ func (d *AndroidDevice) DisablePasswordAutoFill() error {
 		return nil
 	}
 
-	_, err = d.runAdbCommand("shell", "settings", "put", "secure", autofillServiceSetting, noAutofillService)
+	_, err = d.runAdbCommand("shell", "settings", "put", "--user", foregroundUser, "secure", autofillServiceSetting, noAutofillService)
 	if err != nil {
 		return fmt.Errorf("failed to clear the autofill service: %w", err)
 	}
@@ -45,7 +48,7 @@ func (d *AndroidDevice) DisablePasswordAutoFill() error {
 }
 
 func (d *AndroidDevice) autofillService() (string, error) {
-	output, err := d.runAdbCommand("shell", "settings", "get", "secure", autofillServiceSetting)
+	output, err := d.runAdbCommand("shell", "settings", "get", "--user", foregroundUser, "secure", autofillServiceSetting)
 	if err != nil {
 		return "", fmt.Errorf("failed to read the autofill service: %w", err)
 	}

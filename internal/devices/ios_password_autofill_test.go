@@ -33,6 +33,7 @@ type fakeSettingsApp struct {
 	firstSwipeOvershoots       bool
 	switchStuckShowingOff      bool
 	switchShowsNoValue         bool
+	landscapeBeforeLaunch      bool
 
 	page         settingsPage
 	generalRow   int
@@ -76,6 +77,11 @@ func (f *fakeSettingsApp) withGeneralRowBelowTheFold() *fakeSettingsApp {
 	return f
 }
 
+func (f *fakeSettingsApp) inLandscapeUntilSettingsOpens() *fakeSettingsApp {
+	f.landscapeBeforeLaunch = true
+	return f
+}
+
 func (f *fakeSettingsApp) withAutoFillRowBelowTheFold() *fakeSettingsApp {
 	f.autoFillRow = belowTheFold
 	return f
@@ -93,6 +99,9 @@ func (f *fakeSettingsApp) IsPasswordAutoFillEnabled() (bool, error) {
 }
 
 func (f *fakeSettingsApp) Info() (*FullDeviceInfo, error) {
+	if f.landscapeBeforeLaunch && !f.launched {
+		return &FullDeviceInfo{ScreenSize: &ScreenSize{Width: screenHeight, Height: rowWidth}}, nil
+	}
 	return &FullDeviceInfo{ScreenSize: &ScreenSize{Width: rowWidth, Height: screenHeight}}, nil
 }
 
@@ -110,9 +119,13 @@ func (f *fakeSettingsApp) TerminateApp(string) error {
 
 // Swipe moves the AutoFill row into view. Swiping up past it leaves it
 // behind the navigation bar; swiping back down brings it out again.
-func (f *fakeSettingsApp) Swipe(_, fromY, _, toY, _ int) error {
+func (f *fakeSettingsApp) Swipe(fromX, fromY, _, toY, _ int) error {
 	if f.onHomeScreen {
 		return errors.New("swiped the home screen")
+	}
+
+	if fromX >= rowWidth {
+		return errors.New("swiped outside the screen")
 	}
 
 	if toY > fromY {
@@ -389,4 +402,13 @@ func TestAReadThatFailsAfterTheTapIsReportedAsIs(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "agent unreachable")
+}
+
+func TestTheScreenIsMeasuredAfterSettingsOpensNotInTheAppBeforeIt(t *testing.T) {
+	withoutWaiting(t)
+	iPhone := iPhoneWithPasswordAutoFill(true).withGeneralRowBelowTheFold().inLandscapeUntilSettingsOpens()
+
+	require.NoError(t, disablePasswordAutoFill(iPhone))
+
+	assert.False(t, iPhone.autoFillOn)
 }
