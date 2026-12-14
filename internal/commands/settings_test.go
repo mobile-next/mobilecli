@@ -12,6 +12,9 @@ import (
 var _ devices.PasswordAutoFillDisabler = &devices.SimulatorDevice{}
 var _ devices.PasswordAutoFillDisabler = &devices.IOSDevice{}
 
+// Android clears its autofill service
+var _ devices.PasswordAutoFillDisabler = &devices.AndroidDevice{}
+
 const unknownDeviceID = "__nope__"
 
 func applyPasswordAutoFillToAnUnknownDevice(value string) *CommandResponse {
@@ -23,8 +26,7 @@ func canTurnOffPasswordAutoFill(device any) bool {
 	return ok
 }
 
-func TestAndroidAndRemoteDevicesCannotTurnOffPasswordAutoFill(t *testing.T) {
-	assert.False(t, canTurnOffPasswordAutoFill(&devices.AndroidDevice{}))
+func TestRemoteDevicesCannotTurnOffPasswordAutoFill(t *testing.T) {
 	assert.False(t, canTurnOffPasswordAutoFill(&devices.RemoteDevice{}))
 }
 

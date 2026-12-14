@@ -20,7 +20,7 @@ type ApplySettingsRequest struct {
 	DeviceID   string  `json:"deviceId"`
 	Animations *string `json:"animations,omitempty"` // "on" or "off"
 	Appearance *string `json:"appearance,omitempty"` // "light" or "dark"
-	// PasswordAutoFill is "off". iOS devices and simulators only.
+	// PasswordAutoFill is "off". iOS and Android devices, simulators and emulators.
 	PasswordAutoFill *string `json:"passwordAutoFill,omitempty"`
 }
 
@@ -96,7 +96,7 @@ func applyAnimations(device devices.ControllableDevice, animations string) error
 func applyPasswordAutoFill(device devices.ControllableDevice) error {
 	disabler, ok := device.(devices.PasswordAutoFillDisabler)
 	if !ok {
-		return fmt.Errorf("password autofill can only be turned off on iOS devices and simulators, not on %s (%s %s)", device.ID(), device.Platform(), device.DeviceType())
+		return fmt.Errorf("password autofill can only be turned off on iOS and Android devices, not on %s (%s %s)", device.ID(), device.Platform(), device.DeviceType())
 	}
 
 	err := disabler.DisablePasswordAutoFill()

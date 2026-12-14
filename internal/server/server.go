@@ -843,7 +843,7 @@ type DeviceSettingsApplyParams struct {
 	DeviceID   string  `json:"deviceId"`
 	Animations *string `json:"animations,omitempty"` // "on" or "off"
 	Appearance *string `json:"appearance,omitempty"` // "light" or "dark"
-	// PasswordAutoFill is "off". iOS devices and simulators only.
+	// PasswordAutoFill is "off". iOS and Android devices, simulators and emulators.
 	PasswordAutoFill *string `json:"passwordAutoFill,omitempty"`
 }
 
