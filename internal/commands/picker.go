@@ -2,7 +2,7 @@ package commands
 
 import "fmt"
 
-type PickerRequest struct {
+type PickerSetRequest struct {
 	DeviceID string `json:"deviceId"`
 	X        int    `json:"x"`
 	Y        int    `json:"y"`
@@ -18,8 +18,8 @@ type pickerController interface {
 	SetPickerValue(x, y int, value string) error
 }
 
-// PickerCommand turns the picker wheel at a point, or at an element ref, to a value
-func PickerCommand(req PickerRequest) *CommandResponse {
+// PickerSetCommand turns the picker wheel at a point, or at an element ref, to a value
+func PickerSetCommand(req PickerSetRequest) *CommandResponse {
 	if req.Value == "" {
 		return NewErrorResponse(fmt.Errorf("value is required"))
 	}

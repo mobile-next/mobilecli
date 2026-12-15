@@ -144,7 +144,7 @@ func (r *RemoteDevice) LongPress(x, y, duration int) error {
 // SetPickerValue forwards to the fleet's mobilecli; a fleet without it answers
 // "method not found", and an Android device on it answers that it has no picker wheels
 func (r *RemoteDevice) SetPickerValue(x, y int, value string) error {
-	return r.fireRPC("device.io.picker", params{"x": x, "y": y, "value": value})
+	return r.fireRPC("device.io.picker.set", params{"x": x, "y": y, "value": value})
 }
 
 func (r *RemoteDevice) Swipe(x1, y1, x2, y2, duration int) error {

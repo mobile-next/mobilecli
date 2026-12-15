@@ -14,7 +14,7 @@ private enum Constants {
     static let maxTurns = 3
 }
 
-struct IOPickerRequest: Codable {
+struct IOPickerSetRequest: Codable {
     let x: Float
     let y: Float
     let value: String
@@ -33,8 +33,8 @@ struct IOPickerRequest: Codable {
 ///   the value was sometimes a row the wheel was still passing.
 /// A wheel that stops on another row is turned again, at most `Constants.maxTurns` times.
 @MainActor
-struct IOPickerMethodHandler: RPCMethodHandler {
-    static let methodName = "device.io.picker"
+struct IOPickerSetMethodHandler: RPCMethodHandler {
+    static let methodName = "device.io.picker.set"
 
     private let logger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "devicekit-ios",
@@ -42,7 +42,7 @@ struct IOPickerMethodHandler: RPCMethodHandler {
     )
 
     func execute(params: JSONValue?) async throws -> JSONValue {
-        let request = try decodeParams(IOPickerRequest.self, from: params)
+        let request = try decodeParams(IOPickerSetRequest.self, from: params)
         let point = CGPoint(x: CGFloat(request.x), y: CGFloat(request.y))
 
         guard let app = RunningApp.getForegroundApp() else {

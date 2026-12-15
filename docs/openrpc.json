@@ -366,7 +366,7 @@
       }
     },
     {
-      "name": "device.io.picker",
+      "name": "device.io.picker.set",
       "summary": "Turn a picker wheel",
       "description": "Turns the picker wheel at the given coordinates to a value, iOS only. Typing does not move a wheel; this steps it until it shows the value, and fails when the wheel has no such value or there is no picker wheel at the point. On Android a dropdown is a list: tap its item instead",
       "params": [

@@ -37,7 +37,7 @@ JSON-RPC API for mobile device automation and control
 - [device.io.longpress](#deviceiolongpress)
 - [device.io.orientation.get](#deviceioorientationget)
 - [device.io.orientation.set](#deviceioorientationset)
-- [device.io.picker](#deviceiopicker)
+- [device.io.picker.set](#deviceiopickerset)
 - [device.io.pinch](#deviceiopinch)
 - [device.io.swipe](#deviceioswipe)
 - [device.io.tap](#deviceiotap)
@@ -1168,7 +1168,7 @@ Operation result
 ```
 
 
-### device.io.picker
+### device.io.picker.set
 
 **Turn a picker wheel**
 
@@ -1194,7 +1194,7 @@ Operation result
 ```json
 {
   "jsonrpc": "2.0",
-  "method": "device.io.picker",
+  "method": "device.io.picker.set",
   "params": {
     "deviceId": "string",
     "x": 0,

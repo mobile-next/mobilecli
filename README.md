@@ -204,7 +204,7 @@ mobilecli io text --device <device-id> 'hello world'
 mobilecli io fill --device <device-id> 'hello world'
 
 # Turn an iOS picker wheel to a value (at x,y or an element ref)
-mobilecli io picker --device <device-id> 200,760 'Appium is awesome'
+mobilecli io picker set --device <device-id> 200,760 'Appium is awesome'
 
 # Read device clipboard
 mobilecli io clipboard get --device <device-id>

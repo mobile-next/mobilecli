@@ -294,7 +294,7 @@ func extendedWriteDeadline(method string) (time.Duration, bool) {
 		return 3 * time.Minute, true
 	case "device.screenrecord.stop":
 		return 35 * time.Second, true
-	case "device.io.picker":
+	case "device.io.picker.set":
 		// the deadline starts before the agent is started: a cold start can wait
 		// 20s for it (WaitForAgent), then the agent may step a long wheel row by
 		// row for up to 25s (devicekit.pickerTimeout), and the answer has to
@@ -805,43 +805,43 @@ func handleIoFill(params json.RawMessage) (any, error) {
 	return okResult(response)
 }
 
-type IoPickerParams struct {
+type IoPickerSetParams struct {
 	DeviceID string  `json:"deviceId"`
 	X        *int    `json:"x"`
 	Y        *int    `json:"y"`
 	Value    *string `json:"value"`
 }
 
-func handleIoPicker(params json.RawMessage) (any, error) {
+func handleIoPickerSet(params json.RawMessage) (any, error) {
 	if len(params) == 0 {
 		return nil, fmt.Errorf("'params' is required with fields: deviceId, x, y, value")
 	}
 
-	var ioPickerParams IoPickerParams
-	if err := json.Unmarshal(params, &ioPickerParams); err != nil {
+	var ioPickerSetParams IoPickerSetParams
+	if err := json.Unmarshal(params, &ioPickerSetParams); err != nil {
 		return nil, fmt.Errorf("invalid parameters: %w. Expected fields: deviceId, x, y, value", err)
 	}
 
-	if ioPickerParams.DeviceID == "" {
+	if ioPickerSetParams.DeviceID == "" {
 		return nil, fmt.Errorf("'deviceId' is required")
 	}
 
-	if ioPickerParams.X == nil || ioPickerParams.Y == nil {
+	if ioPickerSetParams.X == nil || ioPickerSetParams.Y == nil {
 		return nil, fmt.Errorf("'x' and 'y' are required")
 	}
 
-	if ioPickerParams.Value == nil || *ioPickerParams.Value == "" {
+	if ioPickerSetParams.Value == nil || *ioPickerSetParams.Value == "" {
 		return nil, fmt.Errorf("'value' is required")
 	}
 
-	req := commands.PickerRequest{
-		DeviceID: ioPickerParams.DeviceID,
-		X:        *ioPickerParams.X,
-		Y:        *ioPickerParams.Y,
-		Value:    *ioPickerParams.Value,
+	req := commands.PickerSetRequest{
+		DeviceID: ioPickerSetParams.DeviceID,
+		X:        *ioPickerSetParams.X,
+		Y:        *ioPickerSetParams.Y,
+		Value:    *ioPickerSetParams.Value,
 	}
 
-	response := commands.PickerCommand(req)
+	response := commands.PickerSetCommand(req)
 	return okResult(response)
 }
 

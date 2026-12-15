@@ -15,6 +15,6 @@ func (c *DeviceKitClient) SetPickerValue(x, y int, value string) error {
 		"value": value,
 	}
 
-	_, err := c.CallRPCWithTimeout("device.io.picker", params, pickerTimeout)
+	_, err := c.CallRPCWithTimeout("device.io.picker.set", params, pickerTimeout)
 	return err
 }

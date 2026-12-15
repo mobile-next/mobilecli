@@ -24,14 +24,14 @@ func TestAndroidHasNoPickerWheels(t *testing.T) {
 }
 
 func TestPickerRejectsEmptyValueBeforeLookingUpDevice(t *testing.T) {
-	response := PickerCommand(PickerRequest{DeviceID: "__nope__", X: 10, Y: 10})
+	response := PickerSetCommand(PickerSetRequest{DeviceID: "__nope__", X: 10, Y: 10})
 
 	assert.Equal(t, "error", response.Status)
 	assert.Contains(t, response.Error, "value is required")
 }
 
 func TestPickerRejectsNegativeCoordinatesBeforeLookingUpDevice(t *testing.T) {
-	response := PickerCommand(PickerRequest{DeviceID: "__nope__", X: -1, Y: 10, Value: "a"})
+	response := PickerSetCommand(PickerSetRequest{DeviceID: "__nope__", X: -1, Y: 10, Value: "a"})
 
 	assert.Equal(t, "error", response.Status)
 	assert.Contains(t, response.Error, "non-negative")
