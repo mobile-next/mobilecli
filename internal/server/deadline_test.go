@@ -19,6 +19,7 @@ func TestExtendedWriteDeadlineForSlowMethods(t *testing.T) {
 		"device.io.keyboard.status": 60 * time.Second,
 		"device.io.keyboard.hide":   60 * time.Second,
 		"device.dump.ui":            60 * time.Second,
+		"device.settings.apply":     2 * time.Minute,
 	}
 
 	for method, want := range slowMethods {

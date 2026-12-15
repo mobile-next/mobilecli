@@ -33,6 +33,7 @@ final class JSONRPCDispatcher {
         registerHandler(ClipboardGetMethodHandler())
         registerHandler(ClipboardSetMethodHandler())
         registerHandler(DeviceSettingsApplyMethodHandler())
+        registerHandler(DeviceSettingsGetMethodHandler())
         registerHandler(VoiceOverSetMethodHandler())
         registerHandler(VoiceOverGetMethodHandler())
         registerHandler(VoiceOverSpeechMethodHandler())

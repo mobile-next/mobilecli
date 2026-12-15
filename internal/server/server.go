@@ -296,6 +296,10 @@ func extendedWriteDeadline(method string) (time.Duration, bool) {
 		return 35 * time.Second, true
 	case "device.dump.ui":
 		return 60 * time.Second, true
+	case "device.settings.apply":
+		// turning Password AutoFill off on iOS walks the Settings app, which
+		// takes up to half a minute on a real iPhone
+		return 2 * time.Minute, true
 	case "device.io.keyboard.status", "device.io.keyboard.hide":
 		// status can have to start the on-device agent; hide adds injecting the
 		// in-app agent and the wait for the keyboard to close
@@ -843,6 +847,8 @@ type DeviceSettingsApplyParams struct {
 	DeviceID   string  `json:"deviceId"`
 	Animations *string `json:"animations,omitempty"` // "on" or "off"
 	Appearance *string `json:"appearance,omitempty"` // "light" or "dark"
+	// PasswordAutoFill is "off". iOS and Android devices, simulators and emulators.
+	PasswordAutoFill *string `json:"passwordAutoFill,omitempty"`
 }
 
 type DeviceBootParams struct {
@@ -1221,13 +1227,14 @@ func handleSettingsApply(params json.RawMessage) (any, error) {
 
 	var settingsParams DeviceSettingsApplyParams
 	if err := json.Unmarshal(params, &settingsParams); err != nil {
-		return nil, fmt.Errorf("invalid parameters: %w. Expected fields: deviceId, animations, appearance", err)
+		return nil, fmt.Errorf("invalid parameters: %w. Expected fields: deviceId, animations, appearance, passwordAutoFill", err)
 	}
 
 	req := commands.ApplySettingsRequest{
-		DeviceID:   settingsParams.DeviceID,
-		Animations: settingsParams.Animations,
-		Appearance: settingsParams.Appearance,
+		DeviceID:         settingsParams.DeviceID,
+		Animations:       settingsParams.Animations,
+		Appearance:       settingsParams.Appearance,
+		PasswordAutoFill: settingsParams.PasswordAutoFill,
 	}
 
 	response := commands.ApplySettingsCommand(req)

@@ -1171,6 +1171,15 @@
             "type": "string",
             "enum": ["light", "dark"]
           }
+        },
+        {
+          "name": "passwordAutoFill",
+          "description": "Turn off Password AutoFill, the setting behind the \"Save Password?\" sheet. Reads the setting first and does nothing when it is already off. iOS devices and simulators: turns off the switch in the Settings app. Android: clears the autofill service",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "enum": ["off"]
+          }
         }
       ],
       "result": {

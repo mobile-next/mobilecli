@@ -1557,6 +1557,7 @@ Applies device-level settings. Only the settings provided are changed
 | `deviceId` | `string` | ✓ | ID of the target device |
 | `animations` | enum: `on, off` |  | Toggle system animations (Android only) |
 | `appearance` | enum: `light, dark` |  | System appearance |
+| `passwordAutoFill` | enum: `off` |  | Turn off Password AutoFill, the setting behind the "Save Password?" sheet. Reads the setting first and does nothing when it is already off. iOS devices and simulators: turns off the switch in the Settings app. Android: clears the autofill service |
 
 #### Response
 
@@ -1573,7 +1574,8 @@ Operation result
   "params": {
     "deviceId": "string",
     "animations": "on",
-    "appearance": "light"
+    "appearance": "light",
+    "passwordAutoFill": "off"
   },
   "id": 1
 }

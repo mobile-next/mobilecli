@@ -734,6 +734,17 @@ func (s SimulatorDevice) LongPress(x, y, duration int) error {
 	return s.deviceKitClient.LongPress(x, y, duration)
 }
 
+// IsPasswordAutoFillEnabled reports whether Password AutoFill is on
+func (s *SimulatorDevice) IsPasswordAutoFillEnabled() (bool, error) {
+	return s.deviceKitClient.IsPasswordAutoFillEnabled()
+}
+
+// DisablePasswordAutoFill turns Password AutoFill off in the Settings app,
+// and does nothing when it is already off
+func (s *SimulatorDevice) DisablePasswordAutoFill() error {
+	return disablePasswordAutoFill(s)
+}
+
 func (s SimulatorDevice) Swipe(x1, y1, x2, y2, duration int) error {
 	return s.deviceKitClient.Swipe(x1, y1, x2, y2, duration)
 }
@@ -1043,6 +1054,10 @@ func (s SimulatorDevice) DumpSource(_ DumpOptions) ([]ScreenElement, error) {
 	if elements, ok := s.tryDumpFlutterSource(); ok {
 		return elements, nil
 	}
+	return s.deviceKitClient.GetSourceElements()
+}
+
+func (s SimulatorDevice) accessibilityElements() ([]ScreenElement, error) {
 	return s.deviceKitClient.GetSourceElements()
 }
 

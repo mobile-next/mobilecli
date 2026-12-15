@@ -285,6 +285,13 @@ type AppearanceConfigurable interface {
 	SetAppearance(appearance string) error
 }
 
+// PasswordAutoFillDisabler is implemented by devices that can turn Password
+// AutoFill off, the setting behind the "Save Password?" sheet: iOS through
+// the Settings app, Android by clearing the autofill service.
+type PasswordAutoFillDisabler interface {
+	DisablePasswordAutoFill() error
+}
+
 // WebViewable is implemented by devices that support webview inspection and control.
 type WebViewable interface {
 	ListWebViews() ([]WebViewInfo, error)
