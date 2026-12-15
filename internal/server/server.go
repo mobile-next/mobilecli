@@ -294,6 +294,12 @@ func extendedWriteDeadline(method string) (time.Duration, bool) {
 		return 3 * time.Minute, true
 	case "device.screenrecord.stop":
 		return 35 * time.Second, true
+	case "device.io.picker.set":
+		// the deadline starts before the agent is started: a cold start can wait
+		// 20s for it (WaitForAgent), then the agent may step a long wheel row by
+		// row for up to 25s (devicekit.pickerTimeout), and the answer has to
+		// reach the caller
+		return 50 * time.Second, true
 	case "device.dump.ui":
 		return 60 * time.Second, true
 	case "device.io.keyboard.status", "device.io.keyboard.hide":
@@ -801,6 +807,46 @@ func handleIoFill(params json.RawMessage) (any, error) {
 	}
 
 	response := commands.FillCommand(req)
+	return okResult(response)
+}
+
+type IoPickerSetParams struct {
+	DeviceID string  `json:"deviceId"`
+	X        *int    `json:"x"`
+	Y        *int    `json:"y"`
+	Value    *string `json:"value"`
+}
+
+func handleIoPickerSet(params json.RawMessage) (any, error) {
+	if len(params) == 0 {
+		return nil, fmt.Errorf("'params' is required with fields: deviceId, x, y, value")
+	}
+
+	var ioPickerSetParams IoPickerSetParams
+	if err := json.Unmarshal(params, &ioPickerSetParams); err != nil {
+		return nil, fmt.Errorf("invalid parameters: %w. Expected fields: deviceId, x, y, value", err)
+	}
+
+	if ioPickerSetParams.DeviceID == "" {
+		return nil, fmt.Errorf("'deviceId' is required")
+	}
+
+	if ioPickerSetParams.X == nil || ioPickerSetParams.Y == nil {
+		return nil, fmt.Errorf("'x' and 'y' are required")
+	}
+
+	if ioPickerSetParams.Value == nil || *ioPickerSetParams.Value == "" {
+		return nil, fmt.Errorf("'value' is required")
+	}
+
+	req := commands.PickerSetRequest{
+		DeviceID: ioPickerSetParams.DeviceID,
+		X:        *ioPickerSetParams.X,
+		Y:        *ioPickerSetParams.Y,
+		Value:    *ioPickerSetParams.Value,
+	}
+
+	response := commands.PickerSetCommand(req)
 	return okResult(response)
 }
 
