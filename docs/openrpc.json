@@ -1394,7 +1394,7 @@
         },
         {
           "name": "provisioningProfile",
-          "description": "Path to a .mobileprovision file to use for re-signing. If not provided, a matching profile is auto-detected.",
+          "description": "Path to a .mobileprovision file to use for re-signing. If not provided, a matching profile is auto-detected on macOS.",
           "required": false,
           "schema": {
             "type": "string"
@@ -1402,7 +1402,23 @@
         },
         {
           "name": "signingIdentity",
-          "description": "Signing identity name or SHA-1 hash to use for re-signing. If not provided, a matching identity is auto-detected.",
+          "description": "Signing identity name or SHA-1 hash to use for re-signing. If not provided, a matching identity is auto-detected. macOS only.",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "p12",
+          "description": "Path to a .p12 file with the signing certificate and its private key. Required to re-sign on Linux and Windows, together with provisioningProfile. Not supported on macOS.",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "p12Password",
+          "description": "Password of the .p12 file",
           "required": false,
           "schema": {
             "type": "string"

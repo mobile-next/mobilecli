@@ -118,6 +118,8 @@ type InstallAppRequest struct {
 	ForceResign         bool   `json:"forceResign"`
 	ProvisioningProfile string `json:"provisioningProfile"`
 	SigningIdentity     string `json:"signingIdentity"`
+	P12                 string `json:"p12,omitempty"`
+	P12Password         string `json:"p12Password,omitempty"`
 }
 
 // InstallAppResult is returned on a successful install, including the app
@@ -151,7 +153,7 @@ func InstallAppCommand(req InstallAppRequest) *CommandResponse {
 			return NewErrorResponse(fmt.Errorf("--force-resign only works with real iOS devices"))
 		}
 
-		resignedPath, err := utils.ResignIPA(req.Path, targetDevice.ID(), req.ProvisioningProfile, req.SigningIdentity, utils.ResignOptions{})
+		resignedPath, err := utils.ResignIPA(req.Path, targetDevice.ID(), req.ProvisioningProfile, req.SigningIdentity, utils.ResignOptions{P12Path: req.P12, P12Password: req.P12Password})
 		if err != nil {
 			return NewErrorResponse(fmt.Errorf("failed to re-sign IPA: %w", err))
 		}

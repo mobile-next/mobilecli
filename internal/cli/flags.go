@@ -27,6 +27,7 @@ var (
 	// for agent install command
 	agentForce               bool
 	agentProvisioningProfile string
+	agentP12                 string
 
 	// for remote allocate command
 	fleetType     string

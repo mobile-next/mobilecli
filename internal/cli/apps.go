@@ -98,6 +98,7 @@ var (
 	forceResign         bool
 	provisioningProfile string
 	signingIdentity     string
+	appsP12             string
 )
 
 var appsInstallCmd = &cobra.Command{
@@ -112,6 +113,8 @@ var appsInstallCmd = &cobra.Command{
 			ForceResign:         forceResign,
 			ProvisioningProfile: absLocalPath(provisioningProfile),
 			SigningIdentity:     signingIdentity,
+			P12:                 absLocalPath(appsP12),
+			P12Password:         p12Password(appsP12),
 		}
 
 		return runViaDaemon("cli.apps.install", req)
@@ -232,7 +235,8 @@ func init() {
 	appsInstallCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to install app on")
 	appsInstallCmd.Flags().BoolVar(&forceResign, "force-resign", false, "Re-sign the IPA with a local provisioning profile before installing")
 	appsInstallCmd.Flags().StringVar(&provisioningProfile, "provisioning-profile", "", "Path to a .mobileprovision file to use for re-signing")
-	appsInstallCmd.Flags().StringVar(&signingIdentity, "signing-identity", "", "Signing identity name to use for re-signing")
+	appsInstallCmd.Flags().StringVar(&signingIdentity, "signing-identity", "", "Signing identity name to use for re-signing (macOS only)")
+	appsInstallCmd.Flags().StringVar(&appsP12, "p12", "", p12FlagUsage)
 	appsUninstallCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to uninstall app from")
 	appsClearCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to clear app data on")
 	appsForegroundCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to get foreground app from")
