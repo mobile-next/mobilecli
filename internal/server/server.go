@@ -892,6 +892,8 @@ type AppsInstallParams struct {
 	ForceResign         bool   `json:"forceResign,omitempty"`
 	ProvisioningProfile string `json:"provisioningProfile,omitempty"`
 	SigningIdentity     string `json:"signingIdentity,omitempty"`
+	P12                 string `json:"p12,omitempty"`
+	P12Password         string `json:"p12Password,omitempty"`
 }
 
 type AppsUninstallParams struct {
@@ -1403,6 +1405,8 @@ func handleAppsInstall(params json.RawMessage) (any, error) {
 		ForceResign:         p.ForceResign,
 		ProvisioningProfile: p.ProvisioningProfile,
 		SigningIdentity:     p.SigningIdentity,
+		P12:                 p.P12,
+		P12Password:         p.P12Password,
 	}
 
 	response := commands.InstallAppCommand(req)
