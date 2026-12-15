@@ -20,6 +20,9 @@ extension Logger {
 
 struct DumpUIRequest: Codable {
     let format: String?
+    // the status bar belongs to springboard and costs about as much to read as
+    // a whole app. Older clients don't send this and keep getting it
+    let statusBar: Bool?
 }
 
 private enum DumpUIFormat: String {
@@ -72,7 +75,8 @@ struct DumpUIMethodHandler: RPCMethodHandler {
             ) {
                 try getAppViewHierarchy(
                     foregroundApp: foregroundApp,
-                    excludeKeyboardElements: false
+                    excludeKeyboardElements: false,
+                    includeStatusBar: request.statusBar ?? true
                 )
             }
 
@@ -108,7 +112,8 @@ struct DumpUIMethodHandler: RPCMethodHandler {
 
     private func getAppViewHierarchy(
         foregroundApp: XCUIApplication,
-        excludeKeyboardElements: Bool
+        excludeKeyboardElements: Bool,
+        includeStatusBar: Bool
     ) throws -> AXElement {
         SystemPermissionManager.handleSystemPermissionAlertIfNeeded(foregroundApp: foregroundApp)
         var appHierarchy = try getHierarchyWithFallback(foregroundApp)
@@ -116,28 +121,47 @@ struct DumpUIMethodHandler: RPCMethodHandler {
         // springboard lives on the main display; an app on another display
         // (an unfolded foldable) has nothing to line up with it
         let isOnSecondaryDisplay = OrientationGeometry.secondaryDisplayID(of: foregroundApp) != nil
-        let springboardToInterface = isOnSecondaryDisplay ? nil : OrientationGeometry.springboardToInterface()
 
-        if foregroundApp.bundleID == "com.apple.springboard" {
-            appHierarchy = springboardAppInInterfaceSpace(appHierarchy, springboardToInterface)
+        // springboard owns the status bars and the device frame. Every query into
+        // it costs a snapshot of springboard (about 20 ms on a simulator), and
+        // asking for a status bar that isn't there (an iPhone in landscape) waits
+        // two seconds for it, so one snapshot answers all of it
+        let springboard = includeStatusBar
+            ? logger.measure(message: "Snapshot springboard") { try? springboardApplication.snapshot() }
+            : nil
+        var statusBars = springboard.map(statusBars(in:)) ?? []
+
+        // only springboard's own elements are laid out on the panel's axes
+        let isSpringboardInFront = foregroundApp.bundleID == "com.apple.springboard"
+        if !isOnSecondaryDisplay, isSpringboardInFront || !statusBars.isEmpty {
+            let springboardToInterface = OrientationGeometry.springboardToInterface(
+                springboardSize: springboard?.frame.size
+            )
+            if isSpringboardInFront {
+                appHierarchy = springboardAppInInterfaceSpace(appHierarchy, springboardToInterface)
+            }
+            statusBars = statusBars.map { inInterfaceSpace($0, springboardToInterface) }
         }
-
-        let statusBars = (logger.measure(message: "Fetch status bar hierarchy") {
-            fullStatusBars(springboardApplication)
-        } ?? []).map { inInterfaceSpace($0, springboardToInterface) }
 
         let safariWebViewHierarchy = logger.measure(message: "Fetch Safari WebView hierarchy") {
             getSafariWebViewHierarchy()
         }
 
-        let deviceFrame = springboardApplication.frame
+        let appFrame = appHierarchy.frame
+
+        // springboard's frame is the whole screen, turned whichever way springboard
+        // is. An app that fills the screen has nothing to shift, so without a
+        // springboard snapshot its frame isn't asked for
+        guard let deviceFrame = springboard?.frame
+            ?? (isOnSecondaryDisplay || fillsMainScreen(appFrame) ? nil : springboardApplication.frame) else {
+            return buildRootElement(app: appHierarchy, statusBars: statusBars, safari: safariWebViewHierarchy)
+        }
         let deviceAxFrame: AXFrame = [
             "X": Double(deviceFrame.minX),
             "Y": Double(deviceFrame.minY),
             "Width": Double(deviceFrame.width),
             "Height": Double(deviceFrame.height),
         ]
-        let appFrame = appHierarchy.frame
 
         // in landscape springboard stays portrait while the app is rotated;
         // the app frames are already in screen coordinates, don't shift them
@@ -154,6 +178,16 @@ struct DumpUIMethodHandler: RPCMethodHandler {
         }
 
         return buildRootElement(app: appHierarchy, statusBars: statusBars, safari: safariWebViewHierarchy)
+    }
+
+    private func fillsMainScreen(_ frame: AXFrame) -> Bool {
+        let screen = UIScreen.main.bounds.size
+        guard frame["X"] == 0, frame["Y"] == 0,
+              let width = frame["Width"], let height = frame["Height"] else {
+            return false
+        }
+        let (screenWidth, screenHeight) = (Double(screen.width), Double(screen.height))
+        return (width == screenWidth && height == screenHeight) || (width == screenHeight && height == screenWidth)
     }
 
     // springboard's application element already reports the rotated screen;
@@ -329,11 +363,19 @@ struct DumpUIMethodHandler: RPCMethodHandler {
         return try? elementHierarchy(xcuiElement: alert)
     }
 
-    private func fullStatusBars(_ element: XCUIApplication) -> [AXElement]? {
-        guard element.statusBars.firstMatch.exists else { return nil }
-        return try? element.statusBars.allElementsBoundByIndex.compactMap { statusBar in
-            try elementHierarchy(xcuiElement: statusBar)
+    // the status bars in a springboard snapshot, each as elementHierarchy would
+    // return it from a snapshot of its own
+    private func statusBars(in springboard: XCUIElementSnapshot) -> [AXElement] {
+        var found: [XCUIElementSnapshot] = []
+        func collect(_ snapshot: XCUIElementSnapshot) {
+            if snapshot.elementType == .statusBar {
+                found.append(snapshot)
+                return
+            }
+            snapshot.children.forEach(collect)
         }
+        collect(springboard)
+        return found.map(elementHierarchy(snapshot:))
     }
 
     private func getSafariWebViewHierarchy() -> AXElement? {
@@ -373,7 +415,10 @@ struct DumpUIMethodHandler: RPCMethodHandler {
     }
 
     private func elementHierarchy(xcuiElement: XCUIElement) throws -> AXElement {
-        let snapshot = try xcuiElement.snapshot()
+        elementHierarchy(snapshot: try xcuiElement.snapshot())
+    }
+
+    private func elementHierarchy(snapshot: XCUIElementSnapshot) -> AXElement {
         var hierarchy = AXElement(snapshot.dictionaryRepresentation)
         hierarchy.applyKeyboardFocus(from: snapshot)
         return hierarchy.resolvingNestedWindowOffsets()

@@ -1195,7 +1195,7 @@ func (d *IOSDevice) StartScreenCapture(config ScreenCaptureConfig) error {
 	return d.mjpegClient.StartScreenCapture(config.Format, config.OnData)
 }
 
-func (d *IOSDevice) DumpSource(_ DumpOptions) ([]ScreenElement, error) {
+func (d *IOSDevice) DumpSource(opts DumpOptions) ([]ScreenElement, error) {
 	// Flutter apps render into an opaque native view, so the accessibility dump
 	// misses typed/unlabeled/non-semantic widgets. When the foreground app is a
 	// Flutter app with a live Dart VM service, read its render tree instead. Any
@@ -1203,11 +1203,11 @@ func (d *IOSDevice) DumpSource(_ DumpOptions) ([]ScreenElement, error) {
 	if elements, ok := d.tryDumpFlutterSource(); ok {
 		return elements, nil
 	}
-	return d.deviceKitClient.GetSourceElements()
+	return d.deviceKitClient.GetSourceElements(devicekit.SourceOptions{StatusBar: opts.Full})
 }
 
-func (d *IOSDevice) DumpSourceRaw(_ DumpOptions) (any, error) {
-	return d.deviceKitClient.GetSourceRaw()
+func (d *IOSDevice) DumpSourceRaw(opts DumpOptions) (any, error) {
+	return d.deviceKitClient.GetSourceRaw(devicekit.SourceOptions{StatusBar: opts.Full})
 }
 
 func (d *IOSDevice) InstallApp(path string) error {
@@ -1320,7 +1320,7 @@ type DeviceKitInfo struct {
 // LLDB; on the devicekit app that attach succeeds, pauses the app, and takes
 // ~20s, longer than the whole picker timeout. the picker is never Flutter.
 func (d *IOSDevice) dumpBroadcastPickerElements() ([]ScreenElement, error) {
-	return d.deviceKitClient.GetSourceElements()
+	return d.deviceKitClient.GetSourceElements(devicekit.SourceOptions{})
 }
 
 // clickStartBroadcastButton polls for the "BroadcastUploadExtension" button, taps it,

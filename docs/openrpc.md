@@ -571,7 +571,7 @@ Dumps the UI hierarchy of the device screen
 |------|------|----------|-------------|
 | `deviceId` | `string` | ✓ | ID of the target device |
 | `format` | enum: `json, raw` |  | Output format (json or raw) |
-| `full` | `boolean` |  | Include additional elements normally left out, such as the on-screen keyboard and the Android status bar |
+| `full` | `boolean` |  | Include additional elements normally left out, such as the on-screen keyboard and the status bar |
 
 #### Response
 

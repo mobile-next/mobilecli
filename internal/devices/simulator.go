@@ -67,6 +67,8 @@ type Simulator struct {
 type SimulatorDevice struct {
 	Simulator
 	deviceKitClient *devicekit.DeviceKitClient
+	// host pid of the DeviceKit agent deviceKitClient talks to, 0 if not known
+	deviceKitPID int
 }
 
 // parseSimulatorVersion parses iOS version from simulator runtime string
@@ -564,6 +566,13 @@ func (s *SimulatorDevice) Shutdown() error {
 }
 
 func (s *SimulatorDevice) StartAgent(config StartAgentConfig) error {
+	// Every request comes through here. Finding the agent costs a scan of all
+	// host processes with their environment (~100 ms, more than a UI dump), so
+	// the agent found last time is used as long as it still runs and answers.
+	if s.isKnownAgentServing() {
+		return nil
+	}
+
 	if err := s.waitUntilBooted(config); err != nil {
 		return err
 	}
@@ -620,10 +629,22 @@ func (s *SimulatorDevice) waitUntilBooted(config StartAgentConfig) error {
 	return nil
 }
 
+// isKnownAgentServing reports whether the agent this device connected to
+// before still runs and answers. The process check keeps a port that another
+// simulator's agent took over from being mistaken for this one: the port is
+// only free for someone else once this agent's process is gone.
+func (s *SimulatorDevice) isKnownAgentServing() bool {
+	if s.deviceKitClient == nil || s.deviceKitPID == 0 || !utils.ProcessExists(s.deviceKitPID) {
+		return false
+	}
+	_, err := s.deviceKitClient.GetStatus()
+	return err == nil
+}
+
 // connectToRunningAgent reports whether an agent left running by an earlier
 // mobilecli (it keeps running on the simulator between runs) is now connected.
 func (s *SimulatorDevice) connectToRunningAgent() (bool, error) {
-	currentPort, err := s.getDeviceKitPort()
+	pid, currentPort, err := s.findDeviceKitAgent("DEVICEKIT_LISTEN_PORT")
 	if err != nil {
 		utils.Verbose("Failed to get existing agent port: %v", err)
 		return false, nil
@@ -632,6 +653,7 @@ func (s *SimulatorDevice) connectToRunningAgent() (bool, error) {
 	// reuse the existing client only if it points to the same port
 	if s.deviceKitClient != nil && s.deviceKitClient.Port() == currentPort {
 		if _, err := s.deviceKitClient.GetStatus(); err == nil {
+			s.deviceKitPID = pid
 			return true, nil
 		}
 	}
@@ -641,6 +663,7 @@ func (s *SimulatorDevice) connectToRunningAgent() (bool, error) {
 	// create new client or update with new port
 	s.deviceKitClient = devicekit.NewDeviceKitClient(fmt.Sprintf("localhost:%d", currentPort))
 	if _, err := s.deviceKitClient.GetStatus(); err == nil {
+		s.deviceKitPID = pid
 		return true, nil
 	}
 
@@ -1012,10 +1035,17 @@ func extractEnvValue(output, envVar string) (string, error) {
 }
 
 func (s *SimulatorDevice) getDeviceKitEnvPort(envVar string) (int, error) {
+	_, port, err := s.findDeviceKitAgent(envVar)
+	return port, err
+}
+
+// findDeviceKitAgent returns the host pid of this simulator's DeviceKit agent
+// and the port in its envVar.
+func (s *SimulatorDevice) findDeviceKitAgent(envVar string) (int, int, error) {
 	pid, processInfo, err := findDeviceKitProcessForDevice(s.UDID)
 	if err != nil {
 		utils.Verbose("Could not find DeviceKit agent process: %v", err)
-		return 0, err
+		return 0, 0, err
 	}
 
 	utils.Verbose("Found DeviceKit agent process PID=%d", pid)
@@ -1023,19 +1053,19 @@ func (s *SimulatorDevice) getDeviceKitEnvPort(envVar string) (int, error) {
 	portStr, err := extractEnvValue(processInfo, envVar)
 	if err != nil {
 		utils.Verbose("Could not extract %s from process info: %v", envVar, err)
-		return 0, err
+		return 0, 0, err
 	}
 
 	port, err := strconv.Atoi(portStr)
 	if err != nil {
-		return 0, fmt.Errorf("invalid %s value: %s", envVar, portStr)
+		return 0, 0, fmt.Errorf("invalid %s value: %s", envVar, portStr)
 	}
 
 	utils.Verbose("Extracted %s=%d from DeviceKit agent process", envVar, port)
-	return port, nil
+	return pid, port, nil
 }
 
-func (s SimulatorDevice) DumpSource(_ DumpOptions) ([]ScreenElement, error) {
+func (s SimulatorDevice) DumpSource(opts DumpOptions) ([]ScreenElement, error) {
 	// Flutter apps render into an opaque native view, so the accessibility dump
 	// misses typed/unlabeled/non-semantic widgets. When the foreground app is a
 	// Flutter app with a live Dart VM service, read its render tree instead. Any
@@ -1043,11 +1073,11 @@ func (s SimulatorDevice) DumpSource(_ DumpOptions) ([]ScreenElement, error) {
 	if elements, ok := s.tryDumpFlutterSource(); ok {
 		return elements, nil
 	}
-	return s.deviceKitClient.GetSourceElements()
+	return s.deviceKitClient.GetSourceElements(devicekit.SourceOptions{StatusBar: opts.Full})
 }
 
-func (s SimulatorDevice) DumpSourceRaw(_ DumpOptions) (any, error) {
-	return s.deviceKitClient.GetSourceRaw()
+func (s SimulatorDevice) DumpSourceRaw(opts DumpOptions) (any, error) {
+	return s.deviceKitClient.GetSourceRaw(devicekit.SourceOptions{StatusBar: opts.Full})
 }
 
 func (s *SimulatorDevice) getDeviceKitPort() (int, error) {

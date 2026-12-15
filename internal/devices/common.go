@@ -187,7 +187,8 @@ type LaunchOptions struct {
 
 // DumpOptions controls what a UI dump includes.
 type DumpOptions struct {
-	// Full includes windows normally left out, such as the on-screen keyboard.
+	// Full includes what is normally left out: the on-screen keyboard and
+	// System UI on Android, the status bar on iOS.
 	Full bool
 }
 

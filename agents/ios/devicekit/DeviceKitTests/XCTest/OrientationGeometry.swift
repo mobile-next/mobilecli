@@ -105,15 +105,17 @@ struct OrientationGeometry {
 
     // springboard lays its elements out, status bar included, on the panel's
     // portrait axes however the interface is turned, even when its own frame
-    // is landscape. nil when the interface is upright and there is nothing to undo
-    static func springboardToInterface() -> OrientationGeometry? {
+    // is landscape. nil when the interface is upright and there is nothing to undo.
+    // springboardSize spares asking springboard for its frame when the caller
+    // already has it
+    static func springboardToInterface(springboardSize: CGSize? = nil) -> OrientationGeometry? {
         let orientation = interfaceOrientation()
         let rotations: [UIDeviceOrientation] = [.landscapeLeft, .landscapeRight, .portraitUpsideDown]
         guard rotations.contains(orientation) else {
             return nil
         }
 
-        let size = XCUIApplication(bundleIdentifier: springboardBundleId).frame.size
+        let size = springboardSize ?? XCUIApplication(bundleIdentifier: springboardBundleId).frame.size
         guard size.width > 0, size.height > 0 else {
             return nil
         }
