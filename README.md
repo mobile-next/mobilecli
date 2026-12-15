@@ -606,6 +606,8 @@ wscat -c ws://localhost:12000/ws
 
 ### iOS Real Devices
 
+**Developer Mode** has to be on (Settings > Privacy & Security > Developer Mode). On iOS 17 and later, mobilecli also mounts Apple's developer disk image when the device has none, for example after a reboot. The image is downloaded once, and the computer has to be online to mount it.
+
 The on-device agent requires a valid development provisioning profile for your device and a corresponding signing certificate with its private key in your Mac's keychain:
 
 ```bash
