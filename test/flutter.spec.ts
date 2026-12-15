@@ -31,6 +31,10 @@ const BUTTON_KEY = 'key-only-button';
 // flutter tree knows that it is there
 const CHART_TYPE = 'CustomPaint';
 
+// a debug build compiles its code when it starts, which takes a slow device longer
+// than eventually() waits by default
+const FIRST_LAUNCH_TIMEOUT_MS = 60000;
+
 const UIAUTOMATOR_DUMP_FILE = '/sdcard/mobilecli-test-flutter.xml';
 
 const mobilecliBinary = path.join(__dirname, '..', 'mobilecli');
@@ -58,7 +62,7 @@ test.describe('Flutter app', () => {
 
 		mobilecli(['apps', 'install', artifactPath(demo), '--device', device.id]);
 		mobilecli(['apps', 'launch', demo.appId, '--device', device.id]);
-		await eventually(() => rawDump(device.id), 'the flutter app never appeared').toContain(BUTTON_TEXT);
+		await eventually(() => rawDump(device.id), 'the flutter app never appeared', FIRST_LAUNCH_TIMEOUT_MS).toContain(BUTTON_TEXT);
 	});
 
 	test.afterAll(() => {
@@ -118,7 +122,7 @@ function rawDump(deviceId: string): string {
 function uiautomatorDump(serial: string): string {
 	// uiautomator is killed while the device server of mobilecli is running, and
 	// the server goes away with the daemon
-	mobilecli(['daemon', 'stop']);
+	execFileSync(mobilecliBinary, ['daemon', 'stop'], {env: coverageEnv()});
 	try {
 		const dump = adbShell(serial, `uiautomator dump ${UIAUTOMATOR_DUMP_FILE} && cat ${UIAUTOMATOR_DUMP_FILE}`);
 		expect(dump.ok, dump.output).toBe(true);
