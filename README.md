@@ -615,6 +615,17 @@ mobilecli agent install --device <device-id> \
   --provisioning-profile "/path/to/profile.mobileprovision"
 ```
 
+On Linux and Windows there is no keychain, so pass the certificate and its private key as a `.p12` file. Its password is read from `MOBILECLI_P12_PASSWORD`:
+
+```bash
+export MOBILECLI_P12_PASSWORD=...   # PowerShell: $env:MOBILECLI_P12_PASSWORD = "..."
+mobilecli agent install --device <device-id> \
+  --provisioning-profile "/path/to/profile.mobileprovision" \
+  --p12 "/path/to/certificate.p12"
+```
+
+The profile must include both the certificate and the device. `apps install --force-resign` takes the same options. `--p12` is not supported on macOS.
+
 Wildcard profiles (`TEAMID.*`) keep the agent's default bundle ID. Explicit App ID profiles (e.g. Xcode-managed) are supported too: the agent is renamed to the profile's bundle ID, which must end with `com.mobilenext.devicekit-iosUITests.xctrunner`.
 
 ## Development 👩‍💻

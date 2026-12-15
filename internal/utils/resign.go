@@ -20,6 +20,7 @@ type provisioningProfile struct {
 	Name                  string       `plist:"Name"`
 	TeamIdentifier        []string     `plist:"TeamIdentifier"`
 	ProvisionedDevices    []string     `plist:"ProvisionedDevices"`
+	ProvisionsAllDevices  bool         `plist:"ProvisionsAllDevices"`
 	DeveloperCertificates [][]byte     `plist:"DeveloperCertificates"`
 	Entitlements          entitlements `plist:"Entitlements"`
 	ExpirationDate        time.Time    `plist:"ExpirationDate"`
@@ -35,11 +36,21 @@ type ResignOptions struct {
 	// RequiredBundleIDSuffix, when set, renames the app to the profile's bundle ID,
 	// which must end with this suffix. Empty keeps the IPA's original bundle ID.
 	RequiredBundleIDSuffix string
+
+	// P12Path is the .p12 file with the signing certificate and its private key, and
+	// P12Password its password. Required on Linux and Windows, refused on macOS, where
+	// the certificate comes from the keychain.
+	P12Path     string
+	P12Password string
 }
 
 // ResignIPA re-signs an IPA file so it can be installed on a specific device.
 // it returns the path to a new temporary IPA file that should be cleaned up by the caller.
 func ResignIPA(ipaPath, deviceUDID, profileOverride, identityOverride string, opts ResignOptions) (string, error) {
+	if err := checkResignOptions(profileOverride, identityOverride, opts); err != nil {
+		return "", err
+	}
+
 	tempDir, err := os.MkdirTemp("", "resign_")
 	if err != nil {
 		return "", fmt.Errorf("failed to create temp directory: %w", err)
@@ -84,11 +95,10 @@ func ResignIPA(ipaPath, deviceUDID, profileOverride, identityOverride string, op
 		return "", err
 	}
 
-	identity, err := resolveSigningIdentity(identityOverride, profile)
+	sign, err := newSignFunc(profile, deviceUDID, identityOverride, opts)
 	if err != nil {
 		return "", err
 	}
-	Verbose("Using signing identity: %s", identity)
 
 	// a wildcard profile never renames the app, so bundleID is still the one being signed
 	entitlementsPath, err := writeEntitlementsPlist(profile, bundleID)
@@ -103,34 +113,55 @@ func ResignIPA(ipaPath, deviceUDID, profileOverride, identityOverride string, op
 		return "", fmt.Errorf("failed to copy provisioning profile: %w", err)
 	}
 
-	if err = signAppBundle(appPath, identity, profile, entitlementsPath); err != nil {
+	if err = signAppBundle(appPath, sign, profile, entitlementsPath); err != nil {
 		return "", err
 	}
 
 	return repackageIPA(tempDir)
 }
 
+// newSignFunc picks how to sign: Apple's codesign with a keychain identity on macOS,
+// go-codesign with a .p12 file everywhere else.
+func newSignFunc(profile *provisioningProfile, deviceUDID, identityOverride string, opts ResignOptions) (signFunc, error) {
+	if !useAppleTools {
+		signer, err := newNativeSigner(profile, deviceUDID, opts)
+		if err != nil {
+			return nil, err
+		}
+		return signer.sign, nil
+	}
+
+	identity, err := resolveSigningIdentity(identityOverride, profile)
+	if err != nil {
+		return nil, err
+	}
+	Verbose("Using signing identity: %s", identity)
+	return func(path, entitlementsPath string) error {
+		return codesign(path, identity, entitlementsPath)
+	}, nil
+}
+
 // signAppBundle signs inside out: frameworks, then plugins, then the app itself.
-func signAppBundle(appPath, identity string, profile *provisioningProfile, entitlementsPath string) error {
-	if err := signFrameworks(appPath, identity); err != nil {
+func signAppBundle(appPath string, sign signFunc, profile *provisioningProfile, entitlementsPath string) error {
+	if err := signFrameworks(appPath, sign); err != nil {
 		return err
 	}
-	if err := signPlugins(appPath, identity, profile, entitlementsPath); err != nil {
+	if err := signPlugins(appPath, sign, profile, entitlementsPath); err != nil {
 		return err
 	}
-	if err := signLooseDylibs(appPath, identity); err != nil {
+	if err := signLooseDylibs(appPath, sign); err != nil {
 		return err
 	}
 
 	Verbose("Signing main app bundle")
-	if err := codesign(appPath, identity, entitlementsPath); err != nil {
+	if err := sign(appPath, entitlementsPath); err != nil {
 		return fmt.Errorf("failed to sign app bundle: %w", err)
 	}
 	return nil
 }
 
 // signFrameworks re-signs embedded frameworks; an app without a Frameworks dir has none.
-func signFrameworks(appPath, identity string) error {
+func signFrameworks(appPath string, sign signFunc) error {
 	frameworksDir := filepath.Join(appPath, "Frameworks")
 	entries, err := os.ReadDir(frameworksDir)
 	if os.IsNotExist(err) {
@@ -144,7 +175,7 @@ func signFrameworks(appPath, identity string) error {
 			continue
 		}
 		Verbose("Signing framework: %s", entry.Name())
-		if err := codesign(filepath.Join(frameworksDir, entry.Name()), identity, ""); err != nil {
+		if err := sign(filepath.Join(frameworksDir, entry.Name()), ""); err != nil {
 			return fmt.Errorf("failed to sign framework %s: %w", entry.Name(), err)
 		}
 	}
@@ -152,7 +183,7 @@ func signFrameworks(appPath, identity string) error {
 }
 
 // signPlugins re-signs app extensions and xctest bundles; an app without a PlugIns dir has none.
-func signPlugins(appPath, identity string, profile *provisioningProfile, appEntitlementsPath string) error {
+func signPlugins(appPath string, sign signFunc, profile *provisioningProfile, appEntitlementsPath string) error {
 	pluginsDir := filepath.Join(appPath, "PlugIns")
 	entries, err := os.ReadDir(pluginsDir)
 	if os.IsNotExist(err) {
@@ -166,7 +197,7 @@ func signPlugins(appPath, identity string, profile *provisioningProfile, appEnti
 			continue
 		}
 		pluginPath := filepath.Join(pluginsDir, entry.Name())
-		if err := signLooseDylibs(pluginPath, identity); err != nil {
+		if err := signLooseDylibs(pluginPath, sign); err != nil {
 			return err
 		}
 		entitlementsPath, removeEntitlements, err := pluginEntitlements(profile, pluginPath, appEntitlementsPath)
@@ -174,7 +205,7 @@ func signPlugins(appPath, identity string, profile *provisioningProfile, appEnti
 			return err
 		}
 		Verbose("Signing plugin: %s", entry.Name())
-		err = codesign(pluginPath, identity, entitlementsPath)
+		err = sign(pluginPath, entitlementsPath)
 		removeEntitlements()
 		if err != nil {
 			return fmt.Errorf("failed to sign plugin %s: %w", entry.Name(), err)
@@ -213,6 +244,14 @@ func repackageIPA(tempDir string) (string, error) {
 	_ = os.Remove(outputPath)
 
 	Verbose("Repackaging IPA to %s", outputPath)
+	if !useAppleTools {
+		if err := zipPayload(tempDir, outputPath); err != nil {
+			_ = os.Remove(outputPath)
+			return "", fmt.Errorf("failed to repackage IPA: %w", err)
+		}
+		return outputPath, nil
+	}
+
 	cmd := exec.CommandContext(context.Background(), "zip", "-qr", outputPath, "Payload")
 	cmd.Dir = tempDir
 	output, err := cmd.CombinedOutput()
@@ -244,14 +283,14 @@ func looseDylibs(bundlePath string) ([]string, error) {
 
 // signLooseDylibs must run before the bundle itself is signed: code is signed
 // inside-out, and the bundle's seal covers these files.
-func signLooseDylibs(bundlePath, identity string) error {
+func signLooseDylibs(bundlePath string, sign signFunc) error {
 	dylibs, err := looseDylibs(bundlePath)
 	if err != nil {
 		return err
 	}
 	for _, dylib := range dylibs {
 		Verbose("Signing dylib: %s", filepath.Base(dylib))
-		if err := codesign(dylib, identity, ""); err != nil {
+		if err := sign(dylib, ""); err != nil {
 			return fmt.Errorf("failed to sign dylib %s: %w", filepath.Base(dylib), err)
 		}
 	}
@@ -320,6 +359,10 @@ func readBundleID(appPath string) (string, error) {
 }
 
 func decodeProvisioningProfile(profilePath string) (*provisioningProfile, error) {
+	if !useAppleTools {
+		return decodeProvisioningProfileNative(profilePath)
+	}
+
 	cmd := exec.CommandContext(context.Background(), "openssl", "smime", "-inform", "DER", "-verify", "-noverify", "-in", profilePath)
 	output, err := cmd.Output()
 	if err != nil {
@@ -723,12 +766,9 @@ func configureBundleID(appPath string, profile *provisioningProfile, originalBun
 	if opts.RequiredBundleIDSuffix == "" {
 		return nil
 	}
-	bundleID, err := bundleIDFromProfile(profile, originalBundleID)
+	bundleID, err := requiredBundleID(profile, originalBundleID, opts)
 	if err != nil {
 		return err
-	}
-	if !strings.HasSuffix(bundleID, opts.RequiredBundleIDSuffix) {
-		return fmt.Errorf("profile bundle ID %q must end with %q", bundleID, opts.RequiredBundleIDSuffix)
 	}
 	if bundleID == originalBundleID {
 		return nil
@@ -738,6 +778,19 @@ func configureBundleID(appPath string, profile *provisioningProfile, originalBun
 	}
 	Verbose("Changed bundle ID from %s to %s", originalBundleID, bundleID)
 	return nil
+}
+
+// requiredBundleID returns the bundle ID the profile gives the app, which has to end with
+// the required suffix.
+func requiredBundleID(profile *provisioningProfile, originalBundleID string, opts ResignOptions) (string, error) {
+	bundleID, err := bundleIDFromProfile(profile, originalBundleID)
+	if err != nil {
+		return "", err
+	}
+	if !strings.HasSuffix(bundleID, opts.RequiredBundleIDSuffix) {
+		return "", fmt.Errorf("profile bundle ID %q must end with %q", bundleID, opts.RequiredBundleIDSuffix)
+	}
+	return bundleID, nil
 }
 
 // rewriteBundleID replaces CFBundleIdentifier in the main app Info.plist while

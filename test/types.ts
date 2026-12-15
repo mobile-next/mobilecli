@@ -62,6 +62,8 @@ export interface InstalledApp {
 	appName: string;
 	version: string;
 	versionCode: string;
+	// ios only: CFBundleExecutable, the process name in `device logs`
+	executable?: string;
 }
 
 export interface AppsListResponse {

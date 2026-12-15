@@ -162,6 +162,9 @@ AGENT:
   # Install on a real iOS device (requires provisioning profile)
   mobilecli agent install --device <device-id> --provisioning-profile /path/to/profile.mobileprovision
 
+  # Same on Linux and Windows, with the .p12 password in $MOBILECLI_P12_PASSWORD
+  mobilecli agent install --device <device-id> --provisioning-profile /path/to/profile.mobileprovision --p12 /path/to/certificate.p12
+
 REMOTE DEVICES:
   # Allocate a remote iOS device
   mobilecli remote allocate --platform ios --version ">=18" --name "iPhone*" --wait

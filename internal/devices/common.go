@@ -571,6 +571,10 @@ type InstalledAppInfo struct {
 	Version     string `json:"version,omitempty"`
 	// VersionCode is the build identifier: CFBundleVersion on iOS, versionCode on Android.
 	VersionCode string `json:"versionCode,omitempty"`
+	// Executable is the app's main executable name (CFBundleExecutable), iOS only.
+	// It is the process name in `device logs`, and it often differs from AppName
+	// (a Flutter app's executable is always "Runner").
+	Executable string `json:"executable,omitempty"`
 }
 
 // ForegroundAppInfo represents information about the currently foreground application

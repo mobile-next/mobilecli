@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -980,15 +981,21 @@ func (d *IOSDevice) ListApps(onlyLaunchable bool) ([]InstalledAppInfo, error) {
 
 	var apps []InstalledAppInfo
 	for _, app := range response {
-		apps = append(apps, InstalledAppInfo{
-			PackageName: app.CFBundleIdentifier(),
-			AppName:     app.CFBundleName(),
-			Version:     app.CFBundleShortVersionString(),
-			VersionCode: stringValue(app[installationproxy.CFBundleVersion]),
-		})
+		apps = append(apps, installedAppFromProxy(app))
 	}
 
 	return apps, nil
+}
+
+// installedAppFromProxy maps an installation_proxy entry to the `apps list` shape.
+func installedAppFromProxy(app installationproxy.AppInfo) InstalledAppInfo {
+	return InstalledAppInfo{
+		PackageName: app.CFBundleIdentifier(),
+		AppName:     app.CFBundleName(),
+		Version:     app.CFBundleShortVersionString(),
+		VersionCode: stringValue(app[installationproxy.CFBundleVersion]),
+		Executable:  app.CFBundleExecutable(),
+	}
 }
 
 func (d *IOSDevice) GetForegroundApp() (*ForegroundAppInfo, error) {
@@ -1356,7 +1363,7 @@ func (d *IOSDevice) clickStartBroadcastButton() error {
 	// the dump can error or catch the app before it rendered, and skipping the record
 	// tap then means the picker never opens and the old wait loop timed out.
 	// the timeout covers the app launch too, which used to have its own 5s foreground wait
-	broadcastExtensionButton, err := d.waitForPickerButton("BroadcastUploadExtension", 15*time.Second, d.tapRecordButtonIfVisible)
+	broadcastExtensionButton, err := d.waitForPickerButton([]string{"BroadcastUploadExtension"}, 15*time.Second, d.tapRecordButtonIfVisible)
 	if err != nil {
 		return err
 	}
@@ -1364,16 +1371,21 @@ func (d *IOSDevice) clickStartBroadcastButton() error {
 		return err
 	}
 
-	startBroadcastButton, err := d.waitForPickerButton("Start Broadcast", 10*time.Second, nil)
+	startBroadcastButton, err := d.waitForPickerButton(startBroadcastButtonNames, 10*time.Second, nil)
 	if err != nil {
 		return err
 	}
 	return d.tapCenter(startBroadcastButton, "Start Broadcast")
 }
 
-// waitForPickerButton polls the broadcast picker until an element named name
+// startBroadcastButtonNames are the names of the button that starts the broadcast: iOS 27
+// renamed it.
+var startBroadcastButtonNames = []string{"Start Broadcast", "Start Sharing"}
+
+// waitForPickerButton polls the broadcast picker until an element with one of the names
 // shows up. whileWaiting, when set, runs on every tick the button is still missing.
-func (d *IOSDevice) waitForPickerButton(name string, wait time.Duration, whileWaiting func([]ScreenElement) error) (*ScreenElement, error) {
+func (d *IOSDevice) waitForPickerButton(names []string, wait time.Duration, whileWaiting func([]ScreenElement) error) (*ScreenElement, error) {
+	name := strings.Join(names, " or ")
 	utils.Verbose("Waiting for %s button to appear...", name)
 	timeout := time.After(wait)
 	ticker := time.NewTicker(100 * time.Millisecond)
@@ -1397,11 +1409,9 @@ func (d *IOSDevice) waitForPickerButton(name string, wait time.Duration, whileWa
 			elements = flattenElements(elements)
 			lastElements = elements
 
-			for i := range elements {
-				if elements[i].Name != nil && *elements[i].Name == name {
-					utils.Verbose("%s button found", name)
-					return &elements[i], nil
-				}
+			if button := findElementNamed(elements, names); button != nil {
+				utils.Verbose("%s button found", *button.Name)
+				return button, nil
 			}
 
 			if whileWaiting == nil {
@@ -1412,6 +1422,16 @@ func (d *IOSDevice) waitForPickerButton(name string, wait time.Duration, whileWa
 			}
 		}
 	}
+}
+
+// findElementNamed returns the first element with one of the names, or nil.
+func findElementNamed(elements []ScreenElement, names []string) *ScreenElement {
+	for i := range elements {
+		if elements[i].Name != nil && slices.Contains(names, *elements[i].Name) {
+			return &elements[i]
+		}
+	}
+	return nil
 }
 
 // tapRecordButtonIfVisible opens the picker: it taps the app's record button

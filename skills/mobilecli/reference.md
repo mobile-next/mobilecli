@@ -349,7 +349,7 @@ wscat -c ws://localhost:12000/ws
   # Install the agent (real iOS devices require a provisioning profile)
   mobilecli agent install --device <device-id> --provisioning-profile /path/to/profile.mobileprovision
   ```
-  A valid Apple Provisioning Profile and signing identity must be present on the host to code-sign the agent.
+  A valid Apple Provisioning Profile and signing identity must be present on the host to code-sign the agent. On Linux and Windows pass the identity with `--p12 /path/to/certificate.p12` and its password in `MOBILECLI_P12_PASSWORD`.
 
 ### Android Real Devices & Emulators
 - **ADB Access**: Ensure the device has "USB Debugging" enabled.
