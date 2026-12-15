@@ -478,6 +478,19 @@ func (d *IOSDevice) startTunnel() error {
 	return d.waitForTunnelReady()
 }
 
+// ensureDeveloperServices makes sure the services of the developer disk image are there.
+// Before iOS 17 the image depends on the iOS version and is left to Xcode.
+func (d *IOSDevice) ensureDeveloperServices(onMount func()) error {
+	if !d.requiresTunnel() {
+		return nil
+	}
+	device, err := ios.GetDevice(d.Udid)
+	if err != nil {
+		return fmt.Errorf("device not found: %s: %w", d.Udid, err)
+	}
+	return ios.EnsureDeveloperImage(device, onMount)
+}
+
 func (d *IOSDevice) StartAgent(config StartAgentConfig) error {
 	// register cleanup hook for this device
 	if config.Hook != nil {
@@ -596,9 +609,14 @@ func (d *IOSDevice) ensureDeviceKitAgentForwarder() error {
 
 // launchAgent launches the agent using testmanagerd and waits for it to answer.
 func (d *IOSDevice) launchAgent(agentBundleId string, config StartAgentConfig) error {
+	err := d.ensureDeveloperServices(func() { config.reportProgress("Mounting developer disk image") })
+	if err != nil {
+		return err
+	}
+
 	config.reportProgress("Launching agent")
 
-	err := d.LaunchTestRunner(agentBundleId, agentBundleId, "devicekit-iosUITests.xctest")
+	err = d.LaunchTestRunner(agentBundleId, agentBundleId, "devicekit-iosUITests.xctest")
 	if err != nil {
 		return fmt.Errorf("failed to launch agent: %w", err)
 	}
@@ -784,8 +802,13 @@ func (d *IOSDevice) LaunchApp(bundleID string, launchOpts LaunchOptions) error {
 
 	log.SetLevel(log.WarnLevel)
 
+	err := d.ensureDeveloperServices(func() { utils.Verbose("mounting developer disk image") })
+	if err != nil {
+		return err
+	}
+
 	// ensure tunnel is running for iOS 17+
-	err := d.startTunnel()
+	err = d.startTunnel()
 	if err != nil {
 		return fmt.Errorf("failed to start tunnel: %w", err)
 	}
