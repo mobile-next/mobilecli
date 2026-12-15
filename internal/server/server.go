@@ -295,9 +295,11 @@ func extendedWriteDeadline(method string) (time.Duration, bool) {
 	case "device.screenrecord.stop":
 		return 35 * time.Second, true
 	case "device.io.picker":
-		// the agent may step a long wheel row by row for up to 25s
-		// (devicekit.pickerTimeout), and the answer has to reach the caller
-		return 35 * time.Second, true
+		// the deadline starts before the agent is started: a cold start can wait
+		// 20s for it (WaitForAgent), then the agent may step a long wheel row by
+		// row for up to 25s (devicekit.pickerTimeout), and the answer has to
+		// reach the caller
+		return 50 * time.Second, true
 	case "device.dump.ui":
 		return 60 * time.Second, true
 	case "device.io.keyboard.status", "device.io.keyboard.hide":
