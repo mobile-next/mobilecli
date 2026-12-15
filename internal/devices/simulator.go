@@ -633,17 +633,11 @@ func (s *SimulatorDevice) waitUntilBooted(config StartAgentConfig) error {
 // simulator's agent took over from being mistaken for this one: the port is
 // only free for someone else once this agent's process is gone.
 func (s *SimulatorDevice) isKnownAgentServing() bool {
-	if s.deviceKitClient == nil || s.deviceKitPID == 0 || !isProcessRunning(s.deviceKitPID) {
+	if s.deviceKitClient == nil || s.deviceKitPID == 0 || !utils.ProcessExists(s.deviceKitPID) {
 		return false
 	}
 	_, err := s.deviceKitClient.GetStatus()
 	return err == nil
-}
-
-// isProcessRunning reports whether a host process with this pid exists.
-func isProcessRunning(pid int) bool {
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
 // connectToRunningAgent reports whether an agent left running by an earlier

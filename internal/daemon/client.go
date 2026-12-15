@@ -9,6 +9,8 @@ import (
 	"net"
 	"os"
 	"time"
+
+	"github.com/mobile-next/mobilecli/internal/utils"
 )
 
 // ErrNotRunning is returned when no daemon is listening on the socket.
@@ -161,7 +163,7 @@ func Shutdown() error {
 	if info.PID == 0 || info.PID == os.Getpid() {
 		return nil
 	}
-	return pollUntil(ShutdownGrace, func() bool { return !processExists(info.PID) }, "daemon process did not exit")
+	return pollUntil(ShutdownGrace, func() bool { return !utils.ProcessExists(info.PID) }, "daemon process did not exit")
 }
 
 // WaitForSocket polls until something accepts connections on the socket.
