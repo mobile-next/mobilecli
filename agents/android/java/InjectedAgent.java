@@ -21,12 +21,29 @@ public class InjectedAgent implements JsonRpcSocketServer.Dispatcher {
 
 	private static void startRpcServer() {
 		String socket = "mobilecli." + AndroidBridge.getPackageName();
-		new JsonRpcSocketServer(socket, new InjectedAgent()).startDaemon();
+		new JsonRpcSocketServer(socket, new InjectedAgent(), true).startDaemon();
 	}
 
 	@Override
 	public Object dispatch(String method, JSONObject params) throws Exception {
 		switch (method) {
+			case "network.enable":
+				return Network.enable(params);
+
+			case "network.poll":
+				return Network.poll(params);
+
+			case "network.continue":
+				return Network.continueRequest(params);
+
+			case "network.fulfill":
+				return Network.fulfill(params);
+
+			case "network.abort":
+				return Network.abort(params);
+
+			case "network.disable":
+				return Network.disable(params);
 
 			case "device.dump.ui":
 				return WebViews.dumpUi();

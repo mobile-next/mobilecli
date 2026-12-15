@@ -36,3 +36,13 @@ function readOrFailure<T>(read: () => T): T | FailedRead {
 export function eventually<T>(read: () => T, message: string) {
 	return expect.poll(() => readOrFailure(read), {...POLL_OPTIONS, message});
 }
+
+// eventually, for a read that waits on the network (a page load on a real
+// device): keeps retrying once a second for up to `seconds`.
+export function eventuallyWithin<T>(seconds: number, read: () => T, message: string) {
+	return expect.poll(() => readOrFailure(read), {
+		timeout: seconds * INTERVAL_MS,
+		intervals: new Array(seconds).fill(INTERVAL_MS),
+		message,
+	});
+}

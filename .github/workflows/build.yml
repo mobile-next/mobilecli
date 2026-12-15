@@ -301,7 +301,7 @@ jobs:
 
   e2e_test:
     runs-on: self-hosted
-    timeout-minutes: 10
+    timeout-minutes: 20
     needs: [build, build_devicekit]
 
     steps:
