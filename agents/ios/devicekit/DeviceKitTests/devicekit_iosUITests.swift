@@ -46,6 +46,7 @@ final class DeviceKitUITests: XCTestCase {
 
     @MainActor
     func testRunAutomation() async throws {
+        Self.limitAccessibilityWait()
         let server = XCTestServer()
         DeviceKitUITests.logger.info("Will start WebSocket JSON-RPC server")
         do {
@@ -55,6 +56,25 @@ final class DeviceKitUITests: XCTestCase {
             // never started fails the test run instead of reporting it as passed.
             DeviceKitUITests.logger.error("Server failed: \(error)")
             super.record(XCTIssue(type: .thrownError, compactDescription: "Server failed: \(error)"))
+        }
+    }
+
+    // An app whose main thread never settles (a full-screen video that keeps
+    // playing) never answers an accessibility snapshot. XCTest then waits for
+    // its default timeout, over a minute, and every request queues behind it,
+    // touches and screenshots included. Give up after this long instead: the
+    // snapshot fails with "Timed out while evaluating UI query" and the runner
+    // answers the next request.
+    private static let accessibilityTimeout: Double = 10
+
+    private static func limitAccessibilityWait() {
+        let client = AXClientProxy.sharedClient()
+        let previous = client.axTimeout()
+        do {
+            try client.setAXTimeout(accessibilityTimeout)
+            logger.notice("Accessibility timeout set to \(accessibilityTimeout) s, was \(previous) s")
+        } catch {
+            logger.error("Accessibility timeout not set, stays \(previous) s: \(error.localizedDescription)")
         }
     }
 

@@ -103,6 +103,24 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable NSString *)labelForProcessIdentifier:(int)pid
     NS_SWIFT_NAME(label(forProcessIdentifier:));
 
+/**
+ * How long, in seconds, XCTest waits for an application to answer an
+ * accessibility request (a snapshot, a query) before it gives up.
+ */
+- (double)axTimeout;
+
+/**
+ * Sets how long XCTest waits for an application to answer an accessibility
+ * request. An application whose main thread never settles (for example while
+ * a full-screen video keeps playing) never answers, and the request holds the
+ * runner for this long.
+ *
+ * @param timeout The timeout in seconds.
+ * @param error Set when the timeout could not be set.
+ * @return YES when the timeout was set.
+ */
+- (BOOL)setAXTimeout:(double)timeout error:(NSError **)error;
+
 @end
 
 NS_ASSUME_NONNULL_END

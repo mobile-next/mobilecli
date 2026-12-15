@@ -221,4 +221,22 @@ static NSString *const AXLabelAttributeName = @"XC_kAXXCAttributeLabel";
     return nil;
 }
 
+#pragma mark - Accessibility Timeout
+
+- (double)axTimeout {
+    return [AXClient respondsToSelector:@selector(AXTimeout)] ? [AXClient AXTimeout] : -1;
+}
+
+- (BOOL)setAXTimeout:(double)timeout error:(NSError **)error {
+    if (![AXClient respondsToSelector:@selector(_setAXTimeout:error:)]) {
+        if (error) {
+            *error = [NSError errorWithDomain:@"com.mobilenext.devicekit"
+                                         code:1
+                                     userInfo:@{NSLocalizedDescriptionKey: @"XCAXClient_iOS has no _setAXTimeout:error:"}];
+        }
+        return NO;
+    }
+    return [AXClient _setAXTimeout:timeout error:error];
+}
+
 @end
