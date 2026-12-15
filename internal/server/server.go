@@ -326,7 +326,7 @@ func handleJSONRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	utils.Info("Request ID: %v, Method: %s, Params: %s", req.ID, req.Method, string(req.Params))
+	utils.Info("Request ID: %v, Method: %s, Params: %s", req.ID, req.Method, paramsForLog(req.Params))
 
 	var result any
 	var err error
