@@ -43,8 +43,8 @@ func TestExtendedWriteDeadlineForEveryWebViewMethod(t *testing.T) {
 			continue
 		}
 		found++
-		if got, ok := extendedWriteDeadline(method); !ok || got != 30*time.Second {
-			t.Errorf("%s: expected deadline 30s, got %s (extended=%t)", method, got, ok)
+		if got, ok := extendedWriteDeadline(method); !ok || got != 60*time.Second {
+			t.Errorf("%s: expected deadline 60s, got %s (extended=%t)", method, got, ok)
 		}
 	}
 	if found == 0 {

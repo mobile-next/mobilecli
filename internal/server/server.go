@@ -302,8 +302,9 @@ func extendedWriteDeadline(method string) (time.Duration, bool) {
 		return 60 * time.Second, true
 	}
 	if strings.HasPrefix(method, "device.webview.") {
-		// the first call can have to inject the in-app agent
-		return 30 * time.Second, true
+		// the first call can have to start the on-device agent (up to 20s) and inject
+		// the in-app one, and waitForLoadState waits up to 30s on the device
+		return 60 * time.Second, true
 	}
 	return 0, false
 }
