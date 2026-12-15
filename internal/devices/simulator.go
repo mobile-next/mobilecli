@@ -41,6 +41,7 @@ type AppInfo struct {
 	CFBundleIdentifier  string `json:"CFBundleIdentifier"`
 	CFBundleDisplayName string `json:"CFBundleDisplayName"`
 	CFBundleVersion     string `json:"CFBundleVersion"`
+	CFBundleExecutable  string `json:"CFBundleExecutable"`
 	Path                string `json:"Path"`
 }
 
@@ -783,6 +784,7 @@ func (s *SimulatorDevice) ListApps(onlyLaunchable bool) ([]InstalledAppInfo, err
 			AppName:     app.CFBundleDisplayName,
 			Version:     version,
 			VersionCode: app.CFBundleVersion,
+			Executable:  app.CFBundleExecutable,
 		})
 	}
 

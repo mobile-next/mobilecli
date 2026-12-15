@@ -949,15 +949,21 @@ func (d *IOSDevice) ListApps(onlyLaunchable bool) ([]InstalledAppInfo, error) {
 
 	var apps []InstalledAppInfo
 	for _, app := range response {
-		apps = append(apps, InstalledAppInfo{
-			PackageName: app.CFBundleIdentifier(),
-			AppName:     app.CFBundleName(),
-			Version:     app.CFBundleShortVersionString(),
-			VersionCode: stringValue(app[installationproxy.CFBundleVersion]),
-		})
+		apps = append(apps, installedAppFromProxy(app))
 	}
 
 	return apps, nil
+}
+
+// installedAppFromProxy maps an installation_proxy entry to the `apps list` shape.
+func installedAppFromProxy(app installationproxy.AppInfo) InstalledAppInfo {
+	return InstalledAppInfo{
+		PackageName: app.CFBundleIdentifier(),
+		AppName:     app.CFBundleName(),
+		Version:     app.CFBundleShortVersionString(),
+		VersionCode: stringValue(app[installationproxy.CFBundleVersion]),
+		Executable:  app.CFBundleExecutable(),
+	}
 }
 
 func (d *IOSDevice) GetForegroundApp() (*ForegroundAppInfo, error) {
