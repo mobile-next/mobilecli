@@ -326,7 +326,7 @@ func TestNativeResignRefusesInputsTheDeviceWouldReject(t *testing.T) {
 		{"missing p12 file", testUDID, filepath.Join(t.TempDir(), "none.p12"), "", valid, "failed to read signing certificate"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := CheckResignInputs(tc.udid, writeProfile(t, signer, tc.profile), "", ResignOptions{P12Path: tc.p12, P12Password: tc.password})
+			err := CheckAgentResignInputs(tc.udid, writeProfile(t, signer, tc.profile), ResignOptions{P12Path: tc.p12, P12Password: tc.password})
 			if tc.wantErr == "" {
 				assert.NoError(t, err)
 				return
@@ -334,6 +334,59 @@ func TestNativeResignRefusesInputsTheDeviceWouldReject(t *testing.T) {
 			assert.ErrorContains(t, err, tc.wantErr)
 		})
 	}
+}
+
+func TestNativeSigningStaysInsideTheBundle(t *testing.T) {
+	signer := &nativeSigner{teamID: testTeamID}
+	for _, executable := range []string{"../victim", "/victim", "sub/victim", "..", ".", ""} {
+		bundle := t.TempDir()
+		info, err := plist.Marshal(map[string]string{"CFBundleIdentifier": "com.example.app", "CFBundleExecutable": executable}, plist.XMLFormat)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(bundle, "Info.plist"), info, 0o600))
+		assert.ErrorContains(t, signer.sign(bundle, ""), "invalid CFBundleExecutable", executable)
+	}
+}
+
+func TestAgentInputsAreRefusedBeforeTheOldAgentIsRemoved(t *testing.T) {
+	signWithoutAppleTools(t)
+	signer := rsaTestSigner(t)
+	const agentID = "com.example.agent"
+	opts := ResignOptions{P12Path: signer.writeP12(t), P12Password: testP12Password, RequiredBundleIDSuffix: agentID}
+	adHoc := testProfile(signer, "*")
+	adHoc["Entitlements"] = map[string]any{"application-identifier": testTeamID + ".*", "get-task-allow": false}
+
+	for _, tc := range []struct {
+		name    string
+		profile map[string]any
+		wantErr string
+	}{
+		{"wildcard", testProfile(signer, "*"), ""},
+		{"prefixed agent ID", testProfile(signer, "org.team."+agentID), ""},
+		{"another app's ID", testProfile(signer, "com.example.other"), "must end with"},
+		{"partial wildcard", testProfile(signer, "com.*"), "invalid bundle identifier"},
+		{"ad hoc", adHoc, "not a development profile"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := CheckAgentResignInputs(testUDID, writeProfile(t, signer, tc.profile), opts)
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
+// an ordinary app may be installed with an ad hoc profile, only the agent may not
+func TestNativeResignAcceptsAnAdHocProfile(t *testing.T) {
+	signWithoutAppleTools(t)
+	signer := rsaTestSigner(t)
+	profile := testProfile(signer, "*")
+	profile["Entitlements"] = map[string]any{"application-identifier": testTeamID + ".*", "get-task-allow": false}
+
+	ipaPath, err := ResignIPA(writeTestIPA(t), testUDID, writeProfile(t, signer, profile), "", ResignOptions{P12Path: signer.writeP12(t), P12Password: testP12Password})
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(ipaPath))
 }
 
 func TestResignOptionsDependOnThePlatform(t *testing.T) {

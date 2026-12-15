@@ -2,6 +2,7 @@ package utils
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"crypto/rsa"
 	"errors"
@@ -30,10 +31,10 @@ var useAppleTools = runtime.GOOS == "darwin"
 // is empty for code that carries no entitlements.
 type signFunc func(path, entitlementsPath string) error
 
-// CheckResignInputs reports what is missing or unusable for re-signing on this platform.
-// It changes nothing, so callers can run it before they remove an installed app.
-func CheckResignInputs(deviceUDID, profilePath, identityOverride string, opts ResignOptions) error {
-	if err := checkResignOptions(profilePath, identityOverride, opts); err != nil {
+// CheckAgentResignInputs reports what is missing or unusable for re-signing the agent on
+// this platform. It changes nothing, so it can run before an installed agent is removed.
+func CheckAgentResignInputs(deviceUDID, profilePath string, opts ResignOptions) error {
+	if err := checkResignOptions(profilePath, "", opts); err != nil {
 		return err
 	}
 	if useAppleTools {
@@ -42,6 +43,15 @@ func CheckResignInputs(deviceUDID, profilePath, identityOverride string, opts Re
 	profile, err := decodeProvisioningProfile(profilePath)
 	if err != nil {
 		return err
+	}
+	if !profile.Entitlements.GetTaskAllow {
+		return fmt.Errorf("provisioning profile %q is not a development profile: iOS installs the agent with it but does not let it run, create an iOS App Development profile instead", profile.Name)
+	}
+	if opts.RequiredBundleIDSuffix != "" {
+		// a wildcard profile keeps the ID of the agent, which is the suffix itself
+		if _, err := requiredBundleID(profile, opts.RequiredBundleIDSuffix, opts); err != nil {
+			return err
+		}
 	}
 	_, err = newNativeSigner(profile, deviceUDID, opts)
 	return err
@@ -143,6 +153,10 @@ func (s *nativeSigner) signBundle(bundlePath, entitlementsPath string) error {
 	if err != nil {
 		return fmt.Errorf("failed to find the executable of %s: %w", filepath.Base(bundlePath), err)
 	}
+	// the name comes from the IPA: signing must not follow it out of the bundle
+	if executable != filepath.Base(executable) || !filepath.IsLocal(executable) || executable == "." {
+		return fmt.Errorf("invalid CFBundleExecutable %q in %s", executable, filepath.Base(bundlePath))
+	}
 
 	var entitlements []byte
 	// an .xctest bundle is loaded into the runner and not launched, so it takes the
@@ -222,13 +236,20 @@ func zipPayload(tempDir, outputPath string) (err error) {
 }
 
 func addFileToZip(writer *zip.Writer, path, name string) error {
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+
+	reader := bufio.NewReader(file)
+	magic, err := reader.Peek(4)
+	if err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}
 	header := &zip.FileHeader{Name: name, Method: zip.Deflate, Modified: time.Now()}
 	// Windows has no executable bit to copy, so it comes from the contents
-	if isMachO(data) {
+	if isMachO(magic) {
 		header.SetMode(0o755)
 	} else {
 		header.SetMode(0o644)
@@ -237,7 +258,7 @@ func addFileToZip(writer *zip.Writer, path, name string) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(entry, bytes.NewReader(data))
+	_, err = io.Copy(entry, reader)
 	return err
 }
 

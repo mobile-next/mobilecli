@@ -766,12 +766,9 @@ func configureBundleID(appPath string, profile *provisioningProfile, originalBun
 	if opts.RequiredBundleIDSuffix == "" {
 		return nil
 	}
-	bundleID, err := bundleIDFromProfile(profile, originalBundleID)
+	bundleID, err := requiredBundleID(profile, originalBundleID, opts)
 	if err != nil {
 		return err
-	}
-	if !strings.HasSuffix(bundleID, opts.RequiredBundleIDSuffix) {
-		return fmt.Errorf("profile bundle ID %q must end with %q", bundleID, opts.RequiredBundleIDSuffix)
 	}
 	if bundleID == originalBundleID {
 		return nil
@@ -781,6 +778,19 @@ func configureBundleID(appPath string, profile *provisioningProfile, originalBun
 	}
 	Verbose("Changed bundle ID from %s to %s", originalBundleID, bundleID)
 	return nil
+}
+
+// requiredBundleID returns the bundle ID the profile gives the app, which has to end with
+// the required suffix.
+func requiredBundleID(profile *provisioningProfile, originalBundleID string, opts ResignOptions) (string, error) {
+	bundleID, err := bundleIDFromProfile(profile, originalBundleID)
+	if err != nil {
+		return "", err
+	}
+	if !strings.HasSuffix(bundleID, opts.RequiredBundleIDSuffix) {
+		return "", fmt.Errorf("profile bundle ID %q must end with %q", bundleID, opts.RequiredBundleIDSuffix)
+	}
+	return bundleID, nil
 }
 
 // rewriteBundleID replaces CFBundleIdentifier in the main app Info.plist while

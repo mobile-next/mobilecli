@@ -170,7 +170,7 @@ func requireSigningInputs(device devices.ControllableDevice, provisioningProfile
 	if device.DeviceType() != devices.DeviceTypeReal {
 		return nil
 	}
-	return utils.CheckResignInputs(device.ID(), provisioningProfile, "", opts)
+	return utils.CheckAgentResignInputs(device.ID(), provisioningProfile, opts)
 }
 
 func requireProvisioningProfile(device devices.ControllableDevice, provisioningProfile string) error {
