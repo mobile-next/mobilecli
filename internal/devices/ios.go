@@ -484,11 +484,19 @@ func (d *IOSDevice) ensureDeveloperServices(onMount func()) error {
 	if !d.requiresTunnel() {
 		return nil
 	}
+	if err := d.startTunnel(); err != nil {
+		return fmt.Errorf("failed to start tunnel: %w", err)
+	}
+	tunneled, err := d.getEnhancedDevice()
+	if err != nil {
+		return fmt.Errorf("failed to get enhanced device connection: %w", err)
+	}
+	// mounting does not go through the tunnel
 	device, err := ios.GetDevice(d.Udid)
 	if err != nil {
 		return fmt.Errorf("device not found: %s: %w", d.Udid, err)
 	}
-	return ios.EnsureDeveloperImage(device, onMount)
+	return ios.EnsureDeveloperImage(device, tunneled.Rsd, onMount)
 }
 
 func (d *IOSDevice) StartAgent(config StartAgentConfig) error {

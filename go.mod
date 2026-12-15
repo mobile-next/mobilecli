@@ -56,4 +56,4 @@ require (
 	software.sslmate.com/src/go-pkcs12 v0.7.2 // indirect
 )
 
-replace github.com/danielpaulus/go-ios => github.com/mobile-next/go-ios v1.3.3-mobilenext.1
+replace github.com/danielpaulus/go-ios => github.com/mobile-next/go-ios v1.3.3-mobilenext.2
