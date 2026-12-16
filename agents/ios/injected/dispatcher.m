@@ -117,6 +117,8 @@ NSData *dispatch_rpc(NSData *body) {
             if ([@"loaded" isEqual:page] || (isNavigationOver && [IosBridge stayOnPageIfIdle:wv])) {
                 return rpc_result(reqId, @{@"status": @"ok"});
             }
+            // another navigation started just now
+            if (isNavigationOver) lastLoadingAt = [NSDate date];
             if ([[NSDate date] compare:deadline] != NSOrderedAscending) {
                 return rpc_error(reqId, kRPCServerError,
                     [NSString stringWithFormat:@"waitForLoadState timed out waiting for '%@'", state]);

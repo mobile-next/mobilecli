@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -370,7 +371,8 @@ func TestAgentProfilesAreRefusedOnEveryPlatform(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profilePath := writeProfile(t, signer, tc.profile)
-			for _, withAppleTools := range []bool{false, true} {
+			// the code path with Apple's tools runs openssl, which only macOS is sure to have
+			for _, withAppleTools := range slices.Compact([]bool{false, runtime.GOOS == "darwin"}) {
 				useAppleTools = withAppleTools
 				opts := optsWithoutAppleTools
 				if withAppleTools {
