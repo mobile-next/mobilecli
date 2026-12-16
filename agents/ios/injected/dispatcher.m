@@ -99,14 +99,22 @@ NSData *dispatch_rpc(NSData *body) {
         NSInteger timeoutMs = params[@"timeout"] ? [params[@"timeout"] integerValue] : 30000;
 
         NSString *js = [@"domcontentloaded" isEqualToString:state]
-            ? @"return String(document.readyState === 'interactive' || document.readyState === 'complete')"
-            : @"return String(document.readyState === 'complete')";
+            ? @"return document.readyState !== 'loading' ? (window.__mobilecliOldPage ? 'old' : 'loaded') : 'loading'"
+            : @"return document.readyState === 'complete' ? (window.__mobilecliOldPage ? 'old' : 'loaded') : 'loading'";
 
+        // until a navigation replaces the page, the old one still answers as loaded.
+        // goto and reload mark it, and a new page does not have the mark. a download, an
+        // empty answer or a failed request leaves the old page in place, so it counts as
+        // loaded too once the webview has not been loading for a second
         NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeoutMs / 1000.0];
+        NSDate *lastLoadingAt = [NSDate date];
         while (YES) {
             // an evaluation error means not ready yet: a page mid-navigation fails to evaluate
-            NSDictionary *result = [IosBridge evaluateJS:js inWebView:wv];
-            if ([@"true" isEqualToString:result[@"result"]]) {
+            NSString *page = [IosBridge evaluateJS:js inWebView:wv][@"result"];
+            BOOL isIdleOnOldPage = [@"old" isEqual:page] && ![IosBridge isWebViewLoading:wv];
+            if (!isIdleOnOldPage) lastLoadingAt = [NSDate date];
+            BOOL isNavigationOver = [[NSDate date] timeIntervalSinceDate:lastLoadingAt] >= 1.0;
+            if ([@"loaded" isEqual:page] || isNavigationOver) {
                 return rpc_result(reqId, @{@"status": @"ok"});
             }
             if ([[NSDate date] compare:deadline] != NSOrderedAscending) {

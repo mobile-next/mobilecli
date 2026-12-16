@@ -48,3 +48,14 @@ export function wakeDeviceAndDismissKeyguard(serial: string): void {
 export function isDeviceAwake(serial: string): boolean {
 	return adbShell(serial, 'dumpsys power').output.includes('mWakefulness=Awake');
 }
+
+// runs body with every network packet of the emulator held back, so that a page
+// takes seconds to load
+export function withSlowNetwork(serial: string, body: () => void): void {
+	adb(['-s', serial], ['emu', 'network', 'delay', '1000']);
+	try {
+		body();
+	} finally {
+		adb(['-s', serial], ['emu', 'network', 'delay', 'none']);
+	}
+}

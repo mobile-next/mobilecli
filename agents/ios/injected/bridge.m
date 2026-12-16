@@ -225,13 +225,33 @@ static id jsonSafe(id value) {
 
 + (void)gotoURL:(NSString *)urlStr inWebView:(UIView *)webView {
     [self runOnMainThread:^{
+        // a jump to a #fragment, and a url that runs a script or opens another app,
+        // stay on the same page
+        NSString *markOldPage =
+            @"const to = new URL(url);"
+            @"const isJump = to.hash && to.href.split('#')[0] === location.href.split('#')[0];"
+            @"if (/^(https?|file|data|about):$/.test(to.protocol) && !isJump) { window.__mobilecliOldPage = true; }";
+        [(WKWebView *)webView callAsyncJavaScript:markOldPage
+                                        arguments:@{@"url": urlStr}
+                                          inFrame:nil
+                                   inContentWorld:[NSClassFromString(@"WKContentWorld") pageWorld]
+                                completionHandler:nil];
         NSURL *url = [NSURL URLWithString:urlStr];
         [(WKWebView *)webView loadRequest:[NSURLRequest requestWithURL:url]];
     }];
 }
 
++ (BOOL)isWebViewLoading:(UIView *)webView {
+    __block BOOL isLoading = NO;
+    [self runOnMainThread:^{ isLoading = [(WKWebView *)webView isLoading]; }];
+    return isLoading;
+}
+
 + (void)reloadWebView:(UIView *)webView {
-    [self runOnMainThread:^{ [(WKWebView *)webView reload]; }];
+    [self runOnMainThread:^{
+        [(WKWebView *)webView evaluateJavaScript:@"window.__mobilecliOldPage = true" completionHandler:nil];
+        [(WKWebView *)webView reload];
+    }];
 }
 
 + (void)goBackWebView:(UIView *)webView {
