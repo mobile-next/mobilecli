@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/mobile-next/mobilecli/internal/commands"
@@ -30,14 +31,50 @@ func ensureDaemon() error {
 	return daemonEnsurer()
 }
 
-// rpcTimeout bounds a forwarded call, reusing the HTTP write-deadline table
-// for methods known to be slow. It never goes below the default: WebSocket
-// callers have no HTTP write deadline to keep up with.
-func rpcTimeout(method string) time.Duration {
-	if d, ok := extendedWriteDeadline(method); ok {
-		return max(d, daemon.DefaultCallTimeout)
+// rpcTimeout bounds a forwarded call. The default leaves room for any method to start
+// the agent first, which can take half a minute; the methods below also do slow work of
+// their own.
+func rpcTimeout(method string, params json.RawMessage) time.Duration {
+	switch method {
+	case "device.boot", "device.apps.install", "device.apps.uninstall":
+		return 3 * time.Minute
+	case "device.io.picker.set":
+		// the agent steps a long wheel row by row
+		return 90 * time.Second
+	case "device.webview.waitForLoadState":
+		return daemon.DefaultCallTimeout + loadStateTimeout(params)
+	}
+	if strings.HasPrefix(method, "device.webview.") {
+		// the first call also injects the in-app agent
+		return 90 * time.Second
 	}
 	return daemon.DefaultCallTimeout
+}
+
+// loadStateTimeout is how long waitForLoadState may wait on the device: what the caller
+// asks for, and never less than the default.
+func loadStateTimeout(params json.RawMessage) time.Duration {
+	const defaultTimeout = 30 * time.Second
+	var p WebViewWaitForLoadStateParams
+	// invalid params are for the handler to report
+	if err := json.Unmarshal(params, &p); err != nil {
+		return defaultTimeout
+	}
+	return max(time.Duration(p.Timeout)*time.Millisecond, defaultTimeout)
+}
+
+// writeDeadlineMargin is for starting the daemon before a forwarded call, and for
+// sending the answer after it.
+const writeDeadlineMargin = 15 * time.Second
+
+// writeDeadline is how long an HTTP caller's connection has to stay open for a method.
+// It outlasts the forwarded call, so that a call that times out is reported to the
+// caller. There is none for a method that is not forwarded.
+func writeDeadline(method string, params json.RawMessage) (time.Duration, bool) {
+	if _, exists := GetMethodRegistry()[method]; !exists || httpOnlyMethods[method] {
+		return 0, false
+	}
+	return rpcTimeout(method, params) + writeDeadlineMargin, true
 }
 
 // dispatchRPC runs a JSON-RPC method: HTTP-only methods (session tickets,
@@ -61,7 +98,7 @@ func dispatchRPC(method string, params json.RawMessage) (any, error) {
 	if len(params) > 0 {
 		forwarded = params
 	}
-	result, err := daemon.CallWithTimeout(context.Background(), method, forwarded, rpcTimeout(method))
+	result, err := daemon.CallWithTimeout(context.Background(), method, forwarded, rpcTimeout(method, params))
 	if err != nil {
 		return nil, err
 	}

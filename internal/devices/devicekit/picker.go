@@ -2,9 +2,7 @@ package devicekit
 
 import "time"
 
-// pickerTimeout covers the agent stepping a long wheel row by row, while staying
-// under rpc.RPCTimeout (30s) so a fleet caller sees the agent's error, not its own
-// read timeout.
+// pickerTimeout covers the agent stepping a long wheel row by row.
 const pickerTimeout = 25 * time.Second
 
 // SetPickerValue turns the picker wheel at x,y to value

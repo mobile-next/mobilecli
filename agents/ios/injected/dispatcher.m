@@ -114,13 +114,11 @@ NSData *dispatch_rpc(NSData *body) {
             BOOL isIdleOnOldPage = [@"old" isEqual:page] && ![IosBridge isWebViewLoading:wv];
             if (!isIdleOnOldPage) lastLoadingAt = [NSDate date];
             BOOL isNavigationOver = [[NSDate date] timeIntervalSinceDate:lastLoadingAt] >= 1.0;
-            if (isNavigationOver) {
-                // it is the page to stay on, so the next wait must not take it for an old one
-                [IosBridge evaluateJS:@"window.__mobilecliOldPage = false" inWebView:wv];
-            }
-            if ([@"loaded" isEqual:page] || isNavigationOver) {
+            if ([@"loaded" isEqual:page] || (isNavigationOver && [IosBridge stayOnPageIfIdle:wv])) {
                 return rpc_result(reqId, @{@"status": @"ok"});
             }
+            // another navigation started just now
+            if (isNavigationOver) lastLoadingAt = [NSDate date];
             if ([[NSDate date] compare:deadline] != NSOrderedAscending) {
                 return rpc_error(reqId, kRPCServerError,
                     [NSString stringWithFormat:@"waitForLoadState timed out waiting for '%@'", state]);

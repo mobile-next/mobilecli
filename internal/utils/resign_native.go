@@ -37,9 +37,6 @@ func CheckAgentResignInputs(deviceUDID, profilePath string, opts ResignOptions) 
 	if err := checkResignOptions(profilePath, "", opts); err != nil {
 		return err
 	}
-	if useAppleTools {
-		return nil
-	}
 	profile, err := decodeProvisioningProfile(profilePath)
 	if err != nil {
 		return err
@@ -52,6 +49,10 @@ func CheckAgentResignInputs(deviceUDID, profilePath string, opts ResignOptions) 
 		if _, err := requiredBundleID(profile, opts.RequiredBundleIDSuffix, opts); err != nil {
 			return err
 		}
+	}
+	if useAppleTools {
+		// codesign and the keychain report the rest when the agent is signed
+		return nil
 	}
 	_, err = newNativeSigner(profile, deviceUDID, opts)
 	return err

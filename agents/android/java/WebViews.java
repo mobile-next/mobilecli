@@ -77,6 +77,16 @@ class WebViews {
 	// navigation counts as over; it takes a moment to start
 	private static final long NAVIGATION_OVER_AFTER_MS = 1000;
 
+	// The old page is the one to stay on, so the next wait must not take it for an old
+	// one. Navigations are started on the main thread too, so none comes in between.
+	private static boolean stayOnPageIfIdle(WebView wv) {
+		if (wv.getProgress() < 100) {
+			return false;
+		}
+		wv.evaluateJavascript(IS_OLD_PAGE + " = false", null);
+		return true;
+	}
+
 	static void waitForLoadState(WebView wv, String state, int timeoutMs) throws Exception {
 		String isLoaded = "domcontentloaded".equals(state)
 			? "document.readyState !== 'loading'"
@@ -100,9 +110,10 @@ class WebViews {
 			if (!isIdleOnOldPage) {
 				lastLoadingAt = System.currentTimeMillis();
 			} else if (System.currentTimeMillis() - lastLoadingAt >= NAVIGATION_OVER_AFTER_MS) {
-				// it is the page to stay on, so the next wait must not take it for an old one
-				AndroidBridge.evalJs(wv, IS_OLD_PAGE + " = false");
-				return;
+				if (AndroidBridge.runOnMainThread(() -> stayOnPageIfIdle(wv))) {
+					return;
+				}
+				lastLoadingAt = System.currentTimeMillis();
 			}
 			if (System.currentTimeMillis() >= deadline) {
 				throw new Exception("waitForLoadState timed out waiting for '" + state + "'");
