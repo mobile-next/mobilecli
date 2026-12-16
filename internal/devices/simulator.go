@@ -692,7 +692,7 @@ func (s *SimulatorDevice) launchAgent(agentBundleID string, config StartAgentCon
 	simulatorStderrPath, hostStderrPath := simulatorAgentDiagnosticPaths(homeDir, s.UDID, time.Now().UnixNano())
 
 	// simctl can only launch the agent in front of the app that is there now
-	frontApp := s.frontAppWithoutAgent()
+	frontApp := s.findFrontApp()
 
 	err = s.launchAppWithEnv(agentBundleID, env, simulatorStderrPath)
 	if err != nil {
