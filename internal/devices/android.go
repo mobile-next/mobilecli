@@ -123,6 +123,11 @@ type AndroidDevice struct {
 	serverMu   sync.Mutex
 	serverPort int
 
+	// debuggable apps known to have no Flutter engine, with the install they were
+	// checked in, see tryDumpFlutterSource
+	flutterMu          sync.Mutex
+	notFlutterPackages map[string]int64
+
 	avcStream avcHub     // fans the one AvcServer stream out to every concurrent avc capture
 	avcLaunch sync.Mutex // one AvcServer launch at a time; see launchUnlessStopped
 }
