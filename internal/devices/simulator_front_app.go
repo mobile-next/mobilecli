@@ -80,33 +80,46 @@ func (s *SimulatorDevice) findFrontApp() *simulatorApp {
 	ctx, cancel := context.WithTimeout(context.Background(), findFrontAppTimeout)
 	defer cancel()
 
+	candidates, err := sampleAppsInFront(func() ([]simulatorApp, error) {
+		return s.listAppsInFront(ctx)
+	})
+	if err != nil {
+		utils.Verbose("cannot tell which app is in front: %v", err)
+		return nil
+	}
+	return pickFrontApp(candidates)
+}
+
+// sampleAppsInFront returns the apps that are in front in every sample, taken until
+// the answer is settled or the time for it is up.
+func sampleAppsInFront(listAppsInFront func() ([]simulatorApp, error)) ([]simulatorApp, error) {
 	var candidates []simulatorApp
 	startedAt := time.Now()
 	for sample := 1; ; sample++ {
-		inFront, err := s.listAppsInFront(ctx)
+		inFront, err := listAppsInFront()
 		if err != nil {
-			utils.Verbose("cannot tell which app is in front: %v", err)
-			return nil
+			return nil, err
 		}
 		if sample == 1 {
 			candidates = inFront
 		} else {
 			candidates = appsInBoth(candidates, inFront)
 		}
-		if isFrontAppSettled(candidates, sample) || time.Since(startedAt) >= frontAppSampleTime {
-			break
+		// by what is in front now: an app that came up since the first sample is not a
+		// candidate, but it shows that the screen is changing
+		if isFrontAppSettled(inFront, sample) || time.Since(startedAt) >= frontAppSampleTime {
+			return candidates, nil
 		}
 		time.Sleep(frontAppSampleInterval)
 	}
-	return pickFrontApp(candidates)
 }
 
 // isFrontAppSettled reports whether more samples would not change the answer. The widget
-// renderer counts as a candidate here, although it is never the answer: next to one app
+// renderer counts here, although it is never the answer: next to one app
 // it means that the app was just opened, or that it was just left for the home screen.
 // Only time tells which, as an app that was left drops out within a second.
-func isFrontAppSettled(candidates []simulatorApp, samples int) bool {
-	return len(candidates) <= 1 && samples >= frontAppMinSamples
+func isFrontAppSettled(inFront []simulatorApp, samples int) bool {
+	return len(inFront) <= 1 && samples >= frontAppMinSamples
 }
 
 // pickFrontApp returns the app among the candidates that is in front, or nil when
