@@ -73,8 +73,9 @@ class JsonRpcSocketServer {
 	private static final int MAX_CONTENT_LENGTH = 1 << 20; // 1 MiB
 	private static final int READ_TIMEOUT_MS = 5_000;
 	// The request line and headers come before the token check, and the server takes one connection at a time: on
-	// a TCP port any app on the device could otherwise hold it with a head that never ends. They must arrive within
-	// HEAD_DEADLINE_MS, in at most MAX_HEAD_LINES lines of at most MAX_LINE_LENGTH characters.
+	// a TCP port any app on the device could otherwise hold it with a head that never ends. The heads on a
+	// connection, a challenge's and the request after its proof, must arrive within one HEAD_DEADLINE_MS, each in at
+	// most MAX_HEAD_LINES lines of at most MAX_LINE_LENGTH characters.
 	private static final long HEAD_DEADLINE_MS = READ_TIMEOUT_MS;
 	private static final int MAX_HEAD_LINES = 64;
 	private static final int MAX_LINE_LENGTH = 8 * 1024;
@@ -90,6 +91,11 @@ class JsonRpcSocketServer {
 	private ServerSocket tcpServerSocket;
 	// set by a dispatched method that must act only once its reply has gone out
 	private Runnable afterReply;
+
+	/** Sets how long a blocking read on a connection waits. */
+	interface ReadTimeout {
+		void set(int ms) throws IOException;
+	}
 
 	JsonRpcSocketServer(String socketName, Dispatcher dispatcher) {
 		this(socketName, 0, null, dispatcher);
@@ -147,6 +153,7 @@ class JsonRpcSocketServer {
 			Closeable conn;
 			InputStream in;
 			OutputStream out;
+			ReadTimeout readTimeout;
 			try {
 				if (tcpServerSocket != null) {
 					Socket socket = tcpServerSocket.accept();
@@ -154,19 +161,21 @@ class JsonRpcSocketServer {
 					conn = socket;
 					in = socket.getInputStream();
 					out = socket.getOutputStream();
+					readTimeout = socket::setSoTimeout;
 				} else {
 					LocalSocket socket = serverSocket.accept();
 					socket.setSoTimeout(READ_TIMEOUT_MS);
 					conn = socket;
 					in = socket.getInputStream();
 					out = socket.getOutputStream();
+					readTimeout = socket::setSoTimeout;
 				}
 			} catch (Exception e) {
 				if (running) Log.e(TAG, "accept failed on " + socketName, e);
 				break;
 			}
 			try {
-				handleConnection(in, out);
+				handleConnection(in, out, readTimeout);
 			} catch (Exception e) {
 				Log.e(TAG, "Error handling connection", e);
 			} finally {
@@ -224,15 +233,15 @@ class JsonRpcSocketServer {
 		String challenge;
 	}
 
-	/** Reads a request head within HEAD_DEADLINE_MS; null when the peer closes before a request line. */
-	private static RequestHead readHead(BufferedReader reader) throws IOException {
-		long headDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(HEAD_DEADLINE_MS);
-		if (readHeadLine(reader, headDeadline) == null) return null; // request line
+	/** Reads a request head by headDeadline; null when the peer closes before a request line. */
+	private static RequestHead readHead(BufferedReader reader, long headDeadline, ReadTimeout readTimeout)
+			throws IOException {
+		if (readHeadLine(reader, headDeadline, readTimeout) == null) return null; // request line
 
 		RequestHead head = new RequestHead();
 		String line;
 		int headerLines = 0;
-		while ((line = readHeadLine(reader, headDeadline)) != null && !line.isEmpty()) {
+		while ((line = readHeadLine(reader, headDeadline, readTimeout)) != null && !line.isEmpty()) {
 			if (++headerLines > MAX_HEAD_LINES) {
 				throw new IOException("request head has more than " + MAX_HEAD_LINES + " header lines");
 			}
@@ -253,10 +262,11 @@ class JsonRpcSocketServer {
 		return head;
 	}
 
-	// the read timeout is set on the connection when it is accepted
-	private void handleConnection(InputStream in, OutputStream out) throws Exception {
+	// readTimeout, null when the connection has none, sets the read timeout that was set when it was accepted
+	private void handleConnection(InputStream in, OutputStream out, ReadTimeout readTimeout) throws Exception {
 		BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.ISO_8859_1));
-		RequestHead head = readHead(reader);
+		long headDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(HEAD_DEADLINE_MS);
+		RequestHead head = readHead(reader, headDeadline, readTimeout);
 		if (head == null) return;
 
 		// Any app on the device can listen on the TCP port before this server does, or once it has gone. So the host
@@ -264,7 +274,7 @@ class JsonRpcSocketServer {
 		// with the proof that it holds the token: one proof, then that one request, on this connection.
 		if (token != null && head.token == null && head.challenge != null && !head.challenge.isEmpty()) {
 			writeResponse(out, result(null, new JSONObject().put("proof", tokenProof(token, head.challenge))), false);
-			head = readHead(reader);
+			head = readHead(reader, headDeadline, readTimeout);
 			if (head == null) return;
 		}
 
@@ -274,6 +284,8 @@ class JsonRpcSocketServer {
 			writeResponse(out, error(null, RpcException.UNAUTHORIZED, "Unauthorized"));
 			return;
 		}
+		// the body of a request with the token may take the usual read timeout again
+		if (readTimeout != null) readTimeout.set(READ_TIMEOUT_MS);
 
 		int contentLength = head.contentLength;
 
@@ -303,13 +315,17 @@ class JsonRpcSocketServer {
 	/**
 	 * One line of the request head without its line terminator; null at the end of the stream before any
 	 * character. Throws once the head is past deadline (a System.nanoTime value) or a line grows past
-	 * MAX_LINE_LENGTH. A read still waits up to READ_TIMEOUT_MS, so a head takes at most HEAD_DEADLINE_MS plus one
-	 * read timeout.
+	 * MAX_LINE_LENGTH. A read that would block waits only for the time left, through readTimeout; without one a read
+	 * waits up to READ_TIMEOUT_MS past the deadline.
 	 */
-	static String readHeadLine(BufferedReader reader, long deadline) throws IOException {
+	static String readHeadLine(BufferedReader reader, long deadline, ReadTimeout readTimeout) throws IOException {
 		StringBuilder line = new StringBuilder();
 		while (true) {
-			if (System.nanoTime() - deadline > 0) {
+			long left = deadline - System.nanoTime();
+			if (left > 0 && readTimeout != null && !reader.ready()) {
+				readTimeout.set((int) Math.max(1, TimeUnit.NANOSECONDS.toMillis(left)));
+			}
+			if (left <= 0) {
 				throw new IOException("request head took longer than " + HEAD_DEADLINE_MS + " ms");
 			}
 			int c = reader.read();

@@ -1,11 +1,13 @@
 package devices
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -276,8 +278,16 @@ func Test_waitForDeviceServer_takesTheServerBehindASlowForward(t *testing.T) {
 }
 
 // fakeAdbWithForward puts an adb on the SDK path whose `forward --list` shows
-// serial forwarding port to target, and returns the file it logs each call to.
+// serial forwarding port to target and on which no DeviceServer process runs,
+// and returns the file it logs each call to.
 func fakeAdbWithForward(t *testing.T, serial string, port int, target string) string {
+	t.Helper()
+	return fakeAdb(t, fmt.Sprintf("case \"$*\" in *'forward --list'*) echo '%s tcp:%d %s' ;; *pgrep*) exit 1 ;; esac", serial, port, target))
+}
+
+// fakeAdb puts an adb on the SDK path that logs each call to the returned file,
+// then runs body: sh that sees the call as "$*" and the log as "$CALLS".
+func fakeAdb(t *testing.T, body string) string {
 	t.Helper()
 	if runtime.GOOS == goosWindows {
 		t.Skip("the fake adb is a shell script")
@@ -285,13 +295,180 @@ func fakeAdbWithForward(t *testing.T, serial string, port int, target string) st
 	sdk := t.TempDir()
 	calls := filepath.Join(sdk, "calls")
 	createFakeSdk(t, sdk, false)
-	script := fmt.Sprintf("#!/bin/sh\necho \"$*\" >> '%s'\ncase \"$*\" in *'forward --list'*) echo '%s tcp:%d %s' ;; esac\n",
-		calls, serial, port, target)
+	script := fmt.Sprintf("#!/bin/sh\nCALLS='%s'\necho \"$*\" >> \"$CALLS\"\n%s\n", calls, body)
 	if err := os.WriteFile(adbIn(sdk), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("ANDROID_HOME", sdk)
 	return calls
+}
+
+// adbForwardFails is a fakeAdb case: `adb forward tcp:...` fails as it does
+// without a device.
+const adbForwardFails = `*' forward tcp:'*) echo 'adb: error: device offline' >&2; exit 1 ;;`
+
+func Test_startDeviceServer_waitsForTheServerItAbandonsToExit(t *testing.T) {
+	t.Setenv(deviceServerTCPPortEnv, "27100")
+	// the server is still there at the first two checks after it is told to stop
+	calls := fakeAdb(t, "case \"$*\" in\n"+adbForwardFails+"\n"+
+		`*pgrep*) [ "$(grep -c pgrep "$CALLS")" -le 2 ] && exit 0; exit 1 ;;`+"\nesac")
+	device := &AndroidDevice{id: "emulator-5554"}
+
+	_, _, err := device.startDeviceServer()
+
+	if err == nil || !strings.Contains(err.Error(), "device offline") || strings.Contains(err.Error(), "still running") {
+		t.Fatalf("got %v, want only the forward's error", err)
+	}
+	if log, _ := os.ReadFile(calls); strings.Count(string(log), "pgrep") < 3 {
+		t.Errorf("startup returned before the server it abandoned was gone:\n%s", log)
+	}
+}
+
+func Test_startDeviceServer_reportsAnAbandonedServerThatStaysUp(t *testing.T) {
+	t.Setenv(deviceServerTCPPortEnv, "27100")
+	fakeAdb(t, "case \"$*\" in\n"+adbForwardFails+"\n*pgrep*) exit 0 ;;\nesac")
+	device := &AndroidDevice{id: "emulator-5554"}
+
+	_, _, err := device.startDeviceServer()
+
+	if err == nil || !strings.Contains(err.Error(), "device offline") || !strings.Contains(err.Error(), "still running") {
+		t.Errorf("got %v, want the forward's error and the server that did not stop", err)
+	}
+}
+
+func Test_startDeviceServer_givesUpOnCleanupThatHangs(t *testing.T) {
+	t.Setenv(deviceServerTCPPortEnv, "27100")
+	// the forward comes up but nothing answers on it; removing it hangs, and so
+	// does every kill after the one before the launch
+	fakeAdb(t, `case "$*" in
+*'forward --list'*) ;;
+*'forward --remove'*) exec sleep 30 ;;
+*pkill*) [ "$(grep -c pkill "$CALLS")" -ge 2 ] && exec sleep 30 ;;
+*pgrep*) exit 1 ;;
+esac`)
+	device := &AndroidDevice{id: "emulator-5554"}
+
+	start := time.Now()
+	_, _, err := device.startDeviceServer()
+
+	if err == nil {
+		t.Error("a server that never answered was taken")
+	}
+	if elapsed := time.Since(start); elapsed > 20*time.Second {
+		t.Errorf("startup waited %s for cleanup that hangs", elapsed)
+	}
+}
+
+func Test_deviceServerProvesToken_readsOnlyASmallAnswer(t *testing.T) {
+	// a listener that is not DeviceServer answers with 1 MiB, 1 KiB at a time
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				_, _ = http.ReadRequest(bufio.NewReader(conn))
+				_, _ = fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n", 1<<20)
+				chunk := bytes.Repeat([]byte("x"), 1<<10)
+				for i := 0; i < 1<<10; i++ {
+					if _, err := conn.Write(chunk); err != nil {
+						return
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}()
+		}
+	}()
+
+	start := time.Now()
+	proved := deviceServerProvesToken(tcpPort(t, listener.Addr()), "s3cret", 3*time.Second)
+
+	if proved {
+		t.Error("a listener that answered with 1 MiB proved the token")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("read its answer for %s, want it cut off after a few KiB", elapsed)
+	}
+}
+
+// rawDeviceServer serves as DeviceServer started with token on a TCP port:
+// it proves the token on each connection, answers the first call it gets with a
+// body cut short and later calls in full. It returns its port and how many calls
+// it got.
+func rawDeviceServer(t *testing.T, token string) (int, func() int) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	var mu sync.Mutex
+	calls := 0
+	answer := func(conn net.Conn, body string) {
+		_, _ = fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+	}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				reader := bufio.NewReader(conn)
+				for {
+					req, err := http.ReadRequest(reader)
+					if err != nil {
+						return
+					}
+					_, _ = io.ReadAll(req.Body)
+					if challenge := req.Header.Get("X-Mobilecli-Challenge"); challenge != "" && req.Header.Get("X-Mobilecli-Token") == "" {
+						answer(conn, fmt.Sprintf(`{"jsonrpc":"2.0","id":null,"result":{"proof":%q}}`, proofFor(token, challenge)))
+						continue
+					}
+					mu.Lock()
+					calls++
+					first := calls == 1
+					mu.Unlock()
+					if first {
+						_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"jsonrpc\""))
+						return
+					}
+					answer(conn, `{"jsonrpc":"2.0","id":"1","result":{}}`)
+					return
+				}
+			}()
+		}
+	}()
+	return tcpPort(t, listener.Addr()), func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return calls
+	}
+}
+
+func Test_serverRequest_doesNotResendACallWhoseAnswerWasCutShort(t *testing.T) {
+	t.Setenv(deviceServerTCPPortEnv, "27100")
+	port, calls := rawDeviceServer(t, "s3cret")
+	// a call sent again would find the server through its forward
+	fakeAdbWithForward(t, "emulator-5554", port, "tcp:27100")
+	device := &AndroidDevice{id: "emulator-5554", serverPort: port, serverToken: "s3cret"}
+
+	_, err := device.serverRequest("device.io.text", textParams{Text: "hunter2"})
+
+	if err == nil {
+		t.Error("a call whose answer was cut short reported success")
+	}
+	if got := calls(); got != 1 {
+		t.Errorf("the server got the call %d times, want once", got)
+	}
 }
 
 func Test_startDeviceServer_keepsItsServerBehindASlowForward(t *testing.T) {
