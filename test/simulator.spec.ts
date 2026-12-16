@@ -8,6 +8,8 @@ import {
 	printAllLogsFromSimulator,
 	privacyServicesDecidedFor,
 	shutdownSimulator,
+	simulatorAppPid,
+	terminateSimulatorApp,
 } from './simctl';
 import {randomUUID} from "node:crypto";
 import {coverageEnv} from './coverage';
@@ -61,6 +63,7 @@ const TEST_SERVER_URL = 'http://localhost:12001';
 // ships on every simulator image and is never a debug build
 const IOS_SETTINGS_BUNDLE_ID = 'com.apple.Preferences';
 const SAFARI_BUNDLE_ID = 'com.apple.mobilesafari';
+const AGENT_BUNDLE_ID = 'com.mobilenext.devicekit-iosUITests.xctrunner';
 
 // webkit hands each of these back as a value a json writer refuses. the expected
 // result is what JSON.stringify makes of it, which is what the android agent answers.
@@ -237,6 +240,22 @@ test.describe('iOS Simulator Tests', () => {
 
 				// the agent reports springboard's name as a single space
 				expect(getForegroundApp(simulatorId).data.appName).toBe('SpringBoard');
+			});
+
+			test('should keep the app in front when a command has to start the agent', async () => {
+				launchApp(simulatorId, IOS_SETTINGS_BUNDLE_ID);
+				await eventually(
+					() => getForegroundApp(simulatorId).data.packageName,
+					'settings never came to the front',
+				).toBe(IOS_SETTINGS_BUNDLE_ID);
+				const settingsPid = simulatorAppPid(simulatorId, IOS_SETTINGS_BUNDLE_ID);
+				expect(settingsPid, 'settings is not running').toBeDefined();
+
+				stopDaemon();
+				terminateSimulatorApp(simulatorId, AGENT_BUNDLE_ID);
+
+				expect(getForegroundApp(simulatorId).data.packageName).toBe(IOS_SETTINGS_BUNDLE_ID);
+				expect(simulatorAppPid(simulatorId, IOS_SETTINGS_BUNDLE_ID), 'settings was restarted').toBe(settingsPid);
 			});
 
 			test('should set and read back clipboard text', async () => {
@@ -754,6 +773,11 @@ function mobilecli(args: string[]): any {
 	const parsed = JSON.parse(result);
 	expectOkEnvelope(parsed);
 	return parsed;
+}
+
+// answers without data, so it cannot go through mobilecli()
+function stopDaemon(): void {
+	execFileSync(path.join(__dirname, '..', 'mobilecli'), ['daemon', 'stop'], {env: coverageEnv()});
 }
 
 // asks mobilecli rather than simctl so the tests exercise the same discovery path
