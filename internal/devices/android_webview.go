@@ -88,8 +88,7 @@ func stagingPathFor(dest string) (string, error) {
 // name is never reused and nothing would overwrite it. runAs is the optional
 // "run-as <pkg>" prefix for a file inside an app's data directory.
 func (d *AndroidDevice) removeStaging(staging string, runAs ...string) {
-	args := append(append([]string{"shell"}, runAs...), "rm", "-f", staging)
-	if out, err := d.runAdbCommand(args...); err != nil {
+	if out, err := d.runAdbShell(append(runAs, "rm", "-f", staging)...); err != nil {
 		utils.Verbose("failed to remove staging file %s: %s: %v", staging, strings.TrimSpace(string(out)), err)
 	}
 }
@@ -97,7 +96,7 @@ func (d *AndroidDevice) removeStaging(staging string, runAs ...string) {
 // getAppDataDir returns the data directory of the given package by running
 // pwd as the app user.
 func (d *AndroidDevice) getAppDataDir(pkg string) (string, error) {
-	out, err := d.runAdbCommand("shell", "run-as", pkg, "pwd")
+	out, err := d.runAdbShell("run-as", pkg, "pwd")
 	if err != nil {
 		// fall back to the conventional path
 		return "/data/data/" + pkg, nil
@@ -117,7 +116,7 @@ func (d *AndroidDevice) getAppDataDir(pkg string) (string, error) {
 // over that inode discards its relocated pages: the next call into the mapped
 // agent jumps to a raw link-time address and the app dies with SIGSEGV.
 func (d *AndroidDevice) copyToAppDir(pkg, tmpPath, destPath, mode string) (err error) {
-	if out, err := d.runAdbCommand("shell", "run-as", pkg, "mkdir", "-p", destPath[:strings.LastIndex(destPath, "/")]); err != nil {
+	if out, err := d.runAdbShell("run-as", pkg, "mkdir", "-p", destPath[:strings.LastIndex(destPath, "/")]); err != nil {
 		return fmt.Errorf("mkdir in app dir: %s: %w", strings.TrimSpace(string(out)), err)
 	}
 	staging, err := stagingPathFor(destPath)
@@ -130,13 +129,13 @@ func (d *AndroidDevice) copyToAppDir(pkg, tmpPath, destPath, mode string) (err e
 		}
 	}()
 
-	if out, err := d.runAdbCommand("shell", "run-as", pkg, "cp", tmpPath, staging); err != nil {
+	if out, err := d.runAdbShell("run-as", pkg, "cp", tmpPath, staging); err != nil {
 		return fmt.Errorf("cp to app dir: %s: %w", strings.TrimSpace(string(out)), err)
 	}
-	if out, err := d.runAdbCommand("shell", "run-as", pkg, "chmod", mode, staging); err != nil {
+	if out, err := d.runAdbShell("run-as", pkg, "chmod", mode, staging); err != nil {
 		return fmt.Errorf("chmod %s %s: %s: %w", mode, staging, strings.TrimSpace(string(out)), err)
 	}
-	if out, err := d.runAdbCommand("shell", "run-as", pkg, "mv", "-f", staging, destPath); err != nil {
+	if out, err := d.runAdbShell("run-as", pkg, "mv", "-f", staging, destPath); err != nil {
 		return fmt.Errorf("move %s into place: %s: %w", destPath, strings.TrimSpace(string(out)), err)
 	}
 	return nil
@@ -189,7 +188,7 @@ func (d *AndroidDevice) appABI(pkg string) (string, error) {
 		return "", fmt.Errorf("read device ABI: %w", err)
 	}
 	packageABI := ""
-	if dumpsys, err := d.runAdbCommand("shell", "dumpsys", "package", pkg); err == nil {
+	if dumpsys, err := d.runAdbShell("dumpsys", "package", pkg); err == nil {
 		packageABI = primaryCPUABI(string(dumpsys))
 	}
 	return processABI(packageABI, strings.TrimSpace(string(out))), nil
@@ -238,7 +237,7 @@ func (d *AndroidDevice) forwardWebViewSocket(pkg string) (int, error) {
 
 // getProcessPID returns the PID of the running process for the given package.
 func (d *AndroidDevice) getProcessPID(pkg string) (string, error) {
-	out, err := d.runAdbCommand("shell", "pidof", "-s", pkg)
+	out, err := d.runAdbShell("pidof", "-s", pkg)
 	if err != nil {
 		return "", fmt.Errorf("pidof %s: %s: %w", pkg, strings.TrimSpace(string(out)), err)
 	}
@@ -262,35 +261,8 @@ func (d *AndroidDevice) attachJVMTIAgent(pid, soPath, dexPath string) error {
 
 // isAppDebuggable returns true when run-as can execute commands as the app user.
 func (d *AndroidDevice) isAppDebuggable(pkg string) bool {
-	_, err := d.runAdbCommand("shell", "run-as", pkg, "true")
+	_, err := d.runAdbShell("run-as", pkg, "true")
 	return err == nil
-}
-
-// runAsRefusals are how run-as says it will never run as an app: the app is
-// not debuggable, or is part of the system image ("not an application").
-// Both hold for as long as that build is installed.
-var runAsRefusals = []string{"not debuggable", "not an application"}
-
-// checkAppDebuggable is isAppDebuggable that tells a refusal by run-as apart
-// from a check that failed: refused is true only when run-as answered that it
-// will not run as pkg. Any other failure, such as adb losing the device, says
-// nothing about the app.
-func (d *AndroidDevice) checkAppDebuggable(pkg string) (debuggable, refused bool) {
-	out, err := d.runAdbCommand("shell", "run-as", pkg, "true")
-	if err == nil {
-		return true, false
-	}
-	return false, isRunAsRefusal(string(out))
-}
-
-func isRunAsRefusal(output string) bool {
-	output = strings.ToLower(output)
-	for _, refusal := range runAsRefusals {
-		if strings.Contains(output, refusal) {
-			return true
-		}
-	}
-	return false
 }
 
 // ensureAgentReady ensures the webview agent is running and reachable.

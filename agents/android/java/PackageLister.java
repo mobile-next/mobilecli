@@ -22,13 +22,7 @@ public class PackageLister {
 
 	@SuppressWarnings("unchecked")
 	static JSONArray listPackages() throws Exception {
-		// IPackageManager via ServiceManager (hidden API); app_process runs as shell, no Context available
-		Class<?> serviceManager = Class.forName("android.os.ServiceManager");
-		IBinder binder = (IBinder) serviceManager.getMethod("getService", String.class).invoke(null, "package");
-		Class<?> ipmStub = Class.forName("android.content.pm.IPackageManager$Stub");
-		Object ipm = ipmStub.getMethod("asInterface", IBinder.class).invoke(null, binder);
-
-		Object parceledList = getInstalledPackages(ipm);
+		Object parceledList = getInstalledPackages(packageManager());
 		List<PackageInfo> packages = (List<PackageInfo>) parceledList.getClass().getMethod("getList").invoke(parceledList);
 
 		JSONArray result = new JSONArray();
@@ -43,41 +37,38 @@ public class PackageLister {
 		return result;
 	}
 
-	private static volatile Object packageManager;
-
-	private static Object packageManager() throws Exception {
-		if (packageManager == null) {
-			Class<?> serviceManager = Class.forName("android.os.ServiceManager");
-			IBinder binder = (IBinder) serviceManager.getMethod("getService", String.class).invoke(null, "package");
-			Class<?> ipmStub = Class.forName("android.content.pm.IPackageManager$Stub");
-			packageManager = ipmStub.getMethod("asInterface", IBinder.class).invoke(null, binder);
+	/**
+	 * What the host needs to know to tell whether the app can be a debug build of
+	 * Flutter: {packageName, debuggable, installedAt}. installedAt, in ms since the
+	 * epoch, changes with every install of the app.
+	 */
+	static JSONObject describe(String packageName) throws Exception {
+		JSONObject result = new JSONObject().put("packageName", packageName);
+		PackageInfo pkg = packageName.isEmpty() ? null : getPackageInfo(packageManager(), packageName);
+		if (pkg == null || pkg.applicationInfo == null) {
+			return result;
 		}
-		return packageManager;
+		boolean debuggable = (pkg.applicationInfo.flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+		return result.put("debuggable", debuggable).put("installedAt", pkg.lastUpdateTime);
 	}
 
-	/**
-	 * When the package was last installed or updated, in ms since the epoch; 0
-	 * when that cannot be read. It tells the host that an app it knows is a
-	 * new build, which may be debuggable or Flutter where the old one was not.
-	 */
-	static long lastUpdateTime(String packageName) {
-		if (packageName == null || packageName.isEmpty()) {
-			return 0;
-		}
+	// IPackageManager via ServiceManager (hidden API); app_process runs as shell, no Context available
+	private static Object packageManager() throws Exception {
+		Class<?> serviceManager = Class.forName("android.os.ServiceManager");
+		IBinder binder = (IBinder) serviceManager.getMethod("getService", String.class).invoke(null, "package");
+		Class<?> ipmStub = Class.forName("android.content.pm.IPackageManager$Stub");
+		return ipmStub.getMethod("asInterface", IBinder.class).invoke(null, binder);
+	}
+
+	// flags became long in Android 13 (API 33); earlier releases take int
+	private static PackageInfo getPackageInfo(Object ipm, String packageName) throws Exception {
+		final int userId = 0;
 		try {
-			Object ipm = packageManager();
-			final int userId = 0;
-			Object info;
-			try {
-				info = ipm.getClass().getMethod("getPackageInfo", String.class, long.class, int.class)
-						.invoke(ipm, packageName, 0L, userId);
-			} catch (NoSuchMethodException e) {
-				info = ipm.getClass().getMethod("getPackageInfo", String.class, int.class, int.class)
-						.invoke(ipm, packageName, 0, userId);
-			}
-			return info == null ? 0 : ((PackageInfo) info).lastUpdateTime;
-		} catch (Exception e) {
-			return 0;
+			Method m = ipm.getClass().getMethod("getPackageInfo", String.class, long.class, int.class);
+			return (PackageInfo) m.invoke(ipm, packageName, 0L, userId);
+		} catch (NoSuchMethodException e) {
+			Method m = ipm.getClass().getMethod("getPackageInfo", String.class, int.class, int.class);
+			return (PackageInfo) m.invoke(ipm, packageName, 0, userId);
 		}
 	}
 

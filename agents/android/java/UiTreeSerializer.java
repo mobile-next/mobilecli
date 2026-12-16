@@ -55,12 +55,7 @@ class UiTreeSerializer {
 		clearNodeCache(automation);
 
 		List<AccessibilityNodeInfo> roots = new ArrayList<>();
-		// The window the user interacts with: the active one, or, when no window
-		// is active (after a cold start, before the first touch), the focused one.
-		// Its package tells the host the foreground app without a `dumpsys window`
-		// of its own (an adb round trip per dump).
-		AccessibilityNodeInfo activeRoot = null;
-		AccessibilityNodeInfo focusedRoot = null;
+		boolean activeWindowIsSystemUi = false;
 		for (AccessibilityWindowInfo window : automation.getWindows()) {
 			// The soft keyboard is noise for most callers: skip IME windows unless asked for a full dump.
 			if (!full && window.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
@@ -69,22 +64,15 @@ class UiTreeSerializer {
 			}
 			AccessibilityNodeInfo root = canChoosePrefetch() ? window.getRoot(PREFETCH_STRATEGY) : window.getRoot();
 			boolean active = window.isActive();
-			boolean focused = window.isFocused();
 			window.recycle();
 			if (root == null) {
 				continue;
 			}
-			if (active) {
-				activeRoot = root;
-			}
-			if (focused) {
-				focusedRoot = root;
+			if (active && isSystemUi(root)) {
+				activeWindowIsSystemUi = true;
 			}
 			roots.add(root);
 		}
-		AccessibilityNodeInfo userRoot = activeRoot != null ? activeRoot : focusedRoot;
-		String activePackage = userRoot == null ? "" : str(userRoot.getPackageName());
-		boolean activeWindowIsSystemUi = userRoot != null && isSystemUi(userRoot);
 
 		if (!full && !activeWindowIsSystemUi) {
 			dropSystemUiBesideApps(roots);
@@ -94,10 +82,7 @@ class UiTreeSerializer {
 		// moment of the dump). Fall back to the active window's root.
 		if (roots.isEmpty()) {
 			AccessibilityNodeInfo active = automation.getRootInActiveWindow();
-			if (active != null) {
-				roots.add(active);
-				activePackage = str(active.getPackageName());
-			}
+			if (active != null) roots.add(active);
 		}
 
 		try {
@@ -105,11 +90,31 @@ class UiTreeSerializer {
 			for (AccessibilityNodeInfo root : roots) {
 				array.put(nodeToJson(root, 0));
 			}
-			return new JSONObject().put("hierarchy", array).put("package", activePackage)
-					.put("packageUpdated", PackageLister.lastUpdateTime(activePackage));
+			return new JSONObject().put("hierarchy", array);
 		} finally {
 			for (AccessibilityNodeInfo root : roots) root.recycle();
 		}
+	}
+
+	/**
+	 * The package of the window with the input focus. "" when there is none, or
+	 * when its app is too busy to answer: another window must not stand in for it,
+	 * or the host would take that window's app for the one in front.
+	 */
+	@SuppressWarnings("deprecation") // recycle() is a no-op on API 33+, still frees pools below
+	static String foregroundPackage(UiAutomation automation) {
+		clearNodeCache(automation);
+
+		String packageName = "";
+		for (AccessibilityWindowInfo window : automation.getWindows()) {
+			AccessibilityNodeInfo root = window.isFocused() ? window.getRoot() : null;
+			window.recycle();
+			if (root != null) {
+				packageName = str(root.getPackageName());
+				root.recycle();
+			}
+		}
+		return packageName;
 	}
 
 	// The status bar clock ticks every second, so a dump with it never matches the

@@ -35,15 +35,15 @@ const flutterVMCallTimeout = 15 * time.Second
 // vmServiceURIPattern extracts port and token from http://127.0.0.1:PORT/TOKEN/
 var vmServiceURIPattern = regexp.MustCompile(`^http://127\.0\.0\.1:(\d+)/([^/]*)/?$`)
 
-// notFlutterAppMessage is how the injected agent answers device.flutter.vmServiceUri
-// in an app without the FlutterJNI class.
+// notFlutterAppMessage is how the injected agent (InjectedAgent.java) answers
+// device.flutter.vmServiceUri in an app without the FlutterJNI class.
 const notFlutterAppMessage = "not a flutter app"
 
 // flutterVMServiceURI attaches the agent to pkg and asks it for the running
-// Flutter app's Dart VM service URI. An empty string (no error) or an error
-// both mean "treat as not-Flutter and fall back to the accessibility dump".
-// notFlutter reports the one definite answer: the app has no Flutter engine,
-// which holds for as long as this build is installed.
+// Flutter app's Dart VM service URI. An empty string means "treat as not-Flutter
+// and fall back to the accessibility dump". notFlutter is true only when the app
+// answered that it has no Flutter engine, which holds for as long as this build is
+// installed; any other failure says nothing about the app.
 func (d *AndroidDevice) flutterVMServiceURI(pkg string) (uri string, notFlutter bool) {
 	port, err := d.ensureAgentReady(pkg)
 	if err != nil {
@@ -52,8 +52,6 @@ func (d *AndroidDevice) flutterVMServiceURI(pkg string) (uri string, notFlutter 
 	}
 	raw, err := agentRequest(port, "device.flutter.vmServiceUri", nil)
 	if err != nil {
-		// "not a flutter app" is the expected negative — the FlutterJNI class is
-		// absent from a non-Flutter app's classloader.
 		utils.Verbose("flutter: vmServiceUri for %s: %v", pkg, err)
 		return "", strings.Contains(err.Error(), notFlutterAppMessage)
 	}
@@ -70,51 +68,18 @@ func (d *AndroidDevice) flutterVMServiceURI(pkg string) (uri string, notFlutter 
 // or ok=false to signal the caller should use the accessibility dump. Detection
 // requires a debuggable app (the JVMTI agent only attaches to those), which is
 // also the only case where a Dart VM service exists.
+//
+// Asking a debuggable app whether it is Flutter takes several adb round trips, so
+// a "no" is remembered for the build it came from. A Flutter app is asked every
+// time: its VM service moves with every start of the app.
 func (d *AndroidDevice) tryDumpFlutterSource() ([]types.ScreenElement, bool) {
-	foreground, err := d.GetForegroundApp()
-	if err != nil || foreground.PackageName == "" {
+	app, err := d.foregroundPackage()
+	if err != nil || !app.Debuggable || d.isKnownNotFlutter(app) {
 		return nil, false
 	}
-	return d.tryDumpFlutterSourceOfPackage(foreground.PackageName, 0)
-}
-
-// tryDumpFlutterSourceOf is tryDumpFlutterSource for the foreground app that
-// the DeviceServer dump named, "" when it could not tell, and when that app
-// was installed (0 if unknown).
-func (d *AndroidDevice) tryDumpFlutterSourceOf(pkg string, installed int64) ([]types.ScreenElement, bool) {
-	if pkg == "" {
-		// The active window was not queryable, as happens while one app hands
-		// over to the next: ask the window manager instead, so a Flutter app
-		// that is coming back still gets its render tree.
-		return d.tryDumpFlutterSource()
-	}
-	return d.tryDumpFlutterSourceOfPackage(pkg, installed)
-}
-
-// tryDumpFlutterSourceOfPackage dumps pkg's render tree if it is a debuggable
-// Flutter app. Every check of an app costs adb round trips (run-as, adb
-// forward, an agent call), more than the accessibility dump itself, so an app
-// that is not debuggable, or has no Flutter engine, is remembered as such for
-// the install it was checked in: a new build of the app (installed with
-// mobilecli or not) is checked again. Without a known install time (0) nothing
-// is remembered, as a reinstall could not be told apart. Only definite answers
-// are remembered: a check that failed (adb or the device having trouble) is
-// done again on the next dump. A debuggable Flutter app is checked every time:
-// its VM service moves with every start of the app.
-func (d *AndroidDevice) tryDumpFlutterSourceOfPackage(pkg string, installed int64) ([]types.ScreenElement, bool) {
-	if d.isKnownNotFlutter(pkg, installed) {
-		return nil, false
-	}
-	debuggable, refused := d.checkAppDebuggable(pkg)
-	if !debuggable {
-		if refused {
-			d.rememberNotFlutter(pkg, installed)
-		}
-		return nil, false
-	}
-	uri, notFlutter := d.flutterVMServiceURI(pkg)
+	uri, notFlutter := d.flutterVMServiceURI(app.Name)
 	if notFlutter {
-		d.rememberNotFlutter(pkg, installed)
+		d.rememberNotFlutter(app)
 	}
 	if uri == "" {
 		return nil, false
@@ -127,6 +92,29 @@ func (d *AndroidDevice) tryDumpFlutterSourceOfPackage(pkg string, installed int6
 	}
 	utils.Verbose("flutter: render-tree dump produced %d elements in %s", len(elements), time.Since(start))
 	return elements, true
+}
+
+// isKnownNotFlutter reports whether this build of the app answered before that it
+// has no Flutter engine.
+func (d *AndroidDevice) isKnownNotFlutter(app foregroundPackage) bool {
+	d.flutterMu.Lock()
+	defer d.flutterMu.Unlock()
+	installedAt, ok := d.notFlutterPackages[app.Name]
+	return ok && installedAt == app.InstalledAt
+}
+
+// rememberNotFlutter is not for an app with an unknown install time: a later
+// build of it could not be told apart.
+func (d *AndroidDevice) rememberNotFlutter(app foregroundPackage) {
+	if app.InstalledAt == 0 {
+		return
+	}
+	d.flutterMu.Lock()
+	defer d.flutterMu.Unlock()
+	if d.notFlutterPackages == nil {
+		d.notFlutterPackages = map[string]int64{}
+	}
+	d.notFlutterPackages[app.Name] = app.InstalledAt
 }
 
 // dumpFlutterSource reads the Flutter render tree over the VM service and
@@ -1163,36 +1151,4 @@ func friendlyRenderType(name string) string {
 // renderTypeAliases maps render-object class names to the friendlier widget name.
 var renderTypeAliases = map[string]string{
 	"Paragraph": "Text",
-}
-
-// isKnownNotFlutter reports whether pkg, in the install of that time, was
-// found not to be a debuggable Flutter app.
-func (d *AndroidDevice) isKnownNotFlutter(pkg string, installed int64) bool {
-	d.flutterMu.Lock()
-	defer d.flutterMu.Unlock()
-	checked, ok := d.notFlutterPackages[pkg]
-	return ok && checked == installed
-}
-
-// rememberNotFlutter records that pkg, installed at installed, is not a
-// debuggable Flutter app. An unknown install time (0) is not recorded: it
-// would also match a later build of the app.
-func (d *AndroidDevice) rememberNotFlutter(pkg string, installed int64) {
-	if installed == 0 {
-		return
-	}
-	d.flutterMu.Lock()
-	defer d.flutterMu.Unlock()
-	if d.notFlutterPackages == nil {
-		d.notFlutterPackages = map[string]int64{}
-	}
-	d.notFlutterPackages[pkg] = installed
-}
-
-// forgetFlutterVerdicts drops what is known about apps, for when one is
-// installed or removed.
-func (d *AndroidDevice) forgetFlutterVerdicts() {
-	d.flutterMu.Lock()
-	defer d.flutterMu.Unlock()
-	d.notFlutterPackages = nil
 }

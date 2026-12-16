@@ -11,10 +11,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fakeDeviceServer answers device.dump.ui with one labeled node in the given
-// package and records every method it is asked for.
-func fakeDeviceServer(t *testing.T, pkg string, methods *[]string) int {
+// deviceInFront returns a device whose DeviceServer has the given app in front,
+// showing one label, and records every method the server is asked for.
+func deviceInFront(t *testing.T, app foregroundPackage, methods *[]string) *AndroidDevice {
 	t.Helper()
+	foreground, err := json.Marshal(app)
+	require.NoError(t, err)
+	results := map[string]string{
+		"device.apps.foreground": string(foreground),
+		"device.dump.ui": `{"hierarchy":[{"class":"android.widget.TextView","text":"Hello","enabled":true,"visible":true,` +
+			`"rect":{"x":0,"y":0,"width":100,"height":50}}]}`,
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var req struct {
@@ -22,81 +29,54 @@ func fakeDeviceServer(t *testing.T, pkg string, methods *[]string) int {
 		}
 		_ = json.Unmarshal(body, &req)
 		*methods = append(*methods, req.Method)
-		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","result":{"package":"` + pkg + `","packageUpdated":1700000000000,"hierarchy":[` +
-			`{"class":"android.widget.TextView","text":"Hello","enabled":true,"visible":true,` +
-			`"rect":{"x":0,"y":0,"width":100,"height":50}}]}}`))
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","result":` + results[req.Method] + `}`))
 	}))
 	t.Cleanup(server.Close)
-	return tcpPort(t, server.Listener.Addr())
+	return &AndroidDevice{id: "no-such-device", serverPort: tcpPort(t, server.Listener.Addr())}
 }
 
-func TestDumpUiNodesKeepsTheForegroundPackageOfTheDump(t *testing.T) {
-	var methods []string
-	device := &AndroidDevice{id: "no-such-device", serverPort: fakeDeviceServer(t, "com.example.app", &methods)}
-
-	hierarchy, err := device.dumpUiNodes(DumpOptions{})
-
-	require.NoError(t, err)
-	assert.Equal(t, "com.example.app", hierarchy.Package)
-	assert.Equal(t, int64(1700000000000), hierarchy.PackageUpdated)
-	assert.Len(t, hierarchy.Hierarchy, 1)
-}
-
-// An app known not to be a debuggable Flutter app is dumped with the one call
-// to the DeviceServer, without the adb round trips of the Flutter check.
-func TestDumpSourceOfAnAppKnownNotToBeFlutterIsOneServerCall(t *testing.T) {
-	var methods []string
-	device := &AndroidDevice{id: "no-such-device", serverPort: fakeDeviceServer(t, "com.example.app", &methods)}
-	device.rememberNotFlutter("com.example.app", 1700000000000)
-
+// The app is asked for before the tree is read: the Flutter check can take
+// seconds, and a tree read before it would be out of date.
+func assertOnlyAskedForTheAppAndThenTheTree(t *testing.T, device *AndroidDevice, methods *[]string) {
+	t.Helper()
 	elements, err := device.DumpSource(DumpOptions{})
 
 	require.NoError(t, err)
 	require.Len(t, elements, 1)
 	assert.Equal(t, "Hello", *elements[0].Text)
-	assert.Equal(t, []string{"device.dump.ui"}, methods)
+	assert.Equal(t, []string{"device.apps.foreground", "device.dump.ui"}, *methods)
 }
 
-// A new build of the app, even one installed without mobilecli (gradle, adb),
-// may be debuggable or Flutter where the old build was not.
-func TestFlutterVerdictOnlyHoldsForTheInstallItWasCheckedIn(t *testing.T) {
+func TestDumpSourceOfAReleaseAppSkipsTheFlutterCheck(t *testing.T) {
+	var methods []string
+	device := deviceInFront(t, foregroundPackage{Name: "com.example.app", InstalledAt: 1700000000000}, &methods)
+
+	assertOnlyAskedForTheAppAndThenTheTree(t, device, &methods)
+}
+
+func TestDumpSourceOfADebuggableAppKnownNotToBeFlutterSkipsTheFlutterCheck(t *testing.T) {
+	var methods []string
+	app := foregroundPackage{Name: "com.example.app", Debuggable: true, InstalledAt: 1700000000000}
+	device := deviceInFront(t, app, &methods)
+	device.rememberNotFlutter(app)
+
+	assertOnlyAskedForTheAppAndThenTheTree(t, device, &methods)
+}
+
+// A new build of the app, installed with mobilecli or not, may be Flutter where
+// the old build was not.
+func TestNotFlutterOnlyHoldsForTheBuildThatSaidSo(t *testing.T) {
 	device := &AndroidDevice{id: "no-such-device"}
-	device.rememberNotFlutter("com.example.app", 1700000000000)
+	device.rememberNotFlutter(foregroundPackage{Name: "com.example.app", InstalledAt: 1700000000000})
 
-	assert.True(t, device.isKnownNotFlutter("com.example.app", 1700000000000))
-	assert.False(t, device.isKnownNotFlutter("com.example.app", 1700000099999))
-	assert.False(t, device.isKnownNotFlutter("com.example.other", 1700000000000))
+	assert.True(t, device.isKnownNotFlutter(foregroundPackage{Name: "com.example.app", InstalledAt: 1700000000000}))
+	assert.False(t, device.isKnownNotFlutter(foregroundPackage{Name: "com.example.app", InstalledAt: 1700000099999}))
+	assert.False(t, device.isKnownNotFlutter(foregroundPackage{Name: "com.example.other", InstalledAt: 1700000000000}))
 }
 
-func TestFlutterVerdictsAreForgottenWhenAppsChange(t *testing.T) {
+func TestNotFlutterIsNotRememberedWithoutAnInstallTime(t *testing.T) {
 	device := &AndroidDevice{id: "no-such-device"}
-	device.rememberNotFlutter("com.example.app", 1700000000000)
-	require.True(t, device.isKnownNotFlutter("com.example.app", 1700000000000))
+	device.rememberNotFlutter(foregroundPackage{Name: "com.example.app"})
 
-	device.forgetFlutterVerdicts()
-
-	assert.False(t, device.isKnownNotFlutter("com.example.app", 1700000000000))
-}
-
-// Without an install time a reinstall of the app could not be told apart, so
-// nothing is remembered and the app is checked on every dump.
-func TestFlutterVerdictIsNotRememberedWithoutAnInstallTime(t *testing.T) {
-	device := &AndroidDevice{id: "no-such-device"}
-	device.rememberNotFlutter("com.example.app", 0)
-
-	assert.False(t, device.isKnownNotFlutter("com.example.app", 0))
-}
-
-// Only run-as refusing the app is a verdict on it; a failed adb call is not.
-func TestOnlyARunAsRefusalCountsAsNotDebuggable(t *testing.T) {
-	// as printed by run-as on Android 17 (API 37)
-	assert.True(t, isRunAsRefusal("run-as: package not debuggable: com.wdiodemoapp\n"))
-	assert.True(t, isRunAsRefusal("run-as: package not an application: com.android.settings\n"))
-	// older Android releases
-	assert.True(t, isRunAsRefusal("run-as: Package 'com.example.app' is not debuggable\n"))
-
-	assert.False(t, isRunAsRefusal("adb: device 'emulator-5554' not found\n"))
-	assert.False(t, isRunAsRefusal("error: closed\n"))
-	assert.False(t, isRunAsRefusal("run-as: unknown package: com.example.app\n"))
-	assert.False(t, isRunAsRefusal(""))
+	assert.False(t, device.isKnownNotFlutter(foregroundPackage{Name: "com.example.app"}))
 }
