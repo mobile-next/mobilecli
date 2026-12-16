@@ -9,7 +9,7 @@
 * Fix(server): keep the HTTP connection open until a slow call is done, such as one that has to start the agent first, instead of closing it without an answer ([#650](https://github.com/mobile-next/mobilecli/pull/650), [#664](https://github.com/mobile-next/mobilecli/pull/664))
 * Fix(ios): `agent install` with a profile that cannot be used no longer removes the agent that is installed ([#664](https://github.com/mobile-next/mobilecli/pull/664))
 * Fix(ios): keep the app in front when a command has to start the agent on a simulator ([#662](https://github.com/mobile-next/mobilecli/pull/662))
-* Fix(ios): start screen recording on iOS 27 ([#660](https://github.com/mobile-next/mobilecli/pull/660))
+* Fix(ios): start screen recording fix for iOS 27 ([#660](https://github.com/mobile-next/mobilecli/pull/660))
 * Fix(ios): taps land in the right place, and without waiting, while an app is busy, and in iPhone-only apps on an iPad in landscape ([#654](https://github.com/mobile-next/mobilecli/pull/654)), thanks to [@winchesterdeeplay](https://github.com/winchesterdeeplay)
 * Fix(android): retry `dump ui` when uiautomator prints no XML ([#632](https://github.com/mobile-next/mobilecli/pull/632))
 
