@@ -6,44 +6,60 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestParseRunningApps(t *testing.T) {
-	list := "PID\tStatus\tLabel\n" +
-		"98448\t0\tUIKitApplication:com.apple.Preferences[af43][rb-legacy]\n" +
-		"-\t9\tUIKitApplication:com.apple.mobilesafari[4881][rb-legacy]\n" +
-		"93361\t0\tcom.apple.SpringBoard\n" +
-		"94166\t0\tUIKitApplication:com.apple.chrono.WidgetRenderer-Default[3fa6][rb-legacy]\n" +
-		"not a process\n"
-
-	assert.Equal(t, []simulatorApp{
-		{bundleID: "com.apple.Preferences", pid: 98448},
-		{bundleID: "com.apple.chrono.WidgetRenderer-Default", pid: 94166},
-	}, parseRunningApps(list))
-	assert.Empty(t, parseRunningApps(""))
-}
-
-func TestAppsInFront(t *testing.T) {
-	settings := simulatorApp{bundleID: "com.apple.Preferences", pid: 10}
-	safari := simulatorApp{bundleID: "com.apple.mobilesafari", pid: 20}
-	apps := []simulatorApp{settings, safari}
+func TestParseAppsInFront(t *testing.T) {
+	const (
+		settings     = "40197  47 /Runtimes/iOS 18.3.simruntime/Preferences.app/Preferences SIMULATOR_UDID=ABC-123 XPC_SERVICE_NAME=UIKitApplication:com.apple.Preferences[87cf][rb-legacy] HOME=/x\n"
+		safari       = "76377  53 /Runtimes/iOS 18.3.simruntime/MobileSafari.app/MobileSafari XPC_SERVICE_NAME=UIKitApplication:com.apple.mobilesafari[4881][rb-legacy] SIMULATOR_UDID=ABC-123\n"
+		inBackground = " 1637  46 /Runtimes/iOS 18.3.simruntime/Maps.app/Maps SIMULATOR_UDID=ABC-123 XPC_SERVICE_NAME=UIKitApplication:com.apple.Maps[3fa6][rb-legacy]\n"
+		otherDevice  = "  324  47 /Runtimes/iOS 18.3.simruntime/Maps.app/Maps SIMULATOR_UDID=DEF-456 XPC_SERVICE_NAME=UIKitApplication:com.apple.Maps[11aa][rb-legacy]\n"
+		notAnApp     = "93361  47 /Runtimes/iOS 18.3.simruntime/SpringBoard.app/SpringBoard SIMULATOR_UDID=ABC-123 XPC_SERVICE_NAME=com.apple.SpringBoard\n"
+		hostProcess  = "    1  47 /sbin/launchd\n"
+	)
+	settingsApp := simulatorApp{bundleID: "com.apple.Preferences", pid: 40197}
+	safariApp := simulatorApp{bundleID: "com.apple.mobilesafari", pid: 76377}
 
 	tests := []struct {
-		name       string
-		priorities string
-		expected   []simulatorApp
+		name     string
+		psOutput string
+		expected []simulatorApp
 	}{
-		{"one in front", "   10  47\n   20   4\n", []simulatorApp{settings}},
-		{"higher than needed", "   10   4\n   20  53\n", []simulatorApp{safari}},
-		{"one works in the background", "   10  47\n   20  46\n", []simulatorApp{settings}},
-		{"none in front", "   10   4\n   20  31\n", nil},
-		{"just switched", "   10  47\n   20  47\n", []simulatorApp{settings, safari}},
-		{"one has exited", "   20  47\n", []simulatorApp{safari}},
+		{"app in front", hostProcess + notAnApp + settings, []simulatorApp{settingsApp}},
+		{"higher than needed", safari, []simulatorApp{safariApp}},
+		{"another app works in the background", inBackground + settings, []simulatorApp{settingsApp}},
+		{"another simulator", otherDevice + settings, []simulatorApp{settingsApp}},
+		{"just switched", settings + safari, []simulatorApp{settingsApp, safariApp}},
+		{"none in front", hostProcess + notAnApp + inBackground + otherDevice, nil},
 		{"empty", "", nil},
 		{"malformed", "ps: illegal argument\n", nil},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.expected, appsInFront(apps, tt.priorities))
+			assert.Equal(t, tt.expected, parseAppsInFront(tt.psOutput, "ABC-123"))
 		})
 	}
+}
+
+func TestAppsInBoth(t *testing.T) {
+	settings := simulatorApp{bundleID: "com.apple.Preferences", pid: 10}
+	safari := simulatorApp{bundleID: "com.apple.mobilesafari", pid: 20}
+	restartedSafari := simulatorApp{bundleID: "com.apple.mobilesafari", pid: 30}
+
+	assert.Equal(t, []simulatorApp{settings}, appsInBoth([]simulatorApp{settings, safari}, []simulatorApp{settings}))
+	assert.Empty(t, appsInBoth([]simulatorApp{safari}, []simulatorApp{restartedSafari}))
+	assert.Empty(t, appsInBoth(nil, []simulatorApp{settings}))
+}
+
+func TestPickFrontApp(t *testing.T) {
+	settings := simulatorApp{bundleID: "com.apple.Preferences", pid: 10}
+	safari := simulatorApp{bundleID: "com.apple.mobilesafari", pid: 20}
+	widgets := simulatorApp{bundleID: homeScreenWidgetRenderer, pid: 30}
+	agent := simulatorApp{bundleID: agentRunnerBundleID, pid: 40}
+
+	assert.Equal(t, &settings, pickFrontApp([]simulatorApp{settings}))
+	assert.Equal(t, &settings, pickFrontApp([]simulatorApp{widgets, settings}), "opened from the home screen")
+	assert.Nil(t, pickFrontApp([]simulatorApp{widgets}), "home screen")
+	assert.Nil(t, pickFrontApp([]simulatorApp{agent}))
+	assert.Nil(t, pickFrontApp([]simulatorApp{settings, safari}))
+	assert.Nil(t, pickFrontApp(nil))
 }

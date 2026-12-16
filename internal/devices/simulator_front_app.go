@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
-	"strconv"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,67 +16,60 @@ const (
 	// priority or above, one that works in the background stays below it
 	frontAppPriority = 47
 
-	// draws the widgets of the home screen, and is in front when the home screen is
+	// draws the widgets of the home screen. it is in front when the home screen is,
+	// and can stay so for a few seconds after an app was opened
 	homeScreenWidgetRenderer = "com.apple.chrono.WidgetRenderer-Default"
 
-	// an app that just left the front can keep its priority for a moment, so only an
-	// app that is in front in every sample counts
-	frontAppMinSamples     = 3
-	frontAppMaxSamples     = 6
-	frontAppSampleInterval = 100 * time.Millisecond
+	// an app that just left the front keeps its priority for up to a second, so only
+	// an app that is in front in every sample counts
+	frontAppMinSamples     = 2
+	frontAppSampleInterval = 200 * time.Millisecond
+	frontAppSampleTime     = 1500 * time.Millisecond
 
-	// simctl answers within a second, these are for when it hangs
-	findFrontAppTimeout    = 2 * time.Second
-	restoreFrontAppTimeout = 2 * time.Second
+	findFrontAppTimeout    = 3 * time.Second
+	restoreFrontAppTimeout = 3 * time.Second
 
 	// the agent sees an app in front up to about 0.1s after its priority went up
 	frontAppSettleTime = 200 * time.Millisecond
 )
 
-// simulatorApp is an app that runs on a simulator. its pid is a pid of the host.
+// simulatorApp is an app that runs on a simulator, with its pid on the host.
 type simulatorApp struct {
 	bundleID string
 	pid      int
 }
 
-// parseRunningApps returns the apps in the output of `launchctl list`. An app is
-// listed as UIKitApplication:<bundle id>[<instance>], after its pid and its last
-// exit status. The pid is "-" when it does not run.
-func parseRunningApps(list string) []simulatorApp {
+// parseAppsInFront returns the apps of a simulator that have the priority of an app
+// in front, from the output of `ps -o pid=,pri=,command= -E`. An app has its bundle
+// id in its environment: XPC_SERVICE_NAME=UIKitApplication:<bundle id>[<instance>]
+func parseAppsInFront(psOutput, udid string) []simulatorApp {
 	var apps []simulatorApp
-	for _, line := range strings.Split(list, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) != 3 {
+	for _, line := range strings.Split(psOutput, "\n") {
+		var pid, priority int
+		if _, err := fmt.Sscan(line, &pid, &priority); err != nil || priority < frontAppPriority {
 			continue
 		}
-		label, isApp := strings.CutPrefix(fields[2], "UIKitApplication:")
-		bundleID, _, hasInstance := strings.Cut(label, "[")
-		pid, err := strconv.Atoi(fields[0])
-		if isApp && hasInstance && err == nil {
+		if processUDID, err := extractEnvValue(line, "SIMULATOR_UDID"); err != nil || processUDID != udid {
+			continue
+		}
+		service, err := extractEnvValue(line, "XPC_SERVICE_NAME")
+		if err != nil {
+			continue
+		}
+		if label, isApp := strings.CutPrefix(service, "UIKitApplication:"); isApp {
+			bundleID, _, _ := strings.Cut(label, "[")
 			apps = append(apps, simulatorApp{bundleID: bundleID, pid: pid})
 		}
 	}
 	return apps
 }
 
-// appsInFront returns the apps that have the priority of an app in front, according
-// to the output of `ps -o pid=,pri=`.
-func appsInFront(apps []simulatorApp, priorities string) []simulatorApp {
-	inFront := map[int]bool{}
-	for _, line := range strings.Split(priorities, "\n") {
-		var pid, priority int
-		if _, err := fmt.Sscan(line, &pid, &priority); err == nil && priority >= frontAppPriority {
-			inFront[pid] = true
-		}
+func (s *SimulatorDevice) listAppsInFront(ctx context.Context) ([]simulatorApp, error) {
+	output, err := exec.CommandContext(ctx, "/bin/ps", "-o", "pid=,pri=,command=", "-E", "-ww", "-e").Output()
+	if err != nil {
+		return nil, fmt.Errorf("failed to run ps command: %w", err)
 	}
-
-	var result []simulatorApp
-	for _, app := range apps {
-		if inFront[app.pid] {
-			result = append(result, app)
-		}
-	}
-	return result
+	return parseAppsInFront(string(output), s.UDID), nil
 }
 
 // findFrontApp returns the app in front without the help of the agent, or nil when
@@ -85,46 +78,49 @@ func (s *SimulatorDevice) findFrontApp() *simulatorApp {
 	ctx, cancel := context.WithTimeout(context.Background(), findFrontAppTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "xcrun", "simctl", "spawn", s.UDID, "launchctl", "list")
-	// a child that outlives the killed xcrun would keep the output open
-	cmd.WaitDelay = frontAppSampleInterval
-	list, err := cmd.Output()
-	if err != nil {
-		utils.Verbose("cannot tell which app is in front: %v", err)
-		return nil
-	}
-
-	apps := parseRunningApps(string(list))
-	for sample := 1; sample <= frontAppMaxSamples && len(apps) > 0; sample++ {
-		if len(apps) == 1 && sample > frontAppMinSamples {
+	var candidates []simulatorApp
+	startedAt := time.Now()
+	for sample := 1; ; sample++ {
+		inFront, err := s.listAppsInFront(ctx)
+		if err != nil {
+			utils.Verbose("cannot tell which app is in front: %v", err)
+			return nil
+		}
+		if sample == 1 {
+			candidates = inFront
+		} else {
+			candidates = appsInBoth(candidates, inFront)
+		}
+		isSettled := len(candidates) <= 1 && sample >= frontAppMinSamples
+		if isSettled || time.Since(startedAt) >= frontAppSampleTime {
 			break
 		}
-		if sample > 1 {
-			time.Sleep(frontAppSampleInterval)
-		}
-		apps = appsInFront(apps, hostPriorities(ctx, apps))
+		time.Sleep(frontAppSampleInterval)
 	}
+	return pickFrontApp(candidates)
+}
 
+// pickFrontApp returns the app among the candidates that is in front, or nil when
+// that is the home screen or when there is more than one.
+func pickFrontApp(candidates []simulatorApp) *simulatorApp {
+	apps := slices.DeleteFunc(slices.Clone(candidates), func(app simulatorApp) bool {
+		return app.bundleID == homeScreenWidgetRenderer || strings.HasSuffix(app.bundleID, agentRunnerBundleID)
+	})
 	if len(apps) != 1 {
-		utils.Verbose("cannot tell which app is in front: %d candidates", len(apps))
-		return nil
-	}
-	if apps[0].bundleID == homeScreenWidgetRenderer || strings.HasSuffix(apps[0].bundleID, agentRunnerBundleID) {
+		utils.Verbose("no single app is in front: %v", apps)
 		return nil
 	}
 	return &apps[0]
 }
 
-// hostPriorities returns a line with the pid and the priority of every app that
-// still runs.
-func hostPriorities(ctx context.Context, apps []simulatorApp) string {
-	pids := make([]string, 0, len(apps))
-	for _, app := range apps {
-		pids = append(pids, strconv.Itoa(app.pid))
+func appsInBoth(a, b []simulatorApp) []simulatorApp {
+	var both []simulatorApp
+	for _, app := range a {
+		if slices.Contains(b, app) {
+			both = append(both, app)
+		}
 	}
-	// ps fails when none of them runs anymore, which leaves no lines
-	output, _ := exec.CommandContext(ctx, "ps", "-o", "pid=,pri=", "-p", strings.Join(pids, ",")).Output()
-	return string(output)
+	return both
 }
 
 // restoreFrontApp brings an app back that launching the agent moved to the
@@ -143,13 +139,17 @@ func (s *SimulatorDevice) restoreFrontApp(app *simulatorApp) {
 		return
 	}
 
-	waitingFor := []simulatorApp{*app}
-	for len(appsInFront(waitingFor, hostPriorities(ctx, waitingFor))) == 0 {
-		if ctx.Err() != nil {
-			utils.Verbose("%s did not come back to the front within %s", app.bundleID, restoreFrontAppTimeout)
+	// not through the agent, which could hang for longer than the timeout
+	for {
+		inFront, err := s.listAppsInFront(ctx)
+		if err != nil {
+			utils.Verbose("%s did not come back to the front within %s: %v", app.bundleID, restoreFrontAppTimeout, err)
+			return
+		}
+		if slices.Contains(inFront, *app) {
+			time.Sleep(frontAppSettleTime)
 			return
 		}
 		time.Sleep(frontAppSampleInterval)
 	}
-	time.Sleep(frontAppSettleTime)
 }
