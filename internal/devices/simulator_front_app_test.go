@@ -62,6 +62,36 @@ func TestFrontAppIsNotSettledRightAfterGoingToTheHomeScreen(t *testing.T) {
 	assert.False(t, isFrontAppSettled([]simulatorApp{justLeft}, frontAppMinSamples-1))
 }
 
+func TestAppLeftForTheHomeScreenWhileSamplingIsNotInFront(t *testing.T) {
+	justLeft := simulatorApp{bundleID: "com.apple.Preferences", pid: 10}
+	widgets := simulatorApp{bundleID: homeScreenWidgetRenderer, pid: 30}
+	samples := [][]simulatorApp{{justLeft}, {justLeft, widgets}, {widgets}}
+
+	taken := 0
+	candidates, err := sampleAppsInFront(func() ([]simulatorApp, error) {
+		taken++
+		return samples[min(taken, len(samples))-1], nil
+	})
+
+	assert.NoError(t, err)
+	assert.Nil(t, pickFrontApp(candidates))
+	assert.Equal(t, len(samples), taken)
+}
+
+func TestAppThatStaysInFrontIsFoundWithTheFewestSamples(t *testing.T) {
+	settings := simulatorApp{bundleID: "com.apple.Preferences", pid: 10}
+
+	taken := 0
+	candidates, err := sampleAppsInFront(func() ([]simulatorApp, error) {
+		taken++
+		return []simulatorApp{settings}, nil
+	})
+
+	assert.NoError(t, err)
+	assert.Equal(t, &settings, pickFrontApp(candidates))
+	assert.Equal(t, frontAppMinSamples, taken)
+}
+
 func TestPickFrontApp(t *testing.T) {
 	settings := simulatorApp{bundleID: "com.apple.Preferences", pid: 10}
 	safari := simulatorApp{bundleID: "com.apple.mobilesafari", pid: 20}
