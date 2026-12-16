@@ -225,12 +225,11 @@ static id jsonSafe(id value) {
 
 + (void)gotoURL:(NSString *)urlStr inWebView:(UIView *)webView {
     [self runOnMainThread:^{
-        // a jump to a #fragment, and a url that runs a script or opens another app,
-        // stay on the same page
+        // a jump to a #fragment and a url that runs a script stay on the same page
         NSString *markOldPage =
             @"const to = new URL(url);"
-            @"const isJump = to.hash && to.href.split('#')[0] === location.href.split('#')[0];"
-            @"if (/^(https?|file|data|about):$/.test(to.protocol) && !isJump) { window.__mobilecliOldPage = true; }";
+            @"const isJump = to.href.includes('#') && to.href.split('#')[0] === location.href.split('#')[0];"
+            @"if (to.protocol !== 'javascript:' && !isJump) { window.__mobilecliOldPage = true; }";
         [(WKWebView *)webView callAsyncJavaScript:markOldPage
                                         arguments:@{@"url": urlStr}
                                           inFrame:nil
@@ -242,7 +241,8 @@ static id jsonSafe(id value) {
 }
 
 + (BOOL)isWebViewLoading:(UIView *)webView {
-    __block BOOL isLoading = NO;
+    // stays YES when the main thread is too busy to tell
+    __block BOOL isLoading = YES;
     [self runOnMainThread:^{ isLoading = [(WKWebView *)webView isLoading]; }];
     return isLoading;
 }

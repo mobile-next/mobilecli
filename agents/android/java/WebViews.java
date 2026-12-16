@@ -51,12 +51,11 @@ class WebViews {
 	}
 
 	static void loadUrl(WebView wv, String url) {
-		// a jump to a #fragment, and a url that runs a script or opens another app,
-		// stay on the same page
+		// a jump to a #fragment and a url that runs a script stay on the same page
 		wv.evaluateJavascript("(function() {" +
 			"  var to = new URL(" + JSONObject.quote(url) + ");" +
-			"  var isJump = to.hash && to.href.split('#')[0] === location.href.split('#')[0];" +
-			"  if (/^(https?|file|data|about):$/.test(to.protocol) && !isJump) { " + IS_OLD_PAGE + " = true; }" +
+			"  var isJump = to.href.includes('#') && to.href.split('#')[0] === location.href.split('#')[0];" +
+			"  if (to.protocol !== 'javascript:' && !isJump) { " + IS_OLD_PAGE + " = true; }" +
 			"})()", null);
 		wv.loadUrl(url);
 	}
@@ -95,11 +94,14 @@ class WebViews {
 			if ("\"loaded\"".equals(page)) {
 				return;
 			}
-			// a download, an empty answer or a failed request leaves the old page in place
+			// a download, an empty answer, a failed request or a link to another app leaves
+			// the old page in place
 			boolean isIdleOnOldPage = "\"old\"".equals(page) && AndroidBridge.runOnMainThread(wv::getProgress) == 100;
 			if (!isIdleOnOldPage) {
 				lastLoadingAt = System.currentTimeMillis();
 			} else if (System.currentTimeMillis() - lastLoadingAt >= NAVIGATION_OVER_AFTER_MS) {
+				// it is the page to stay on, so the next wait must not take it for an old one
+				AndroidBridge.evalJs(wv, IS_OLD_PAGE + " = false");
 				return;
 			}
 			if (System.currentTimeMillis() >= deadline) {
