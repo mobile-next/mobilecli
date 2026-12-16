@@ -13,7 +13,9 @@ import (
 
 const (
 	// apps of a simulator are processes of the host. the one in front runs at this
-	// priority or above, one that works in the background stays below it
+	// priority or above: it is BASEPRI_FOREGROUND of the macOS kernel (osfmk/kern/sched.h
+	// in xnu). BASEPRI_BACKGROUND, the most an app in the background gets, is 46. this is
+	// not an API, but it held on iOS 17.0, 18.3, 26.5 and 27.2 simulators
 	frontAppPriority = 47
 
 	// draws the widgets of the home screen. it is in front when the home screen is,
@@ -91,13 +93,20 @@ func (s *SimulatorDevice) findFrontApp() *simulatorApp {
 		} else {
 			candidates = appsInBoth(candidates, inFront)
 		}
-		isSettled := len(candidates) <= 1 && sample >= frontAppMinSamples
-		if isSettled || time.Since(startedAt) >= frontAppSampleTime {
+		if isFrontAppSettled(candidates, sample) || time.Since(startedAt) >= frontAppSampleTime {
 			break
 		}
 		time.Sleep(frontAppSampleInterval)
 	}
 	return pickFrontApp(candidates)
+}
+
+// isFrontAppSettled reports whether more samples would not change the answer. The widget
+// renderer counts as a candidate here, although it is never the answer: next to one app
+// it means that the app was just opened, or that it was just left for the home screen.
+// Only time tells which, as an app that was left drops out within a second.
+func isFrontAppSettled(candidates []simulatorApp, samples int) bool {
+	return len(candidates) <= 1 && samples >= frontAppMinSamples
 }
 
 // pickFrontApp returns the app among the candidates that is in front, or nil when

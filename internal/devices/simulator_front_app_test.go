@@ -50,6 +50,18 @@ func TestAppsInBoth(t *testing.T) {
 	assert.Empty(t, appsInBoth(nil, []simulatorApp{settings}))
 }
 
+func TestFrontAppIsNotSettledRightAfterGoingToTheHomeScreen(t *testing.T) {
+	justLeft := simulatorApp{bundleID: "com.apple.Preferences", pid: 10}
+	widgets := simulatorApp{bundleID: homeScreenWidgetRenderer, pid: 30}
+
+	// settling here would bring the app back that was just left
+	assert.False(t, isFrontAppSettled([]simulatorApp{justLeft, widgets}, frontAppMinSamples))
+	assert.True(t, isFrontAppSettled([]simulatorApp{widgets}, frontAppMinSamples))
+
+	assert.True(t, isFrontAppSettled([]simulatorApp{justLeft}, frontAppMinSamples))
+	assert.False(t, isFrontAppSettled([]simulatorApp{justLeft}, frontAppMinSamples-1))
+}
+
 func TestPickFrontApp(t *testing.T) {
 	settings := simulatorApp{bundleID: "com.apple.Preferences", pid: 10}
 	safari := simulatorApp{bundleID: "com.apple.mobilesafari", pid: 20}
