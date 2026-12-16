@@ -347,11 +347,13 @@ func TestNativeSigningStaysInsideTheBundle(t *testing.T) {
 	}
 }
 
-func TestAgentInputsAreRefusedBeforeTheOldAgentIsRemoved(t *testing.T) {
-	signWithoutAppleTools(t)
+func TestAgentProfilesAreRefusedOnEveryPlatform(t *testing.T) {
+	previous := useAppleTools
+	t.Cleanup(func() { useAppleTools = previous })
 	signer := rsaTestSigner(t)
 	const agentID = "com.example.agent"
-	opts := ResignOptions{P12Path: signer.writeP12(t), P12Password: testP12Password, RequiredBundleIDSuffix: agentID}
+	optsWithoutAppleTools := ResignOptions{P12Path: signer.writeP12(t), P12Password: testP12Password, RequiredBundleIDSuffix: agentID}
+	optsWithAppleTools := ResignOptions{RequiredBundleIDSuffix: agentID}
 	adHoc := testProfile(signer, "*")
 	adHoc["Entitlements"] = map[string]any{"application-identifier": testTeamID + ".*", "get-task-allow": false}
 
@@ -367,12 +369,21 @@ func TestAgentInputsAreRefusedBeforeTheOldAgentIsRemoved(t *testing.T) {
 		{"ad hoc", adHoc, "not a development profile"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := CheckAgentResignInputs(testUDID, writeProfile(t, signer, tc.profile), opts)
-			if tc.wantErr == "" {
-				assert.NoError(t, err)
-				return
+			profilePath := writeProfile(t, signer, tc.profile)
+			for _, withAppleTools := range []bool{false, true} {
+				useAppleTools = withAppleTools
+				opts := optsWithoutAppleTools
+				if withAppleTools {
+					opts = optsWithAppleTools
+				}
+
+				err := CheckAgentResignInputs(testUDID, profilePath, opts)
+				if tc.wantErr == "" {
+					assert.NoError(t, err, "with Apple's tools: %t", withAppleTools)
+					continue
+				}
+				assert.ErrorContains(t, err, tc.wantErr, "with Apple's tools: %t", withAppleTools)
 			}
-			assert.ErrorContains(t, err, tc.wantErr)
 		})
 	}
 }

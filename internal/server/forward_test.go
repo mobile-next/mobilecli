@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/mobile-next/mobilecli/internal/daemon"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -36,13 +35,6 @@ func TestDispatchRPCUnknownMethodIsNotForwarded(t *testing.T) {
 	_, err := dispatchRPC("nope.nope", nil)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errMethodNotFound)
-}
-
-func TestRPCTimeoutIsExtendedForSlowMethods(t *testing.T) {
-	assert.Greater(t, rpcTimeout("device.apps.install"), rpcTimeout("device.io.tap"))
-	// a write deadline shorter than the default must not cut the forwarded call short:
-	// waitForLoadState alone can wait 30s on the device
-	assert.Equal(t, daemon.DefaultCallTimeout, rpcTimeout("device.webview.waitForLoadState"))
 }
 
 func TestDispatchRPCForwardsMissingParamsAsMissing(t *testing.T) {

@@ -13,6 +13,7 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)gotoURL:(NSString *)urlStr inWebView:(UIView *)webView;
 + (void)reloadWebView:(UIView *)webView;
 + (BOOL)isWebViewLoading:(UIView *)webView;
++ (BOOL)stayOnPageIfIdle:(UIView *)webView;
 + (void)goBackWebView:(UIView *)webView;
 + (void)goForwardWebView:(UIView *)webView;
 @end

@@ -247,6 +247,19 @@ static id jsonSafe(id value) {
     return isLoading;
 }
 
+// The old page is the one to stay on, so the next wait must not take it for an old one.
+// Navigations are started on the main thread too, so none comes in between.
++ (BOOL)stayOnPageIfIdle:(UIView *)webView {
+    __block BOOL isIdle = NO;
+    [self runOnMainThread:^{
+        WKWebView *wv = (WKWebView *)webView;
+        if (wv.isLoading) return;
+        [wv evaluateJavaScript:@"window.__mobilecliOldPage = false" completionHandler:nil];
+        isIdle = YES;
+    }];
+    return isIdle;
+}
+
 + (void)reloadWebView:(UIView *)webView {
     [self runOnMainThread:^{
         [(WKWebView *)webView evaluateJavaScript:@"window.__mobilecliOldPage = true" completionHandler:nil];

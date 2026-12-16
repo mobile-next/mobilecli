@@ -282,39 +282,6 @@ func StartServer(addr string, enableCORS bool) error {
 	}
 }
 
-// extendedWriteDeadline reports how long the HTTP write deadline should be
-// extended for a given RPC method, and whether an extension applies at all.
-// Some methods perform slow device-side work (booting a device, installing or
-// uninstalling an app) that routinely exceeds the default WriteTimeout. Without
-// an extension the server closes the connection mid-response, which the caller
-// sees as an opaque EOF instead of the real result.
-func extendedWriteDeadline(method string) (time.Duration, bool) {
-	switch method {
-	case "device.boot", "device.apps.install", "device.apps.uninstall":
-		return 3 * time.Minute, true
-	case "device.screenrecord.stop":
-		return 35 * time.Second, true
-	case "device.io.picker.set":
-		// the deadline starts before the agent is started: a cold start can wait
-		// 20s for it (WaitForAgent), then the agent may step a long wheel row by
-		// row for up to 25s (devicekit.pickerTimeout), and the answer has to
-		// reach the caller
-		return 50 * time.Second, true
-	case "device.dump.ui":
-		return 60 * time.Second, true
-	case "device.io.keyboard.status", "device.io.keyboard.hide":
-		// status can have to start the on-device agent; hide adds injecting the
-		// in-app agent and the wait for the keyboard to close
-		return 60 * time.Second, true
-	}
-	if strings.HasPrefix(method, "device.webview.") {
-		// the first call can have to start the on-device agent (up to 20s) and inject
-		// the in-app one, and waitForLoadState waits up to 30s on the device
-		return 60 * time.Second, true
-	}
-	return 0, false
-}
-
 func handleJSONRPC(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -342,10 +309,9 @@ func handleJSONRPC(w http.ResponseWriter, r *http.Request) {
 	var result any
 	var err error
 
-	// HTTP-specific: extend the write deadline for long-running operations so a
-	// slow device-side call can't trip the default WriteTimeout and close the
-	// connection mid-response (which the caller sees as an EOF).
-	if d, ok := extendedWriteDeadline(req.Method); ok {
+	// HTTP-specific: the default WriteTimeout closes the connection on a call that
+	// outlives it, which the caller sees as an EOF instead of a result or an error.
+	if d, ok := writeDeadline(req.Method, req.Params); ok {
 		if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(d)); err != nil {
 			utils.Verbose("failed to extend write deadline: %v", err)
 		}
