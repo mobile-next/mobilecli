@@ -5,6 +5,7 @@ screenshot.png
 **/coverage*.out
 **/coverage*.html
 test/coverage
+test/flutter-demo
 test/test-results
 test/playwright-report
 /internal/agentassets/data/

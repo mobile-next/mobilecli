@@ -487,9 +487,8 @@ func TestLiveStreamAndRecordingShareOneAvcServer(t *testing.T) {
 	waitForExactBytes(t, live, firstGOP)
 
 	recording := startCapture(hub, src)
-	// the server answers the key frame request without SPS/PPS; the hub must
-	// put the cached ones in front so the recording starts decodable
-	waitForExactBytes(t, recording, concat(spsNAL(), ppsNAL(), timecodeNAL(9), keyFrameNAL(9), deltaFrameNAL(10)))
+	// the recording starts at the last key frame, without waiting for a new one
+	waitForExactBytes(t, recording, firstGOP)
 
 	assert.Equal(t, 1, launcher.launchCount(), "a second capture must not start a second AvcServer")
 

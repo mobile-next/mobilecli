@@ -237,6 +237,35 @@ var ioFillCmd = &cobra.Command{
 	},
 }
 
+var ioPickerCmd = &cobra.Command{
+	Use:   "picker",
+	Short: "Picker wheel commands",
+	Long:  `Commands for picker wheels on iOS devices and simulators.`,
+}
+
+var ioPickerSetCmd = &cobra.Command{
+	Use:   "set [x,y | @ref] [value]",
+	Short: "Turn a picker wheel on a device to a value",
+	Long:  `Turns the picker wheel at the given x,y coordinates ("x,y"), or at an element ref from the latest "dump ui" (e.g. "@e5"), to the given value. Typing does not move a wheel; this steps it until it shows the value, and fails when the wheel has no such value. iOS only: on Android a dropdown is a list, tap its item instead.`,
+	Args:  cobra.ExactArgs(2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		target, err := screenPointArg(args[0])
+		if err != nil {
+			return err
+		}
+
+		req := commands.PickerSetRequest{
+			DeviceID: deviceId,
+			X:        target.X,
+			Y:        target.Y,
+			Ref:      target.Ref,
+			Value:    args[1],
+		}
+
+		return runViaDaemon("cli.io.picker.set", req)
+	},
+}
+
 var ioSwipeCmd = &cobra.Command{
 	Use:   "swipe [x1,y1,x2,y2]",
 	Short: "Swipe on a device screen from one point to another",
@@ -376,6 +405,8 @@ func init() {
 	ioCmd.AddCommand(ioTextCmd)
 	ioCmd.AddCommand(ioKeysCmd)
 	ioCmd.AddCommand(ioFillCmd)
+	ioCmd.AddCommand(ioPickerCmd)
+	ioPickerCmd.AddCommand(ioPickerSetCmd)
 	ioCmd.AddCommand(ioSwipeCmd)
 	ioCmd.AddCommand(ioDragCmd)
 	ioCmd.AddCommand(ioPinchCmd)
@@ -395,6 +426,7 @@ func init() {
 	ioTextCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to send keys to")
 	ioKeysCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to press keys on")
 	ioFillCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to fill the focused text field on")
+	ioPickerSetCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to turn the picker wheel on")
 	ioSwipeCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to swipe on")
 	ioKeyboardStatusCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to check keyboard status on")
 	ioKeyboardHideCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to hide keyboard on")

@@ -99,6 +99,10 @@ func (d *IOSDevice) stopHeldLocationSimulation() (bool, error) {
 // locationDevice returns a device entry usable for location services, with the
 // iOS 17+ tunnel already up when one is needed.
 func (d *IOSDevice) locationDevice() (goios.DeviceEntry, error) {
+	if err := d.ensureDeveloperServices(func() { utils.Verbose("mounting developer disk image") }); err != nil {
+		return goios.DeviceEntry{}, err
+	}
+
 	if err := d.startTunnel(); err != nil {
 		return goios.DeviceEntry{}, fmt.Errorf("failed to start tunnel: %w", err)
 	}

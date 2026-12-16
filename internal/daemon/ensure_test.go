@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mobile-next/mobilecli/internal/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -87,7 +88,7 @@ func TestEnsureRunningRestartsDaemonOnVersionMismatch(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "v2", st.Version)
 	assert.NotEqual(t, old.PID, st.PID)
-	assert.False(t, processExists(old.PID), "old daemon should be gone")
+	assert.False(t, utils.ProcessExists(old.PID), "old daemon should be gone")
 }
 
 func TestEnsureRunningCleansStalePidFile(t *testing.T) {

@@ -1,3 +1,15 @@
+## [1.0.27](https://github.com/mobile-next/mobilecli/releases/tag/1.0.27) (2026-12-10)
+* Fix(ports): check port availability on 127.0.0.1, where agents listen ([#630](https://github.com/mobile-next/mobilecli/pull/630))
+* Fix(simulator): `device crashes list` lists the simulator's real crash reports, matched by platform 7 instead of `is_simulated` ([#631](https://github.com/mobile-next/mobilecli/pull/631))
+* Fix(android): find chrome without waiting for frozen apps ([#638](https://github.com/mobile-next/mobilecli/pull/638))
+
+## [1.0.26](https://github.com/mobile-next/mobilecli/releases/tag/1.0.26) (2026-12-05)
+* Fix: keep executable bit on Unix release ZIPs ([#625](https://github.com/mobile-next/mobilecli/pull/625)), thanks to [@viftode4](https://github.com/viftode4)
+* Feat(ios): minimum supported iOS version is now 15, required to build devicekit with Xcode 27 ([#626](https://github.com/mobile-next/mobilecli/pull/626))
+* Fix(android): start late joiners at the cached key frame in case both video recording and streaming happening at the same time ([#624](https://github.com/mobile-next/mobilecli/pull/624))
+* Fix(android): cap the avc stream at its frame rate ([#619](https://github.com/mobile-next/mobilecli/pull/619))
+* Feat(android): `apps permissions` links to approve app-link domains ([#618](https://github.com/mobile-next/mobilecli/pull/618))
+
 ## [1.0.25](https://github.com/mobile-next/mobilecli/releases/tag/1.0.25) (2026-11-30)
 * Fix(ios): device info on real iOS devices without the agent ([#604](https://github.com/mobile-next/mobilecli/pull/604))
 * Fix(ios): skip revoked signing certificates when re-signing ([#571](https://github.com/mobile-next/mobilecli/pull/571))

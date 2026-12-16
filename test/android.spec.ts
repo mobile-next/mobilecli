@@ -3,8 +3,10 @@ import {execFileSync, spawn} from 'child_process';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
-import type {InstalledApp, Point, UIElement, UIDumpResponse, ForegroundAppResponse} from './types';
+import type {Device, InstalledApp, Point, UIElement, UIDumpResponse, ForegroundAppResponse} from './types';
+import {adb, adbSerialOf, adbShell, isDeviceAwake, wakeDeviceAndDismissKeyguard} from './adb';
 import {coverageEnv} from './coverage';
+import {describeFsEdgeCases, type FsCommands} from './fs-edge-cases';
 import {eventually} from './poll';
 import {
 	expectAppShape,
@@ -82,15 +84,6 @@ const UIAUTOMATOR_DUMP_FILE = '/sdcard/mobilecli-test-uiautomator.xml';
 
 // macOS's os.tmpdir() is too long for a unix socket path
 const DAEMON_HOME_ROOT = process.platform === 'darwin' ? '/tmp' : os.tmpdir();
-
-type Device = {
-	id: string;
-	name: string;
-	platform: string;
-	type: string;
-	version: string;
-	state: string;
-};
 
 type DragTiming = {
 	holdMs: number;
@@ -359,6 +352,11 @@ test.describe('Android Tests', () => {
 			const names = entries.map((e: any) => e.name);
 			expect(names).not.toContain('mobilecli-test');
 		});
+	});
+
+	describeFsEdgeCases({
+		commands: () => device ? fsCommandsFor(device.id) : null,
+		writableDir: () => '/sdcard/Download',
 	});
 
 	test.describe('a package name carrying a shell command', () => {
@@ -992,52 +990,6 @@ function makePrivateDaemonHome(): string {
 	return fs.mkdtempSync(path.join(DAEMON_HOME_ROOT, 'mcli-idle-'));
 }
 
-// mobilecli names an emulator by its avd, adb by its serial, so the tests that
-// reach the device through adb need the serial of the device under test
-function adbSerialOf(device: Device): string {
-	if (device.type === 'real') {
-		return device.id;
-	}
-	const serials = adb([], ['devices']).split('\n')
-		.filter(line => line.startsWith('emulator-'))
-		.map(line => line.split('\t')[0]);
-	const serial = serials.find(candidate => adb(['-s', candidate], ['emu', 'avd', 'name']).split('\n')[0].trim() === device.id);
-	if (!serial) {
-		throw new Error(`no running emulator is the avd ${device.id} (emulators: ${serials.join(', ')})`);
-	}
-	return serial;
-}
-
-function adbPath(): string {
-	const sdk = process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT;
-	const bundled = sdk ? path.join(sdk, 'platform-tools', 'adb') : '';
-	return bundled && fs.existsSync(bundled) ? bundled : 'adb';
-}
-
-function adb(selector: string[], args: string[]): string {
-	return execFileSync(adbPath(), [...selector, ...args], {encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe']});
-}
-
-// a command the device shell runs, reporting its exit status instead of throwing
-function adbShell(serial: string, command: string): {ok: boolean; output: string} {
-	try {
-		return {ok: true, output: adb(['-s', serial], ['shell', command])};
-	} catch (error: any) {
-		return {ok: false, output: `${error.stdout ?? ''}${error.stderr ?? ''}`};
-	}
-}
-
-// a sleeping device has no display to record and no app in the foreground, so
-// screenrecord and the foreground tests fail on it. waking an awake device is a no-op
-function wakeDeviceAndDismissKeyguard(serial: string): void {
-	adb(['-s', serial], ['shell', 'input', 'keyevent', 'KEYCODE_WAKEUP']);
-	adb(['-s', serial], ['shell', 'wm', 'dismiss-keyguard']);
-}
-
-function isDeviceAwake(serial: string): boolean {
-	return adbShell(serial, 'dumpsys power').output.includes('mWakefulness=Awake');
-}
-
 // a daemon of its own, started with env, launches the server the test wants. the
 // shared daemon's server must be gone first, or the new daemon adopts it instead,
 // and that one was started with the default idle timeout
@@ -1589,6 +1541,16 @@ function probeVideoDimensions(videoPath: string): Dimensions {
 
 	const [width, height] = output.split('x').map(Number);
 	return {width, height};
+}
+
+function fsCommandsFor(deviceId: string): FsCommands {
+	return {
+		push: (localPath, remotePath) => fsPush(deviceId, localPath, remotePath),
+		pull: (remotePath, localPath) => fsPull(deviceId, remotePath, localPath),
+		mkdir: (remotePath, parents) => fsMkdir(deviceId, remotePath, parents),
+		rm: (remotePath, recursive) => fsRm(deviceId, remotePath, recursive),
+		ls: remotePath => fsList(deviceId, remotePath),
+	};
 }
 
 function writeTempFile(content: string): string {

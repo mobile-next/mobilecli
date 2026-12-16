@@ -203,6 +203,9 @@ mobilecli io text --device <device-id> 'hello world'
 # Replace the focused field's text in one step ('' clears it)
 mobilecli io fill --device <device-id> 'hello world'
 
+# Turn an iOS picker wheel to a value (at x,y or an element ref)
+mobilecli io picker set --device <device-id> 200,760 'Appium is awesome'
+
 # Read device clipboard
 mobilecli io clipboard get --device <device-id>
 
@@ -606,12 +609,25 @@ wscat -c ws://localhost:12000/ws
 
 ### iOS Real Devices
 
+**Developer Mode** has to be on (Settings > Privacy & Security > Developer Mode). On iOS 17 and later, mobilecli also mounts Apple's developer disk image when the device has none, for example after a reboot. The image is downloaded once, and the computer has to be online to mount it.
+
 The on-device agent requires a valid development provisioning profile for your device and a corresponding signing certificate with its private key in your Mac's keychain:
 
 ```bash
 mobilecli agent install --device <device-id> \
   --provisioning-profile "/path/to/profile.mobileprovision"
 ```
+
+On Linux and Windows there is no keychain, so pass the certificate and its private key as a `.p12` file. Its password is read from `MOBILECLI_P12_PASSWORD`:
+
+```bash
+export MOBILECLI_P12_PASSWORD=...   # PowerShell: $env:MOBILECLI_P12_PASSWORD = "..."
+mobilecli agent install --device <device-id> \
+  --provisioning-profile "/path/to/profile.mobileprovision" \
+  --p12 "/path/to/certificate.p12"
+```
+
+The profile must include both the certificate and the device. `apps install --force-resign` takes the same options. `--p12` is not supported on macOS.
 
 Wildcard profiles (`TEAMID.*`) keep the agent's default bundle ID. Explicit App ID profiles (e.g. Xcode-managed) are supported too: the agent is renamed to the profile's bundle ID, which must end with `com.mobilenext.devicekit-iosUITests.xctrunner`.
 

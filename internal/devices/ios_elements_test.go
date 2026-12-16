@@ -78,3 +78,20 @@ func TestFindRecordButtonFailsWhenItCannotTellWhichButtonRecords(t *testing.T) {
 		t.Error("expected an error when there is no button at all")
 	}
 }
+
+func TestTheStartButtonOfTheBroadcastPickerIsFoundOnEveryIOS(t *testing.T) {
+	// what the picker shows on iOS 26 and on iOS 27
+	for _, names := range [][]string{
+		{"Screen Broadcast", "BroadcastUploadExtension", "Start Broadcast", "Microphone"},
+		{"Screen Sharing", "BroadcastUploadExtension", "Start Sharing", "Microphone"},
+	} {
+		var elements []ScreenElement
+		for i := range names {
+			elements = append(elements, ScreenElement{Type: "Button", Name: &names[i]})
+		}
+		button := findElementNamed(elements, startBroadcastButtonNames)
+		if button == nil || *button.Name != names[2] {
+			t.Errorf("expected %q, got %v", names[2], button)
+		}
+	}
+}

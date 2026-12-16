@@ -33,6 +33,6 @@ function readOrFailure<T>(read: () => T): T | FailedRead {
 //
 // The returned value is a normal expect matcher, so any assertion works. A read
 // that throws, like a dump taken while an app is still starting, is retried too.
-export function eventually<T>(read: () => T, message: string) {
-	return expect.poll(() => readOrFailure(read), {...POLL_OPTIONS, message});
+export function eventually<T>(read: () => T, message: string, timeout = POLL_OPTIONS.timeout) {
+	return expect.poll(() => readOrFailure(read), {...POLL_OPTIONS, timeout, message});
 }

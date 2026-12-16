@@ -294,11 +294,22 @@ func extendedWriteDeadline(method string) (time.Duration, bool) {
 		return 3 * time.Minute, true
 	case "device.screenrecord.stop":
 		return 35 * time.Second, true
+	case "device.io.picker.set":
+		// the deadline starts before the agent is started: a cold start can wait
+		// 20s for it (WaitForAgent), then the agent may step a long wheel row by
+		// row for up to 25s (devicekit.pickerTimeout), and the answer has to
+		// reach the caller
+		return 50 * time.Second, true
 	case "device.dump.ui":
 		return 60 * time.Second, true
 	case "device.io.keyboard.status", "device.io.keyboard.hide":
 		// status can have to start the on-device agent; hide adds injecting the
 		// in-app agent and the wait for the keyboard to close
+		return 60 * time.Second, true
+	}
+	if strings.HasPrefix(method, "device.webview.") {
+		// the first call can have to start the on-device agent (up to 20s) and inject
+		// the in-app one, and waitForLoadState waits up to 30s on the device
 		return 60 * time.Second, true
 	}
 	return 0, false
@@ -326,7 +337,7 @@ func handleJSONRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	utils.Info("Request ID: %v, Method: %s, Params: %s", req.ID, req.Method, string(req.Params))
+	utils.Info("Request ID: %v, Method: %s, Params: %s", req.ID, req.Method, paramsForLog(req.Params))
 
 	var result any
 	var err error
@@ -799,6 +810,46 @@ func handleIoFill(params json.RawMessage) (any, error) {
 	return okResult(response)
 }
 
+type IoPickerSetParams struct {
+	DeviceID string  `json:"deviceId"`
+	X        *int    `json:"x"`
+	Y        *int    `json:"y"`
+	Value    *string `json:"value"`
+}
+
+func handleIoPickerSet(params json.RawMessage) (any, error) {
+	if len(params) == 0 {
+		return nil, fmt.Errorf("'params' is required with fields: deviceId, x, y, value")
+	}
+
+	var ioPickerSetParams IoPickerSetParams
+	if err := json.Unmarshal(params, &ioPickerSetParams); err != nil {
+		return nil, fmt.Errorf("invalid parameters: %w. Expected fields: deviceId, x, y, value", err)
+	}
+
+	if ioPickerSetParams.DeviceID == "" {
+		return nil, fmt.Errorf("'deviceId' is required")
+	}
+
+	if ioPickerSetParams.X == nil || ioPickerSetParams.Y == nil {
+		return nil, fmt.Errorf("'x' and 'y' are required")
+	}
+
+	if ioPickerSetParams.Value == nil || *ioPickerSetParams.Value == "" {
+		return nil, fmt.Errorf("'value' is required")
+	}
+
+	req := commands.PickerSetRequest{
+		DeviceID: ioPickerSetParams.DeviceID,
+		X:        *ioPickerSetParams.X,
+		Y:        *ioPickerSetParams.Y,
+		Value:    *ioPickerSetParams.Value,
+	}
+
+	response := commands.PickerSetCommand(req)
+	return okResult(response)
+}
+
 type IoButtonParams struct {
 	DeviceID string `json:"deviceId"`
 	Button   string `json:"button"`
@@ -861,7 +912,7 @@ type DeviceRebootParams struct {
 type DumpUIParams struct {
 	DeviceID string `json:"deviceId"`
 	Format   string `json:"format,omitempty"` // "json" or "raw"
-	Full     bool   `json:"full,omitempty"`   // include the on-screen keyboard, the Android status bar and other normally hidden windows
+	Full     bool   `json:"full,omitempty"`   // include the on-screen keyboard, the status bar and other normally hidden windows
 }
 
 type AppsLaunchParams struct {
@@ -892,6 +943,8 @@ type AppsInstallParams struct {
 	ForceResign         bool   `json:"forceResign,omitempty"`
 	ProvisioningProfile string `json:"provisioningProfile,omitempty"`
 	SigningIdentity     string `json:"signingIdentity,omitempty"`
+	P12                 string `json:"p12,omitempty"`
+	P12Password         string `json:"p12Password,omitempty"`
 }
 
 type AppsUninstallParams struct {
@@ -1403,6 +1456,8 @@ func handleAppsInstall(params json.RawMessage) (any, error) {
 		ForceResign:         p.ForceResign,
 		ProvisioningProfile: p.ProvisioningProfile,
 		SigningIdentity:     p.SigningIdentity,
+		P12:                 p.P12,
+		P12Password:         p.P12Password,
 	}
 
 	response := commands.InstallAppCommand(req)
