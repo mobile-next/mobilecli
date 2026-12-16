@@ -82,7 +82,7 @@ export interface WebViewQueryResult {
 	value: string | null;
 }
 
-// `goto`, `back` and `forward` return as soon as the navigation is requested, and
+// `back` and `forward` return as soon as the navigation is requested, and after them
 // `wait` can observe the load event of the page still on screen. polling the url
 // is what actually proves the navigation landed, without a guessed sleep.
 // a read that lands mid-navigation throws, and eventually retries it on the new page.

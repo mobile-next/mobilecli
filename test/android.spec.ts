@@ -4,7 +4,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
 import type {Device, InstalledApp, Point, UIElement, UIDumpResponse, ForegroundAppResponse} from './types';
-import {adb, adbSerialOf, adbShell, isDeviceAwake, wakeDeviceAndDismissKeyguard} from './adb';
+import {adb, adbSerialOf, adbShell, isDeviceAwake, wakeDeviceAndDismissKeyguard, withSlowNetwork} from './adb';
 import {coverageEnv} from './coverage';
 import {describeFsEdgeCases, type FsCommands} from './fs-edge-cases';
 import {eventually} from './poll';
@@ -615,13 +615,8 @@ test.describe('Android Tests', () => {
 
 			// the app restores whatever url the webview last showed, so start every
 			// run from the sample page instead of inheriting the previous run's state
-			// when the webview is already on the sample page, the page it is leaving
-			// still answers as loaded until the reload commits, and whatever a test
-			// set on it is lost; so mark that page and wait for one without the mark
-			markWebViewPageAsOld(deviceId, webViewId);
 			webViewGoto(deviceId, webViewId, WEBVIEW_SAMPLE_URL);
 			webViewWait(deviceId, webViewId, 'load');
-			await eventually(() => isWebViewPageOld(deviceId, webViewId), 'the webview never loaded a fresh page').toBe(false);
 
 			// the webview is listed as soon as it exists, before its page has a title,
 			// so settle it here rather than leaving every test to race the load
@@ -764,6 +759,28 @@ test.describe('Android Tests', () => {
 			await expectWebViewUrlToBecome(() => webViewUrl(device!.id, webViewId), WEBVIEW_DONE_URL);
 		});
 
+		test('should wait for the new page after a reload, and after going to the same url', ({deviceType}) => {
+			test.skip(!device, 'No Android device found');
+			test.skip(deviceType === 'real', 'only an emulator can slow its network down');
+
+			for (const navigate of [
+				() => webViewReload(device!.id, webViewId),
+				() => webViewGoto(device!.id, webViewId, webViewUrl(device!.id, webViewId)),
+			]) {
+				webViewEval(device!.id, webViewId, '(() => { window.__isPageBefore = true; return true; })()');
+
+				// the page before the navigation stays on screen for as long as the next one
+				// takes to arrive, which is too short to notice on a fast network
+				withSlowNetwork(adbSerialOf(device!), () => {
+					navigate();
+					webViewWait(device!.id, webViewId, 'load');
+				});
+
+				// asked once, right away: a wait that ends on the page before the navigation
+				// is the bug this test is for
+				expect(webViewEval(device!.id, webViewId, 'String(window.__isPageBefore)')).toBe('undefined');
+			}
+		});
 	});
 
 	// a person typing on the on-screen keyboard never takes the device out of touch
@@ -1397,14 +1414,6 @@ function recordTouchesInWebView(deviceId: string, webViewId: string): void {
 
 function fingersPerTouchInWebView(deviceId: string, webViewId: string): number[] {
 	return JSON.parse(webViewEval(deviceId, webViewId, 'JSON.stringify(window.__fingersPerTouch)') as string);
-}
-
-function markWebViewPageAsOld(deviceId: string, webViewId: string): void {
-	webViewEval(deviceId, webViewId, '(() => { window.__oldPage = true; return true; })()');
-}
-
-function isWebViewPageOld(deviceId: string, webViewId: string): boolean {
-	return webViewEval(deviceId, webViewId, 'String(window.__oldPage)') === 'true';
 }
 
 // follows one drag through the page: where it starts, how often it moves and

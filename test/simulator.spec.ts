@@ -572,6 +572,22 @@ test.describe('iOS Simulator Tests', () => {
 					await expectWebViewUrlToBecome(() => webViewUrl(simulatorId, webViewId), WEBVIEW_DONE_URL);
 				});
 
+				test('should wait for the new page after a reload, and after going to the same url', () => {
+					for (const navigate of [
+						() => webViewReload(simulatorId, webViewId),
+						() => webViewGoto(simulatorId, webViewId, webViewUrl(simulatorId, webViewId)),
+					]) {
+						webViewEval(simulatorId, webViewId, '(() => { window.__isPageBefore = true; return true; })()');
+
+						navigate();
+						webViewWait(simulatorId, webViewId, 'load');
+
+						// asked once, right away: a wait that ends on the page before the navigation
+						// is the bug this test is for
+						expect(webViewEval(simulatorId, webViewId, 'String(window.__isPageBefore)')).toBe('undefined');
+					}
+				});
+
 				// last in the group: the agent runs inside the app, so a crash here would
 				// take the webview down with it and fail every test placed after this one
 				test('should evaluate values json cannot represent without crashing the app', () => {

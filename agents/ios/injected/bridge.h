@@ -12,6 +12,7 @@ NS_ASSUME_NONNULL_BEGIN
 + (NSDictionary *)evaluateJS:(NSString *)expression inWebView:(UIView *)webView;
 + (void)gotoURL:(NSString *)urlStr inWebView:(UIView *)webView;
 + (void)reloadWebView:(UIView *)webView;
++ (BOOL)isWebViewLoading:(UIView *)webView;
 + (void)goBackWebView:(UIView *)webView;
 + (void)goForwardWebView:(UIView *)webView;
 @end

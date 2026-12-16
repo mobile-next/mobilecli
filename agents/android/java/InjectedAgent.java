@@ -41,7 +41,7 @@ public class InjectedAgent implements JsonRpcSocketServer.Dispatcher {
 				String wvId = JsonRpcSocketServer.requireParam(params, "id");
 				String url = JsonRpcSocketServer.requireParam(params, "url");
 				AndroidBridge.runOnMainThread(() -> {
-					WebViews.lookupWebView(wvId).loadUrl(url);
+					WebViews.loadUrl(WebViews.lookupWebView(wvId), url);
 					return null;
 				});
 				return new JSONObject().put("status", "ok");
