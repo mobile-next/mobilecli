@@ -12,9 +12,9 @@ import (
 // Both screen-capture entry points validate fps before any device work, so a
 // negative value can never reach the device capture launch. There's no device
 // mocking in this package, so success cases (omitted/zero/positive) are
-// asserted by confirming they get PAST fps validation — they fail later with
-// "error finding device" in this device-less test environment, not with the
-// fps error. Only negative should fail with the fps error specifically.
+// asserted by confirming they get PAST fps validation — they fail later because
+// the device they name does not exist, not with the fps error. Only negative
+// should fail with the fps error specifically.
 func TestScreenCaptureSessionFPSValidation(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -28,10 +28,10 @@ func TestScreenCaptureSessionFPSValidation(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			params, _ := json.Marshal(commands.ScreenCaptureRequest{Format: "avc", FPS: c.fps})
+			params, _ := json.Marshal(commands.ScreenCaptureRequest{DeviceID: "no-such-device", Format: "avc", FPS: c.fps})
 			_, err := handleScreenCaptureSession(params)
 			if err == nil {
-				t.Fatalf("expected an error (no device in test env), got nil")
+				t.Fatalf("expected an error (no such device), got nil")
 			}
 			isFPSErr := strings.Contains(err.Error(), "fps must not be negative")
 			if isFPSErr != c.wantFPSErr {
@@ -54,10 +54,10 @@ func TestScreenCaptureFPSValidation(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			params, _ := json.Marshal(commands.ScreenCaptureRequest{Format: "avc", FPS: c.fps})
+			params, _ := json.Marshal(commands.ScreenCaptureRequest{DeviceID: "no-such-device", Format: "avc", FPS: c.fps})
 			err := handleScreenCapture(nil, httptest.NewRecorder(), params)
 			if err == nil {
-				t.Fatalf("expected an error (no device in test env), got nil")
+				t.Fatalf("expected an error (no such device), got nil")
 			}
 			isFPSErr := strings.Contains(err.Error(), "fps must not be negative")
 			if isFPSErr != c.wantFPSErr {

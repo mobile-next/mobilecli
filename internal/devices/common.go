@@ -87,7 +87,17 @@ const (
 	DefaultScale = 1.0
 	// default streaming framerate (frames per second)
 	DefaultFramerate = 30
+	// default avc framerate of iOS simulators, which the host's encoder keeps up with
+	DefaultSimulatorAvcFramerate = 60
 )
+
+// DefaultScreenCaptureFramerate is the framerate of a capture that names none.
+func DefaultScreenCaptureFramerate(device ControllableDevice, format string) int {
+	if _, isSimulator := device.(*SimulatorDevice); isSimulator && format == FormatAVC {
+		return DefaultSimulatorAvcFramerate
+	}
+	return DefaultFramerate
+}
 
 func buildMjpegURL(port, fps int, scale float64) string {
 	url := fmt.Sprintf("http://localhost:%d/mjpeg", port)
@@ -439,6 +449,7 @@ func GetAllControllableDevices(includeOffline bool) ([]ControllableDevice, error
 			allDevices = append(allDevices, &SimulatorDevice{
 				Simulator:       sim,
 				deviceKitClient: nil,
+				avc:             &simulatorAvc{},
 			})
 		}
 	}

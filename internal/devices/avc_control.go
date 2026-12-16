@@ -16,9 +16,10 @@ import (
 const avcControlSocket = "mobilecli-avc"
 
 // SetAvcBitrate changes the bitrate of an in-flight AVC capture without
-// restarting the stream. Both platforms accept the same payload
+// restarting the stream. Every encoder accepts the same payload
 // ("screencapture.setBitrate" with a "bps" param); only the transport differs —
-// Android over the localabstract control socket, iOS over the live stream conn.
+// Android over the localabstract control socket, iOS over the live stream conn,
+// iOS simulators over the capture tool's stdin.
 func SetAvcBitrate(device ControllableDevice, bitrate int) error {
 	switch dev := device.(type) {
 	case *AndroidDevice:
@@ -34,6 +35,8 @@ func SetAvcBitrate(device ControllableDevice, bitrate int) error {
 		}
 		return nil
 	case *IOSDevice:
+		return dev.sendAvcControl("screencapture.setBitrate", map[string]any{"bps": bitrate})
+	case *SimulatorDevice:
 		return dev.sendAvcControl("screencapture.setBitrate", map[string]any{"bps": bitrate})
 	default:
 		return fmt.Errorf("live bitrate control is not supported for this device type")
@@ -54,6 +57,8 @@ func RequestAvcKeyFrame(device ControllableDevice) error {
 		}
 		return nil
 	case *IOSDevice:
+		return dev.sendAvcControl("screencapture.requestKeyFrame", nil)
+	case *SimulatorDevice:
 		return dev.sendAvcControl("screencapture.requestKeyFrame", nil)
 	default:
 		return fmt.Errorf("keyframe request is not supported for this device type")

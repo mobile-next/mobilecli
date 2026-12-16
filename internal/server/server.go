@@ -1636,7 +1636,8 @@ func newJsonRpcNotification(message string) map[string]any {
 
 // handleScreenCaptureSession creates a streaming session and returns sessionUrl
 // withScreenCaptureDefaults validates a screen capture request and returns it
-// with the omitted format, quality, scale and fps filled in.
+// with the omitted format, quality and scale filled in. An omitted fps stays 0: its
+// default depends on the device, see devices.DefaultScreenCaptureFramerate.
 func withScreenCaptureDefaults(req commands.ScreenCaptureRequest) (commands.ScreenCaptureRequest, error) {
 	if req.Format == "" {
 		req.Format = devices.FormatMJPEG
@@ -1655,9 +1656,6 @@ func withScreenCaptureDefaults(req commands.ScreenCaptureRequest) (commands.Scre
 	}
 	if req.Scale == 0.0 {
 		req.Scale = devices.DefaultScale
-	}
-	if req.FPS == 0 {
-		req.FPS = devices.DefaultFramerate
 	}
 	return req, nil
 }
@@ -1705,13 +1703,6 @@ func handleScreenCaptureSession(params json.RawMessage) (any, error) {
 	target, err := resolveDevice(screenCaptureParams.DeviceID)
 	if err != nil {
 		return nil, err
-	}
-
-	// avc format validation based on device type
-	if screenCaptureParams.Format == devices.FormatAVC {
-		if target.Platform == "ios" && target.Type == "simulator" {
-			return nil, fmt.Errorf("avc format is not supported on iOS simulators")
-		}
 	}
 
 	// ensure session manager is initialized for non-server Execute usage
@@ -2021,11 +2012,8 @@ func handleScreenCapture(r *http.Request, w http.ResponseWriter, params json.Raw
 		return fmt.Errorf("error finding device: %w", err)
 	}
 
-	// avc format is supported on Android and iOS real devices (not simulators)
-	if screenCaptureParams.Format == devices.FormatAVC {
-		if targetDevice.Platform() == "ios" && targetDevice.DeviceType() == "simulator" {
-			return fmt.Errorf("avc format is not supported on iOS simulators")
-		}
+	if screenCaptureParams.FPS == 0 {
+		screenCaptureParams.FPS = devices.DefaultScreenCaptureFramerate(targetDevice, screenCaptureParams.Format)
 	}
 
 	// Set headers for streaming response based on format
@@ -2046,12 +2034,14 @@ func handleScreenCapture(r *http.Request, w http.ResponseWriter, params json.Raw
 		progressCallback = mjpegProgressWriter(w)
 	}
 
-	err = targetDevice.StartAgent(devices.StartAgentConfig{
-		OnProgress: progressCallback,
-		Hook:       commands.GetShutdownHook(),
-	})
-	if err != nil {
-		return fmt.Errorf("error starting agent: %w", err)
+	if devices.ScreenCaptureNeedsAgent(targetDevice, screenCaptureParams.Format) {
+		err = targetDevice.StartAgent(devices.StartAgentConfig{
+			OnProgress: progressCallback,
+			Hook:       commands.GetShutdownHook(),
+		})
+		if err != nil {
+			return fmt.Errorf("error starting agent: %w", err)
+		}
 	}
 
 	// a write only fails once a frame arrives; on a static screen a viewer that

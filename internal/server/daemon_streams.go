@@ -79,9 +79,11 @@ func streamScreenCapture(ctx context.Context, params json.RawMessage, notify fun
 	}
 
 	onProgress := func(message string) { _ = notify(daemon.StreamProgress{Progress: message}) }
-	err = targetDevice.StartAgent(devices.StartAgentConfig{OnProgress: onProgress, Hook: commands.GetShutdownHook()})
-	if err != nil {
-		return commands.NewErrorResponse(fmt.Errorf("error starting agent: %v", err)), nil
+	if devices.ScreenCaptureNeedsAgent(targetDevice, req.Format) {
+		err = targetDevice.StartAgent(devices.StartAgentConfig{OnProgress: onProgress, Hook: commands.GetShutdownHook()})
+		if err != nil {
+			return commands.NewErrorResponse(fmt.Errorf("error starting agent: %v", err)), nil
+		}
 	}
 
 	quality := req.Quality
@@ -94,7 +96,7 @@ func streamScreenCapture(ctx context.Context, params json.RawMessage, notify fun
 	}
 	fps := req.FPS
 	if fps == 0 {
-		fps = devices.DefaultFramerate
+		fps = devices.DefaultScreenCaptureFramerate(targetDevice, req.Format)
 	}
 
 	err = targetDevice.StartScreenCapture(devices.ScreenCaptureConfig{

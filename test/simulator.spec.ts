@@ -1,5 +1,5 @@
 import {test, expect} from '@playwright/test';
-import {execFileSync, spawn} from 'child_process';
+import {execFileSync, spawn, type ChildProcess} from 'child_process';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -10,6 +10,8 @@ import {
 	shutdownSimulator,
 } from './simctl';
 import {randomUUID} from "node:crypto";
+import {createServer, type Server} from 'node:http';
+import type {AddressInfo} from 'node:net';
 import {coverageEnv} from './coverage';
 import {describeFsEdgeCases, type FsCommands} from './fs-edge-cases';
 import {eventually} from './poll';
@@ -61,6 +63,11 @@ const TEST_SERVER_URL = 'http://localhost:12001';
 // ships on every simulator image and is never a debug build
 const IOS_SETTINGS_BUNDLE_ID = 'com.apple.Preferences';
 const SAFARI_BUNDLE_ID = 'com.apple.mobilesafari';
+
+const H264_KEY_FRAME = 5;
+const H264_SPS = 7;
+const H264_PPS = 8;
+const H264_ACCESS_UNIT_DELIMITER = 9;
 
 // webkit hands each of these back as a value a json writer refuses. the expected
 // result is what JSON.stringify makes of it, which is what the android agent answers.
@@ -118,6 +125,72 @@ test.describe('iOS Simulator Tests', () => {
 					verifyVideoIsPlayable(videoPath);
 					verifyVideoMatchesScreenshotDimensions(videoPath, simulatorId);
 					fs.unlinkSync(videoPath);
+				});
+			});
+
+			test('should stream h264 video of a still screen, and stop on Ctrl-C', async () => {
+				const video = await captureAvcThenInterruptWithCtrlC(simulatorId, 4);
+				const unitTypes = h264UnitTypes(video);
+
+				// parameter sets first, then the key frame, complete without any later frame
+				expect(unitTypes.slice(0, 2)).toEqual([H264_SPS, H264_PPS]);
+				expect(unitTypes).toContain(H264_KEY_FRAME);
+				expect(unitTypes[unitTypes.length - 1]).toBe(H264_ACCESS_UNIT_DELIMITER);
+			});
+
+			test.describe('h264 video of a moving screen', () => {
+				let page: Server;
+				let server: ChildProcess;
+
+				test.beforeAll(async () => {
+					page = await serveAnimations();
+					server = await startMobilecliServer();
+				});
+
+				const showAnimation = async (name: 'scroll' | 'noise') => {
+					openUrl(simulatorId, `http://localhost:${(page.address() as AddressInfo).port}/${name}`);
+					await sleep(5000);
+				};
+
+				test.afterAll(() => {
+					page?.closeAllConnections();
+					page?.close();
+					server?.kill('SIGTERM');
+					terminateApp(simulatorId, SAFARI_BUNDLE_ID);
+				});
+
+				// the limits are wide because ci machines are busy; a broken frame
+				// timer gave 8 fps where 30 were asked for
+				for (const {args, min, max} of [
+					{args: [], min: 40, max: 63},
+					{args: ['--fps', '30'], min: 24, max: 32},
+					{args: ['--fps', '2'], min: 1, max: 2.6},
+				]) {
+					test(`should keep to the frame rate with ${args.join(' ') || 'no --fps'}`, async () => {
+						await showAnimation('scroll');
+						const video = await captureAvcThenInterruptWithCtrlC(simulatorId, 7, args);
+						const fps = framesPerSecond(h264Frames(video));
+
+						expect(fps).toBeGreaterThan(min);
+						expect(fps).toBeLessThan(max);
+					});
+				}
+
+				test('should follow the bitrate up as well as down', async () => {
+					// does not compress, so it takes all the bits it is allowed
+					await showAnimation('noise');
+					const capture = captureAvcThenInterruptWithCtrlC(simulatorId, 16, ['--bitrate', '4000000']);
+					await sleep(6000);
+					await setBitrate(simulatorId, 1000000);
+					await sleep(5000);
+					await setBitrate(simulatorId, 4000000);
+					const frames = h264Frames(await capture);
+
+					const end = frames[frames.length - 1].seconds;
+					const low = megabitsPerSecond(frames, end - 7, end - 5.5);
+					const raised = megabitsPerSecond(frames, end - 2.5, end - 0.5);
+					expect(low).toBeLessThan(2);
+					expect(raised).toBeGreaterThan(2.5);
 				});
 			});
 
@@ -787,6 +860,123 @@ function findFirstSimulatorId(): string {
 
 function installDeviceKitAgent(simulatorId: string): void {
 	mobilecli(['agent', 'install', '--device', simulatorId]);
+}
+
+function captureAvcThenInterruptWithCtrlC(simulatorId: string, seconds: number, args: string[] = []): Promise<Buffer> {
+	const mobilecliBinary = path.join(__dirname, '..', 'mobilecli');
+	return new Promise((resolve, reject) => {
+		const child = spawn(mobilecliBinary, ['screencapture', '--device', simulatorId, '--format', 'avc', '--scale', '0.5', ...args], {
+			stdio: ['ignore', 'pipe', 'pipe'],
+			env: coverageEnv(),
+		});
+		const chunks: Buffer[] = [];
+		child.stdout.on('data', chunk => chunks.push(chunk));
+		child.stderr.resume();
+		child.on('error', reject);
+		child.on('close', () => resolve(Buffer.concat(chunks)));
+		setTimeout(() => child.kill('SIGINT'), seconds * 1000);
+	});
+}
+
+// the type of every unit in an Annex B stream, in order
+function h264UnitTypes(video: Buffer): number[] {
+	const startCode = Buffer.from([0, 0, 0, 1]);
+	const types: number[] = [];
+	for (let at = video.indexOf(startCode); at >= 0; at = video.indexOf(startCode, at + 4)) {
+		types.push(video[at + 4] & 0x1f);
+	}
+	return types;
+}
+
+type H264Frame = {
+	seconds: number;
+	bytes: number;
+};
+
+// every frame starts with a MOBILENXTIMECODE unit holding its time in microseconds
+function h264Frames(video: Buffer): H264Frame[] {
+	const marker = Buffer.from('MOBILENXTIMECODE');
+	const starts: number[] = [];
+	for (let at = video.indexOf(marker); at >= 0; at = video.indexOf(marker, at + marker.length)) {
+		starts.push(at);
+	}
+	return starts.map((start, i) => {
+		// undo the emulation prevention: 00 00 03 stands for 00 00
+		const time: number[] = [];
+		for (let at = start + marker.length, zeros = 0; time.length < 8; at++) {
+			if (zeros >= 2 && video[at] === 3) {
+				zeros = 0;
+				continue;
+			}
+			zeros = video[at] === 0 ? zeros + 1 : 0;
+			time.push(video[at]);
+		}
+		const end = starts[i + 1] ?? video.length;
+		return {seconds: Number(Buffer.from(time).readBigUInt64BE()) / 1e6, bytes: end - start};
+	});
+}
+
+function framesPerSecond(frames: H264Frame[]): number {
+	return (frames.length - 1) / (frames[frames.length - 1].seconds - frames[0].seconds);
+}
+
+function megabitsPerSecond(frames: H264Frame[], from: number, to: number): number {
+	const bytes = frames.filter(f => f.seconds >= from && f.seconds < to).reduce((sum, f) => sum + f.bytes, 0);
+	return bytes * 8 / 1e6 / (to - from);
+}
+
+// changes to a running capture go through the server only, there is no command for them
+async function startMobilecliServer(): Promise<ChildProcess> {
+	const mobilecliBinary = path.join(__dirname, '..', 'mobilecli');
+	const server = spawn(mobilecliBinary, ['server', 'start', '--listen', new URL(TEST_SERVER_URL).host], {
+		stdio: 'ignore',
+		env: coverageEnv(),
+	});
+	for (let attempt = 0; attempt < 50; attempt++) {
+		if (await fetch(TEST_SERVER_URL).then(() => true, () => false)) {
+			return server;
+		}
+		await sleep(200);
+	}
+	server.kill('SIGTERM');
+	throw new Error(`mobilecli server did not start on ${TEST_SERVER_URL}`);
+}
+
+async function setBitrate(simulatorId: string, bitrate: number): Promise<void> {
+	const response = await fetch(`${TEST_SERVER_URL}/rpc`, {
+		method: 'POST',
+		headers: {'Content-Type': 'application/json'},
+		body: JSON.stringify({
+			jsonrpc: '2.0',
+			id: 1,
+			method: 'device.screencapture.setConfiguration',
+			params: {deviceId: simulatorId, bitrate},
+		}),
+	});
+	expect(await response.json()).toMatchObject({result: {bitrate}});
+}
+
+// pages that never stand still: /scroll moves a pattern, /noise is new noise every frame
+function serveAnimations(): Promise<Server> {
+	const html = `<!doctype html><meta name="viewport" content="width=device-width">
+<body style="margin:0;overflow:hidden"><canvas width="200" height="400" style="width:100vw;height:100vh;image-rendering:pixelated"></canvas>
+<script>
+const context = document.querySelector('canvas').getContext('2d');
+const image = context.createImageData(200, 400);
+const pixels = new Uint32Array(image.data.buffer);
+const frames = {
+	'/scroll': (i, frame) => ((i / 200 | 0) + frame) % 40 < 20 ? 0xffffffff : 0xff804020,
+	'/noise': () => 0xff000000 | Math.random() * 0xffffff,
+};
+const color = frames[location.pathname];
+(function draw(frame) {
+	for (let i = 0; i < pixels.length; i++) pixels[i] = color(i, frame);
+	context.putImageData(image, 0, 0);
+	requestAnimationFrame(() => draw(frame + 1));
+})(0);
+</script>`;
+	const server = createServer((_, response) => response.setHeader('Content-Type', 'text/html').end(html));
+	return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
 function takeScreenshot(simulatorId: string, screenshotPath: string): void {
