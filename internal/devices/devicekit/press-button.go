@@ -36,7 +36,7 @@ func translateButton(key string) (string, error) {
 
 func (c *DeviceKitClient) PressButton(key string) error {
 	if key == enterButton {
-		return c.SendKeys("\n")
+		return c.SendKeys("\n", 0)
 	}
 
 	translatedKey, err := translateButton(key)

@@ -15,6 +15,9 @@ private enum Constants {
 
 struct IOTextRequest: Codable {
     let text: String
+    // characters per second; without it 60 when the keyboard is up, and 30
+    // after the slow first character when it is not
+    let typingFrequency: Int?
 }
 
 @MainActor
@@ -28,6 +31,9 @@ struct IOTextMethodHandler: RPCMethodHandler {
 
     func execute(params: JSONValue?) async throws -> JSONValue {
         let request = try decodeParams(IOTextRequest.self, from: params)
+        if let typingFrequency = request.typingFrequency, typingFrequency < 1 {
+            throw RPCMethodError.invalidParams("typingFrequency must be at least 1 character per second")
+        }
 
         do {
             let start = Date()
@@ -35,10 +41,10 @@ struct IOTextMethodHandler: RPCMethodHandler {
             if keyboardIsPresented() {
                 // the field has the focus and the keyboard is up, as after a
                 // tap on the field: nothing to wait for, type it all at once
-                try await typeText(request.text, typingSpeed: Constants.readyTypingFrequency)
+                try await typeText(request.text, typingSpeed: request.typingFrequency ?? Constants.readyTypingFrequency)
             } else {
                 await waitUntilKeyboardIsPresented()
-                try await inputText(request.text)
+                try await inputText(request.text, typingFrequency: request.typingFrequency ?? Constants.typingFrequency)
             }
 
             let duration = Date().timeIntervalSince(start)
@@ -65,7 +71,7 @@ struct IOTextMethodHandler: RPCMethodHandler {
     // The keyboard was not up when typing was asked for, so the field may
     // still be getting the focus: type the first character slowly and give
     // the field time before the rest, so that no character is lost.
-    private func inputText(_ text: String) async throws {
+    private func inputText(_ text: String, typingFrequency: Int) async throws {
         let firstCharacter = String(text.prefix(Constants.slowInputCharactersCount))
         logger.info("first character: \(firstCharacter)")
         try await typeText(firstCharacter, typingSpeed: 1)
@@ -75,7 +81,7 @@ struct IOTextMethodHandler: RPCMethodHandler {
         if text.count > Constants.slowInputCharactersCount {
             let remainingText = String(text.suffix(text.count - Constants.slowInputCharactersCount))
             logger.info("remaining text: \(remainingText)")
-            try await typeText(remainingText, typingSpeed: Constants.typingFrequency)
+            try await typeText(remainingText, typingSpeed: typingFrequency)
         }
     }
 

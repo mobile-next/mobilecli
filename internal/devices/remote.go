@@ -180,8 +180,8 @@ func (r *RemoteDevice) Gesture(actions []devicekit.TapAction) error {
 	return r.fireRPC("device.io.gesture", params{"actions": actions})
 }
 
-func (r *RemoteDevice) SendKeys(text string) error {
-	return r.fireRPC("device.io.text", params{"text": text})
+func (r *RemoteDevice) SendKeys(text string, opts TextOptions) error {
+	return r.fireRPC("device.io.text", textRPCParams(text, opts))
 }
 
 func (r *RemoteDevice) PressKeys(combos []KeyCombo) error {
@@ -192,8 +192,16 @@ func (r *RemoteDevice) PressKeys(combos []KeyCombo) error {
 	return r.fireRPC("device.io.keys", params{"keys": keys})
 }
 
-func (r *RemoteDevice) Fill(text string) error {
-	return r.fireRPC("device.io.fill", params{"text": text})
+func (r *RemoteDevice) Fill(text string, opts TextOptions) error {
+	return r.fireRPC("device.io.fill", textRPCParams(text, opts))
+}
+
+func textRPCParams(text string, opts TextOptions) params {
+	p := params{"text": text}
+	if opts.TypingFrequency > 0 {
+		p["typingFrequency"] = opts.TypingFrequency
+	}
+	return p
 }
 
 func (r *RemoteDevice) PressButton(key string) error {
