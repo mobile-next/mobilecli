@@ -68,8 +68,13 @@ func (d *IOSDevice) ClearLocation() error {
 		return err
 	}
 
+	// on iOS 17+ an override lasts only while the process that set it keeps its
+	// connection open. This process holds none, so it has nothing to clear: clearing
+	// is a no-op here, as it is on Android and on a simulator. An override held by
+	// another mobilecli process (location set --wait) ends when that process does
 	if device.SupportsRsd() {
-		return fmt.Errorf("no location override is held by this process: on iOS 17+ the override belongs to the mobilecli process that set it (see --wait)")
+		utils.Verbose("no location override is held by this process for %s, nothing to clear", d.Udid)
+		return nil
 	}
 
 	return simlocation.ResetLocation(device)
