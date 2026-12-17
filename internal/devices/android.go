@@ -2200,9 +2200,20 @@ func readUiAutomatorXML(runDump uiAutomatorDumpRunner, retryDelay time.Duration)
 	return "", fmt.Errorf("no XML content found in uiautomator dump after 10 tries: %q", lastLine)
 }
 
+// deviceServerDumpTimedOut reports a dump the device server did not answer in
+// time. Falling back to uiautomator cannot help here: the server is still
+// running and holds the device's only UiAutomation connection, so
+// `uiautomator dump` is killed and prints no XML, and the caller would see
+// "no XML content found in uiautomator dump" instead of the timeout.
+func deviceServerDumpTimedOut(err error) error {
+	return fmt.Errorf("failed to get view tree dump: %w (uiautomator fallback skipped: the device server still holds the UiAutomation connection)", err)
+}
+
 func (d *AndroidDevice) DumpSourceRaw(opts DumpOptions) (any, error) {
 	if jsonStr, err := d.getDeviceServerDump(opts); err == nil {
 		return jsonStr, nil
+	} else if errors.Is(err, errAgentTimedOut) {
+		return nil, deviceServerDumpTimedOut(err)
 	} else {
 		utils.Verbose("device server dump unavailable, falling back to uiautomator: %v", err)
 	}
@@ -2226,6 +2237,8 @@ func (d *AndroidDevice) DumpSource(opts DumpOptions) ([]ScreenElement, error) {
 
 	if nodes, err := d.dumpUiNodes(opts); err == nil {
 		return collectUiNodeElements(nodes), nil
+	} else if errors.Is(err, errAgentTimedOut) {
+		return nil, deviceServerDumpTimedOut(err)
 	} else {
 		utils.Verbose("device server dump unavailable, falling back to uiautomator: %v", err)
 	}
