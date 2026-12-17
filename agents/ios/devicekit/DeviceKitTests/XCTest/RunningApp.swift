@@ -57,9 +57,11 @@ struct RunningApp {
 
         // the app that came to the front during a wait is the one the caller reads, so it
         // is waited for too, within what is left of the same time limit
-        let deadline = Date().addingTimeInterval(min(timeout, maxAnimationTimeout))
+        // system uptime, not the wall clock: a clock change cannot stretch the limit
+        let deadline = ProcessInfo.processInfo.systemUptime + min(timeout, maxAnimationTimeout)
+        func remaining() -> TimeInterval { deadline - ProcessInfo.processInfo.systemUptime }
         while true {
-            await waitForAnimationsToEnd(of: app, timeout: deadline.timeIntervalSinceNow)
+            await waitForAnimationsToEnd(of: app, timeout: remaining())
             if app.state == .runningForeground {
                 return app
             }
@@ -67,7 +69,7 @@ struct RunningApp {
                 return nil
             }
             app = replacement
-            if deadline.timeIntervalSinceNow <= 0 {
+            if remaining() <= 0 {
                 return app
             }
         }
@@ -101,77 +103,131 @@ struct RunningApp {
             return false
         }
 
-        let start = Date()
-        let ended = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            let once = ResumeOnce(continuation)
-            guard AnimationIdleObservations.shared.wait(for: app, waiter: once) else {
-                once.resume(returning: false)
-                return
+        let start = ProcessInfo.processInfo.systemUptime
+        let deadline = start + timeout
+        var ended = false
+        while true {
+            let left = deadline - ProcessInfo.processInfo.systemUptime
+            guard left > 0 else {
+                break
             }
-            // not a blocking wait: XCTest may send the reply on the main queue
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                once.resume(returning: false)
-                AnimationIdleObservations.shared.forget(once)
+            let outcome = await waitOnce(for: app, timeout: left)
+            ended = outcome.ended
+            // a wait that joined an observation started earlier may be answered by an idle
+            // moment from before its own animation began: confirm with an observation of its own
+            if !ended || !outcome.joined {
+                break
             }
         }
 
-        let waited = Date().timeIntervalSince(start)
+        let waited = ProcessInfo.processInfo.systemUptime - start
         logger.info("Waited \(waited)s for animations to end (ended: \(ended))")
         return ended
     }
+
+    /// One wait on the app's idle observation, for at most `timeout` seconds.
+    /// - Returns: whether the animations ended, and whether the wait joined an observation
+    ///   that an earlier wait had started.
+    @MainActor
+    private static func waitOnce(for app: XCUIApplication, timeout: TimeInterval) async -> (ended: Bool, joined: Bool) {
+        var joined = false
+        let ended = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let once = ResumeOnce(continuation)
+            switch AnimationIdleObservations.shared.wait(for: app, waiter: once) {
+            case .unavailable:
+                once.resume(returning: false)
+                return
+            case .joined:
+                joined = true
+            case .started:
+                break
+            }
+            // not a blocking wait: XCTest may send the reply on the main queue
+            let bundleID = app.bundleID ?? ""
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+                once.resume(returning: false)
+                AnimationIdleObservations.shared.forget(once, of: bundleID)
+            }
+        }
+        return (ended, joined)
+    }
 }
 
-/// One XCTest animation-idle observation per app process, shared by every wait on it.
+/// One XCTest animation-idle observation per app, shared by every wait on it.
 ///
 /// XCTest keeps an observation until the app reports idle, and offers no way to cancel it.
 /// A wait that times out therefore leaves its observation behind. On a screen that never
 /// stops animating, one observation per dump would pile up for the life of the runner; here a
-/// timed-out wait leaves the observation for the next wait on the same process to join.
+/// timed-out wait leaves the observation for the next wait on the same app to join.
+///
+/// An entry belongs to one process of the app and carries a token. A relaunched app replaces
+/// the entry of the process before it, and a reply to a replaced observation is ignored, so
+/// entries neither pile up across relaunches nor answer for an observation they did not start.
 private final class AnimationIdleObservations: @unchecked Sendable {
+    enum Outcome {
+        /// a new observation was started for this wait
+        case started
+        /// the wait joined an observation that an earlier wait had started
+        case joined
+        /// no observation could be started, so there is nothing to wait for
+        case unavailable
+    }
+
+    private struct Observation {
+        let processID: pid_t
+        let token: UUID
+        var waiters: [ResumeOnce]
+    }
+
     static let shared = AnimationIdleObservations()
 
     private let lock = NSLock()
-    // waiters per process, for each observation XCTest still holds
-    private var waiters: [String: [ResumeOnce]] = [:]
+    private var observations: [String: Observation] = [:]
 
-    /// Adds `waiter` to the observation of `app`'s process, starting one if there is none.
-    /// - Returns: false when no observation could be started, so there is nothing to wait for.
-    func wait(for app: XCUIApplication, waiter: ResumeOnce) -> Bool {
-        let key = "\(app.bundleID):\(app.processID)"
+    func wait(for app: XCUIApplication, waiter: ResumeOnce) -> Outcome {
+        let bundleID = app.bundleID ?? ""
+        let processID = app.processID
         lock.lock()
-        if waiters[key] != nil {
-            waiters[key]?.append(waiter)
+        if var observation = observations[bundleID], observation.processID == processID {
+            observation.waiters.append(waiter)
+            observations[bundleID] = observation
             lock.unlock()
-            return true
+            return .joined
         }
-        waiters[key] = [waiter]
+        let token = UUID()
+        observations[bundleID] = Observation(processID: processID, token: token, waiters: [waiter])
         lock.unlock()
 
         let started = AXClientProxy.sharedClient().notifyWhenAnimationsAreIdle(in: app) { [weak self] in
-            self?.idle(key)
+            self?.idle(bundleID, token: token)
         }
         if !started {
             lock.lock()
-            waiters[key] = nil
+            if observations[bundleID]?.token == token {
+                observations[bundleID] = nil
+            }
             lock.unlock()
+            return .unavailable
         }
-        return started
+        return .started
     }
 
-    /// Drops a waiter whose time ran out; its process's observation stays for the next wait.
-    func forget(_ waiter: ResumeOnce) {
+    /// Drops a waiter whose time ran out; the app's observation stays for the next wait.
+    func forget(_ waiter: ResumeOnce, of bundleID: String) {
         lock.lock()
         defer { lock.unlock() }
-        for (key, list) in waiters {
-            waiters[key] = list.filter { $0 !== waiter }
-        }
+        observations[bundleID]?.waiters.removeAll { $0 === waiter }
     }
 
-    private func idle(_ key: String) {
+    private func idle(_ bundleID: String, token: UUID) {
         lock.lock()
-        let done = waiters.removeValue(forKey: key) ?? []
+        guard let observation = observations[bundleID], observation.token == token else {
+            lock.unlock()
+            return
+        }
+        observations[bundleID] = nil
         lock.unlock()
-        done.forEach { $0.resume(returning: true) }
+        observation.waiters.forEach { $0.resume(returning: true) }
     }
 }
 
