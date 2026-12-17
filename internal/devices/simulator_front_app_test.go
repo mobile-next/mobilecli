@@ -2,6 +2,7 @@ package devices
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -71,7 +72,7 @@ func TestAppLeftForTheHomeScreenWhileSamplingIsNotInFront(t *testing.T) {
 	candidates, err := sampleAppsInFront(func() ([]simulatorApp, error) {
 		taken++
 		return samples[min(taken, len(samples))-1], nil
-	})
+	}, fakeClock())
 
 	assert.NoError(t, err)
 	assert.Nil(t, pickFrontApp(candidates))
@@ -85,11 +86,58 @@ func TestAppThatStaysInFrontIsFoundWithTheFewestSamples(t *testing.T) {
 	candidates, err := sampleAppsInFront(func() ([]simulatorApp, error) {
 		taken++
 		return []simulatorApp{settings}, nil
-	})
+	}, fakeClock())
 
 	assert.NoError(t, err)
 	assert.Equal(t, &settings, pickFrontApp(candidates))
 	assert.Equal(t, frontAppMinSamples, taken)
+}
+
+// fakeClock moves only when the sampler sleeps, so a test does not depend on how fast
+// the machine runs it.
+func fakeClock() sampleClock {
+	now := time.Unix(0, 0)
+	return sampleClock{
+		now:   func() time.Time { return now },
+		sleep: func(d time.Duration) { now = now.Add(d) },
+	}
+}
+
+func TestSamplingStopsWhenNoAppCanBeBroughtBack(t *testing.T) {
+	widgets := simulatorApp{bundleID: homeScreenWidgetRenderer, pid: 30}
+	opened := simulatorApp{bundleID: "com.apple.Preferences", pid: 10}
+
+	// an app opened after the first sample is not a candidate, and the widget renderer
+	// is never the answer
+	taken := 0
+	candidates, err := sampleAppsInFront(func() ([]simulatorApp, error) {
+		taken++
+		if taken == 1 {
+			return []simulatorApp{widgets}, nil
+		}
+		return []simulatorApp{widgets, opened}, nil
+	}, fakeClock())
+
+	assert.NoError(t, err)
+	assert.Nil(t, pickFrontApp(candidates))
+	assert.Equal(t, frontAppMinSamples, taken)
+}
+
+func TestSamplingEndsWhenItsTimeIsUp(t *testing.T) {
+	justLeft := simulatorApp{bundleID: "com.apple.Preferences", pid: 10}
+	widgets := simulatorApp{bundleID: homeScreenWidgetRenderer, pid: 30}
+
+	taken := 0
+	candidates, err := sampleAppsInFront(func() ([]simulatorApp, error) {
+		taken++
+		return []simulatorApp{justLeft, widgets}, nil
+	}, fakeClock())
+
+	assert.NoError(t, err)
+	assert.Equal(t, &justLeft, pickFrontApp(candidates))
+	// one sample, then one more after each interval until the time is up
+	intervals := (frontAppSampleTime + frontAppSampleInterval - 1) / frontAppSampleInterval
+	assert.Equal(t, 1+int(intervals), taken)
 }
 
 func TestPickFrontApp(t *testing.T) {
