@@ -20,11 +20,15 @@ func (c *DeviceKitClient) PressKeys(combos []KeyCombo) error {
 		"keys": combos,
 	}
 
-	timeout := defaultRPCTimeout + time.Duration(len(combos))*perKeyTimeout
+	_, err := c.CallRPCWithTimeout("device.io.keys", params, PressKeysTimeout(len(combos)))
+	return err
+}
+
+// PressKeysTimeout gives the agent the time it needs to press count key combos
+func PressKeysTimeout(count int) time.Duration {
+	timeout := defaultRPCTimeout + time.Duration(count)*perKeyTimeout
 	if timeout > maxPressKeysTimeout {
 		timeout = maxPressKeysTimeout
 	}
-
-	_, err := c.CallRPCWithTimeout("device.io.keys", params, timeout)
-	return err
+	return timeout
 }
