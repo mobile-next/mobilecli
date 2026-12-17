@@ -734,8 +734,8 @@ func (s SimulatorDevice) IsKeyboardVisible() (bool, error) {
 	return s.deviceKitClient.IsKeyboardVisible()
 }
 
-func (s SimulatorDevice) SendKeys(text string) error {
-	return s.deviceKitClient.SendKeys(text)
+func (s SimulatorDevice) SendKeys(text string, opts TextOptions) error {
+	return s.deviceKitClient.SendKeys(text, opts.TypingFrequency)
 }
 
 func (s SimulatorDevice) PressKeys(combos []KeyCombo) error {
@@ -743,14 +743,14 @@ func (s SimulatorDevice) PressKeys(combos []KeyCombo) error {
 }
 
 // Fill presses the HID clear key, which empties the focused field in one event, then types
-func (s SimulatorDevice) Fill(text string) error {
+func (s SimulatorDevice) Fill(text string, opts TextOptions) error {
 	if err := s.PressKeys([]KeyCombo{{Key: "clear"}}); err != nil {
 		return err
 	}
 	if text == "" {
 		return nil
 	}
-	return s.SendKeys(text)
+	return s.SendKeys(text, opts)
 }
 
 func (s SimulatorDevice) Tap(x, y int) error {

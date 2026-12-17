@@ -138,6 +138,17 @@ var ioDoubleTapCmd = &cobra.Command{
 }
 
 var longPressDuration int
+
+// typingFrequency is the speed of io text and io fill on iOS, in characters per second
+var typingFrequency int
+
+func typingFrequencyFlag(cmd *cobra.Command) (int, error) {
+	if cmd.Flags().Changed("typing-frequency") && typingFrequency < 1 {
+		return 0, fmt.Errorf("--typing-frequency must be at least 1 character per second")
+	}
+	return typingFrequency, nil
+}
+
 var swipeDuration int
 var dragDuration int
 var dragHold int
@@ -196,9 +207,14 @@ var ioTextCmd = &cobra.Command{
 	Long:  `Sends text input to the currently focused element on the specified device.`,
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		frequency, err := typingFrequencyFlag(cmd)
+		if err != nil {
+			return err
+		}
 		req := commands.TextRequest{
-			DeviceID: deviceId,
-			Text:     args[0],
+			DeviceID:        deviceId,
+			Text:            args[0],
+			TypingFrequency: frequency,
 		}
 
 		return runViaDaemon("cli.io.text", req)
@@ -225,12 +241,17 @@ Keys name physical keys and are case-insensitive: "cmd+A" is the same as "cmd+a"
 var ioFillCmd = &cobra.Command{
 	Use:   "fill [text]",
 	Short: "Replace the text of the focused text field on a device",
-	Long:  `Replaces the text of the field that has focus on the specified device; "" clears it. Tap the field first to focus it. Unlike "io text", which types key by key, this sets the text in one step.`,
+	Long:  `Replaces the text of the field that has focus on the specified device; "" clears it. Tap the field first to focus it. On Android this sets the text in one step. On iOS it clears the field and types the text key by key, as "io text" does.`,
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		frequency, err := typingFrequencyFlag(cmd)
+		if err != nil {
+			return err
+		}
 		req := commands.FillRequest{
-			DeviceID: deviceId,
-			Text:     args[0],
+			DeviceID:        deviceId,
+			Text:            args[0],
+			TypingFrequency: frequency,
 		}
 
 		return runViaDaemon("cli.io.fill", req)
@@ -426,6 +447,8 @@ func init() {
 	ioTextCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to send keys to")
 	ioKeysCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to press keys on")
 	ioFillCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to fill the focused text field on")
+	ioTextCmd.Flags().IntVar(&typingFrequency, "typing-frequency", 0, "iOS: characters per second (default: 60 when the keyboard is up, else 30 after a slow first character)")
+	ioFillCmd.Flags().IntVar(&typingFrequency, "typing-frequency", 0, "iOS: characters per second (default: 60 when the keyboard is up, else 30 after a slow first character)")
 	ioPickerSetCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to turn the picker wheel on")
 	ioSwipeCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to swipe on")
 	ioKeyboardStatusCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to check keyboard status on")

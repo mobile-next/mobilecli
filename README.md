@@ -200,8 +200,11 @@ mobilecli io keyboard hide --device <device-id>
 # Send text
 mobilecli io text --device <device-id> 'hello world'
 
-# Replace the focused field's text in one step ('' clears it)
+# Replace the focused field's text ('' clears it)
 mobilecli io fill --device <device-id> 'hello world'
+
+# On iOS, type at a set speed in characters per second (io text and io fill)
+mobilecli io fill --device <device-id> --typing-frequency 30 'hello world'
 
 # Turn an iOS picker wheel to a value (at x,y or an element ref)
 mobilecli io picker set --device <device-id> 200,760 'Appium is awesome'

@@ -217,6 +217,13 @@ type BootOptions struct {
 	Headed bool
 }
 
+// TextOptions tune how text is typed. Android sets the text without typing, so
+// it has no use for them.
+type TextOptions struct {
+	// characters per second on iOS; 0 leaves it to the agent
+	TypingFrequency int
+}
+
 type ControllableDevice interface {
 	ID() string
 	Name() string
@@ -234,12 +241,12 @@ type ControllableDevice interface {
 	Swipe(x1, y1, x2, y2, duration int) error
 	Gesture(actions []devicekit.TapAction) error
 	StartAgent(config StartAgentConfig) error
-	SendKeys(text string) error
+	SendKeys(text string, opts TextOptions) error
 	GetClipboard() (string, error)
 	SetClipboard(text string) error
 	PressKeys(combos []KeyCombo) error
 	// Fill replaces the focused text field's text; "" clears it
-	Fill(text string) error
+	Fill(text string, opts TextOptions) error
 	PressButton(key string) error
 	LaunchApp(bundleID string, opts LaunchOptions) error
 	TerminateApp(bundleID string) error
