@@ -13,7 +13,7 @@ import (
 
 // the tool is stood in for by a shell script, so these run without a simulator
 
-func launchScript(t *testing.T, avc *simulatorAvc, script string) *avcServerProcess {
+func launchScript(t *testing.T, avc *simulatorAvc, script string) *avcProcess {
 	t.Helper()
 	proc, err := avc.launch(exec.Command("sh", "-c", script))
 	require.NoError(t, err)
@@ -23,7 +23,7 @@ func launchScript(t *testing.T, avc *simulatorAvc, script string) *avcServerProc
 func TestSimulatorAvcControlReachesTheTool(t *testing.T) {
 	received := filepath.Join(t.TempDir(), "received")
 	t.Setenv("RECEIVED", received)
-	sim := &SimulatorDevice{avc: &simulatorAvc{}}
+	sim := newSimulatorDevice(Simulator{})
 	proc := launchScript(t, sim.avc, `cat > "$RECEIVED"`)
 
 	require.NoError(t, SetAvcBitrate(sim, 750000))
@@ -38,9 +38,7 @@ func TestSimulatorAvcControlReachesTheTool(t *testing.T) {
 }
 
 func TestSimulatorAvcControlWithoutAStream(t *testing.T) {
-	require.ErrorIs(t, SetAvcBitrate(&SimulatorDevice{}, 750000), errNoSimulatorAvcStream)
-
-	sim := &SimulatorDevice{avc: &simulatorAvc{}}
+	sim := newSimulatorDevice(Simulator{})
 	require.ErrorIs(t, RequestAvcKeyFrame(sim), errNoSimulatorAvcStream)
 
 	launchScript(t, sim.avc, `cat`).kill()
@@ -59,11 +57,11 @@ func TestSimulatorAvcKillsAToolThatIgnoresItsStdin(t *testing.T) {
 
 func TestSimulatorAvcStartReportsWhatTheToolPrinted(t *testing.T) {
 	avc := &simulatorAvc{}
-	launch := func() (*avcServerProcess, error) {
+	launch := func() (*avcProcess, error) {
 		return avc.launch(exec.Command("sh", "-c", `echo "simulator X is not booted" >&2; exit 1`))
 	}
 
-	_, err := runAvcServer(launch, 5*time.Second, nil, func([]byte) {}, func(error) {})
+	_, err := runAvcProcess(launch, 5*time.Second, nil, func([]byte) {}, func(error) {})
 
 	require.ErrorContains(t, err, "simulator X is not booted")
 }
@@ -71,7 +69,7 @@ func TestSimulatorAvcStartReportsWhatTheToolPrinted(t *testing.T) {
 func TestSimulatorAvcAbandonedLaunchLeavesTheNextOneItsControl(t *testing.T) {
 	received := filepath.Join(t.TempDir(), "received")
 	t.Setenv("RECEIVED", received)
-	sim := &SimulatorDevice{avc: &simulatorAvc{}}
+	sim := newSimulatorDevice(Simulator{})
 
 	// the first capture is stopped while its launch is still being prepared
 	cancelled, preparing, resume := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -87,7 +85,7 @@ func TestSimulatorAvcAbandonedLaunchLeavesTheNextOneItsControl(t *testing.T) {
 	<-preparing
 	close(cancelled)
 
-	second := make(chan *avcServerProcess, 1)
+	second := make(chan *avcProcess, 1)
 	go func() {
 		proc, err := sim.avc.launchUnlessStopped(nil, func() (*exec.Cmd, error) {
 			return exec.Command("sh", "-c", `cat > "$RECEIVED"`), nil
@@ -115,23 +113,24 @@ func TestSimulatorAvcKeepsLittleOfTheToolsErrors(t *testing.T) {
 }
 
 func TestSimCaptureArgs(t *testing.T) {
-	require.Equal(t, []string{"--udid", "U", "--developer-dir", "/Xcode"}, simCaptureArgs("U", "/Xcode", ScreenCaptureConfig{}))
+	require.Equal(t,
+		[]string{"--udid", "U", "--developer-dir", "/Xcode", "--scale", "1.0000", "--fps", "30"},
+		simCaptureArgs("U", "/Xcode", ScreenCaptureConfig{Scale: 1, FPS: 30}))
 	require.Equal(t,
 		[]string{"--udid", "U", "--developer-dir", "/Xcode", "--scale", "0.5000", "--fps", "60", "--bitrate", "2000000"},
 		simCaptureArgs("U", "/Xcode", ScreenCaptureConfig{Scale: 0.5, FPS: 60, Bitrate: 2_000_000}))
 }
 
-func TestScreenCaptureNeedsAgent(t *testing.T) {
-	require.False(t, ScreenCaptureNeedsAgent(&SimulatorDevice{}, FormatAVC))
-	require.True(t, ScreenCaptureNeedsAgent(&SimulatorDevice{}, FormatMJPEG))
-	require.True(t, ScreenCaptureNeedsAgent(&IOSDevice{}, FormatAVC))
+func TestScreenCaptureProfileOf(t *testing.T) {
+	simulator := newSimulatorDevice(Simulator{})
+	require.Equal(t, ScreenCaptureProfile{NeedsAgent: false, DefaultFPS: 60}, ScreenCaptureProfileOf(simulator, FormatAVC))
+	require.Equal(t, ScreenCaptureProfile{NeedsAgent: true, DefaultFPS: 30}, ScreenCaptureProfileOf(simulator, FormatMJPEG))
+	require.Equal(t, ScreenCaptureProfile{NeedsAgent: true, DefaultFPS: 30}, ScreenCaptureProfileOf(&IOSDevice{}, FormatAVC))
+	require.Equal(t, ScreenCaptureProfile{NeedsAgent: true, DefaultFPS: 30}, ScreenCaptureProfileOf(&AndroidDevice{}, FormatAVC))
 }
 
-func TestDefaultScreenCaptureFramerate(t *testing.T) {
-	require.Equal(t, 60, DefaultScreenCaptureFramerate(&SimulatorDevice{}, FormatAVC))
-	require.Equal(t, 30, DefaultScreenCaptureFramerate(&SimulatorDevice{}, FormatMJPEG))
-	require.Equal(t, 30, DefaultScreenCaptureFramerate(&IOSDevice{}, FormatAVC))
-	require.Equal(t, 30, DefaultScreenCaptureFramerate(&AndroidDevice{}, FormatAVC))
+func TestLiveEncoderControlIsRefusedOnRemoteDevices(t *testing.T) {
+	require.ErrorContains(t, SetAvcBitrate(&RemoteDevice{}, 750000), "not supported")
 }
 
 func TestInstallTool(t *testing.T) {

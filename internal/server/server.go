@@ -1637,7 +1637,7 @@ func newJsonRpcNotification(message string) map[string]any {
 // handleScreenCaptureSession creates a streaming session and returns sessionUrl
 // withScreenCaptureDefaults validates a screen capture request and returns it
 // with the omitted format, quality and scale filled in. An omitted fps stays 0: its
-// default depends on the device, see devices.DefaultScreenCaptureFramerate.
+// default depends on the device, see devices.ScreenCaptureProfileOf.
 func withScreenCaptureDefaults(req commands.ScreenCaptureRequest) (commands.ScreenCaptureRequest, error) {
 	if req.Format == "" {
 		req.Format = devices.FormatMJPEG
@@ -1658,34 +1658,6 @@ func withScreenCaptureDefaults(req commands.ScreenCaptureRequest) (commands.Scre
 		req.Scale = devices.DefaultScale
 	}
 	return req, nil
-}
-
-// mjpegProgressWriter sends progress messages as JSON-RPC notifications through the MJPEG stream.
-func mjpegProgressWriter(w http.ResponseWriter) func(string) {
-	return func(message string) {
-		notification := newJsonRpcNotification(message)
-		statusJSON, err := json.Marshal(notification)
-		if err != nil {
-			log.Printf("Failed to marshal progress message: %v", err)
-			return
-		}
-		mimeMessage := fmt.Sprintf("--BoundaryString\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s\r\n", len(statusJSON), statusJSON)
-		streamWriter(w)([]byte(mimeMessage))
-	}
-}
-
-// streamWriter writes and flushes each chunk; it reports false once the viewer is gone.
-func streamWriter(w http.ResponseWriter) func([]byte) bool {
-	return func(data []byte) bool {
-		if _, err := w.Write(data); err != nil {
-			utils.Verbose("failed to write stream data: %v", err)
-			return false
-		}
-		if flusher, ok := w.(http.Flusher); ok {
-			flusher.Flush()
-		}
-		return true
-	}
 }
 
 func handleScreenCaptureSession(params json.RawMessage) (any, error) {
@@ -1988,85 +1960,6 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// session cleaned up by defer
-}
-
-func handleScreenCapture(r *http.Request, w http.ResponseWriter, params json.RawMessage) error {
-
-	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Minute)); err != nil {
-		utils.Verbose("failed to extend write deadline: %v", err)
-	}
-
-	var screenCaptureParams commands.ScreenCaptureRequest
-	if err := json.Unmarshal(params, &screenCaptureParams); err != nil {
-		return fmt.Errorf("invalid parameters: %w", err)
-	}
-
-	screenCaptureParams, err := withScreenCaptureDefaults(screenCaptureParams)
-	if err != nil {
-		return err
-	}
-
-	// Find the target device
-	targetDevice, err := commands.FindDeviceOrAutoSelect(screenCaptureParams.DeviceID)
-	if err != nil {
-		return fmt.Errorf("error finding device: %w", err)
-	}
-
-	if screenCaptureParams.FPS == 0 {
-		screenCaptureParams.FPS = devices.DefaultScreenCaptureFramerate(targetDevice, screenCaptureParams.Format)
-	}
-
-	// Set headers for streaming response based on format
-	if screenCaptureParams.Format == devices.FormatMJPEG {
-		w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary=BoundaryString")
-	} else {
-		// avc format
-		w.Header().Set("Content-Type", "video/h264")
-	}
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("Transfer-Encoding", "chunked")
-
-	// progress callback sends JSON-RPC notifications through the MJPEG stream
-	// only used for MJPEG format, not for AVC
-	var progressCallback func(string)
-	if screenCaptureParams.Format == devices.FormatMJPEG {
-		progressCallback = mjpegProgressWriter(w)
-	}
-
-	if devices.ScreenCaptureNeedsAgent(targetDevice, screenCaptureParams.Format) {
-		err = targetDevice.StartAgent(devices.StartAgentConfig{
-			OnProgress: progressCallback,
-			Hook:       commands.GetShutdownHook(),
-		})
-		if err != nil {
-			return fmt.Errorf("error starting agent: %w", err)
-		}
-	}
-
-	// a write only fails once a frame arrives; on a static screen a viewer that
-	// went away would otherwise stay subscribed to the stream. r is nil in tests.
-	var viewerGone <-chan struct{}
-	if r != nil {
-		viewerGone = r.Context().Done()
-	}
-
-	// start screen capture and stream to the response writer
-	err = targetDevice.StartScreenCapture(devices.ScreenCaptureConfig{
-		Format:     screenCaptureParams.Format,
-		Quality:    screenCaptureParams.Quality,
-		Scale:      screenCaptureParams.Scale,
-		FPS:        screenCaptureParams.FPS,
-		OnProgress: progressCallback,
-		StopChan:   viewerGone,
-		OnData:     streamWriter(w),
-	})
-
-	if err != nil {
-		return fmt.Errorf("error starting screen capture: %w", err)
-	}
-
-	return nil
 }
 
 const fsSizeLimit = 1 << 20 // 1 MB

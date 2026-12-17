@@ -173,6 +173,8 @@ test.describe('iOS Simulator Tests', () => {
 
 						expect(fps).toBeGreaterThan(min);
 						expect(fps).toBeLessThan(max);
+						// one every 2 seconds, for a reader that missed the first
+						expect(h264UnitTypes(video).filter(type => type === H264_KEY_FRAME).length).toBeGreaterThanOrEqual(3);
 					});
 				}
 
@@ -862,6 +864,7 @@ function installDeviceKitAgent(simulatorId: string): void {
 	mobilecli(['agent', 'install', '--device', simulatorId]);
 }
 
+// fails unless the capture is still running when Ctrl-C comes, and then ends cleanly
 function captureAvcThenInterruptWithCtrlC(simulatorId: string, seconds: number, args: string[] = []): Promise<Buffer> {
 	const mobilecliBinary = path.join(__dirname, '..', 'mobilecli');
 	return new Promise((resolve, reject) => {
@@ -870,11 +873,26 @@ function captureAvcThenInterruptWithCtrlC(simulatorId: string, seconds: number, 
 			env: coverageEnv(),
 		});
 		const chunks: Buffer[] = [];
+		const errors: Buffer[] = [];
+		const failure = (why: string) => new Error(`${why}; stderr: ${Buffer.concat(errors).toString().trim()}`);
+		let interrupted = false;
 		child.stdout.on('data', chunk => chunks.push(chunk));
-		child.stderr.resume();
+		child.stderr.on('data', chunk => errors.push(chunk));
 		child.on('error', reject);
-		child.on('close', () => resolve(Buffer.concat(chunks)));
-		setTimeout(() => child.kill('SIGINT'), seconds * 1000);
+		child.on('close', (code, signal) => {
+			if (!interrupted) {
+				reject(failure(`capture ended by itself before Ctrl-C (code ${code}, signal ${signal})`));
+			} else if (code !== 0) {
+				reject(failure(`capture exited with code ${code} after Ctrl-C`));
+			} else {
+				resolve(Buffer.concat(chunks));
+			}
+		});
+		setTimeout(() => {
+			interrupted = true;
+			child.kill('SIGINT');
+			setTimeout(() => child.kill('SIGKILL'), 5000);
+		}, seconds * 1000);
 	});
 }
 

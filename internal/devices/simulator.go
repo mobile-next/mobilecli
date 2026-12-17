@@ -74,6 +74,10 @@ type SimulatorDevice struct {
 	avc *simulatorAvc
 }
 
+func newSimulatorDevice(sim Simulator) *SimulatorDevice {
+	return &SimulatorDevice{Simulator: sim, avc: &simulatorAvc{}}
+}
+
 // parseSimulatorVersion parses iOS version from simulator runtime string
 // e.g., "com.apple.CoreSimulator.SimRuntime.iOS-18-6" -> "18.6"
 func parseSimulatorVersion(runtime string) string {

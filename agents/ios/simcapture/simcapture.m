@@ -2,7 +2,7 @@
 //
 // It is a macOS command line tool, run by mobilecli on the host:
 //
-//   simcapture --udid <udid> --developer-dir <dir> [--scale 1.0] [--fps 60] [--bitrate 5000000]
+//   simcapture --udid <udid> --developer-dir <dir> --scale <0-1> --fps <1-60> [--bitrate <bps>]
 //
 // stdout: H.264 Annex B, in the same layout as the other mobilecli encoders: a
 //         MOBILENXTIMECODE SEI in front of every picture, and SPS/PPS in front
@@ -31,9 +31,18 @@ static NSString *const kCoreSimulatorPath = @"/Library/Developer/PrivateFramewor
 static const int kMinBitrate = 100000;
 static const int kMaxBitrate = 10000000;
 static const int kDefaultBitrate = 5000000;
-static const int kDefaultFPS = 60;
 static const int kMaxFPS = 60;
-static const double kKeyFrameIntervalSeconds = 2.0;
+
+// a key frame at least this often, so a reader that missed one, or lost
+// packets, can decode again without having to ask. the encoder's own key frame
+// interval cannot be relied on: low latency rate control may not keep it.
+static const uint64_t kKeyFrameInterval = 2 * NSEC_PER_SEC;
+
+// how soon a capture that got no picture tries again
+static const uint64_t kRetryInterval = 100 * NSEC_PER_MSEC;
+
+// a simulator that shows no picture this long after the start never will
+static const uint64_t kFirstPictureTimeout = 5 * NSEC_PER_SEC;
 
 // once the screen is still, its last picture is encoded again this many times,
 // this far apart. the picture of a moving screen is blurry at a low bitrate, and
@@ -279,6 +288,7 @@ static NSData *annexB(CMSampleBufferRef sample) {
 	BOOL _captureScheduled;
 	uint64_t _nextCapture; // uptime in ns
 	uint64_t _pictureCount; // pictures captured, tells a repeat that the screen moved on
+	uint64_t _nextKeyFrame; // uptime in ns
 	atomic_int _inFlight;
 }
 
@@ -335,9 +345,13 @@ static NSData *annexB(CMSampleBufferRef sample) {
 	// nothing is drawn, and no callback comes, once the simulator is gone
 	_watchdog = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _queue);
 	dispatch_source_set_timer(_watchdog, DISPATCH_TIME_NOW, NSEC_PER_SEC, NSEC_PER_SEC / 10);
+	uint64_t firstPictureDeadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + kFirstPictureTimeout;
 	dispatch_source_set_event_handler(_watchdog, ^{
 		if ([device state] != kSimDeviceStateBooted) {
 			fail(@"the simulator was shut down");
+		}
+		if (self->_pictureCount == 0 && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) > firstPictureDeadline) {
+			fail(@"the simulator's display gave no picture");
 		}
 	});
 	dispatch_resume(_watchdog);
@@ -425,11 +439,10 @@ static NSData *annexB(CMSampleBufferRef sample) {
 	}
 	[self startFrameInterval];
 
-	if (_surface == NULL) {
-		return;
-	}
-	CVPixelBufferRef picture = [self copyPicture];
+	CVPixelBufferRef picture = _surface == NULL ? NULL : [self copyPicture];
 	if (picture == NULL) {
+		// a still screen sends no further change that would try again
+		[self scheduleCaptureIn:kRetryInterval];
 		return;
 	}
 	if (_lastPicture != NULL) {
@@ -656,7 +669,6 @@ static OSStatus createSession(size_t width, size_t height, NSDictionary *specifi
 		(id)kVTCompressionPropertyKey_AllowFrameReordering: @NO,
 		(id)kVTCompressionPropertyKey_ExpectedFrameRate: @(_fps),
 		// counted in pictures and not in time, so a still screen costs next to nothing
-		(id)kVTCompressionPropertyKey_MaxKeyFrameInterval: @((int)(_fps * kKeyFrameIntervalSeconds)),
 		(id)kVTCompressionPropertyKey_ColorPrimaries: (id)kCVImageBufferColorPrimaries_ITU_R_709_2,
 		(id)kVTCompressionPropertyKey_TransferFunction: (id)kCVImageBufferTransferFunction_sRGB,
 		(id)kVTCompressionPropertyKey_YCbCrMatrix: (id)kCVImageBufferYCbCrMatrix_ITU_R_709_2,
@@ -705,7 +717,11 @@ static OSStatus createSession(size_t width, size_t height, NSDictionary *specifi
 	}
 	_lastTime = time;
 
-	BOOL isKeyFrameForced = _forceKeyFrame;
+	uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+	BOOL isKeyFrameForced = _forceKeyFrame || now >= _nextKeyFrame;
+	if (isKeyFrameForced) {
+		_nextKeyFrame = now + kKeyFrameInterval;
+	}
 	NSDictionary *options = isKeyFrameForced ? @{(id)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES} : nil;
 	_forceKeyFrame = NO;
 
@@ -835,18 +851,21 @@ int main(void) {
 		options[arguments[i]] = arguments[i + 1];
 	}
 
+	NSString *const kUsage = @"usage: simcapture --udid <udid> --developer-dir <dir> --scale <0-1> --fps <1-60> [--bitrate <bps>]";
 	NSString *udid = options[@"--udid"];
 	NSString *developerDir = options[@"--developer-dir"];
 	if (udid == nil || developerDir == nil) {
-		fail(@"usage: simcapture --udid <udid> --developer-dir <dir> [--scale <0-1>] [--fps <n>] [--bitrate <bps>]");
+		fail(@"%@", kUsage);
 	}
 
+	// no defaults for these: mobilecli always passes them, and keeps the defaults
 	double scale = options[@"--scale"].doubleValue;
-	if (!(scale > 0 && scale <= 1)) {
-		scale = 1;
-	}
 	int fps = options[@"--fps"].intValue;
-	fps = fps <= 0 ? kDefaultFPS : MIN(fps, kMaxFPS);
+	if (!(scale > 0) || fps <= 0) {
+		fail(@"%@", kUsage);
+	}
+	scale = MIN(scale, 1);
+	fps = MIN(fps, kMaxFPS);
 	int bitrate = options[@"--bitrate"].intValue;
 	bitrate = bitrate <= 0 ? kDefaultBitrate : MIN(MAX(bitrate, kMinBitrate), kMaxBitrate);
 

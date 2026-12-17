@@ -31,6 +31,10 @@ const simCaptureQuitWait = 1 * time.Second
 // simCaptureStderrLimit bounds what is kept of the tool's error output.
 const simCaptureStderrLimit = 4 << 10
 
+// simulatorAvcFramerate is the default frame rate of a simulator's H.264
+// stream, which the host's encoder keeps up with.
+const simulatorAvcFramerate = 60
+
 var errNoSimulatorAvcStream = errors.New("no active H.264 capture stream")
 
 // simulatorAvc is the one H.264 stream of a simulator, shared by all its avc
@@ -43,21 +47,20 @@ type simulatorAvc struct {
 	control io.WriteCloser
 }
 
-// ScreenCaptureNeedsAgent tells whether capturing the device's screen in format
-// goes through the agent. H.264 from a simulator does not: the host reads the
-// simulator's framebuffer, so nothing has to be installed or started on it.
-func ScreenCaptureNeedsAgent(device ControllableDevice, format string) bool {
-	_, isSimulator := device.(*SimulatorDevice)
-	return !isSimulator || format != FormatAVC
+// screenCaptureProfile: H.264 from a simulator does not go through the agent.
+// The host reads the simulator's framebuffer, so nothing has to be installed or
+// started on it.
+func (s *SimulatorDevice) screenCaptureProfile(format string) ScreenCaptureProfile {
+	if format == FormatAVC {
+		return ScreenCaptureProfile{NeedsAgent: false, DefaultFPS: simulatorAvcFramerate}
+	}
+	return ScreenCaptureProfile{NeedsAgent: true, DefaultFPS: DefaultFramerate}
 }
 
 // startSharedAvcCapture subscribes config's capture to the simulator's one
 // shared encoder, starting it when nobody else is capturing. Like on real
 // devices, the first capture's scale, fps and bitrate apply to all.
 func (s *SimulatorDevice) startSharedAvcCapture(config ScreenCaptureConfig) error {
-	if s.avc == nil {
-		return fmt.Errorf("simulator %s cannot be captured", s.UDID)
-	}
 	cancel, stopWatching := watchStop(config.StopChan)
 	defer stopWatching()
 
@@ -67,8 +70,8 @@ func (s *SimulatorDevice) startSharedAvcCapture(config ScreenCaptureConfig) erro
 				config.OnProgress("Starting video stream")
 			}
 			prepare := func() (*exec.Cmd, error) { return s.simCaptureCommand(config) }
-			launch := func() (*avcServerProcess, error) { return s.avc.launchUnlessStopped(cancel, prepare) }
-			return runAvcServer(launch, simCaptureStartGrace, cancel, emit, ended)
+			launch := func() (*avcProcess, error) { return s.avc.launchUnlessStopped(cancel, prepare) }
+			return runAvcProcess(launch, simCaptureStartGrace, cancel, emit, ended)
 		},
 		ready:           config.OnReady,
 		requestKeyFrame: func() error { return RequestAvcKeyFrame(s) },
@@ -99,37 +102,33 @@ func (s *SimulatorDevice) simCaptureCommand(config ScreenCaptureConfig) (*exec.C
 }
 
 func simCaptureArgs(udid, developerDir string, config ScreenCaptureConfig) []string {
-	args := []string{"--udid", udid, "--developer-dir", developerDir}
-	// zero leaves the tool's own default
-	if config.Scale > 0 {
-		args = append(args, "--scale", fmt.Sprintf("%.4f", config.Scale))
+	args := []string{
+		"--udid", udid, "--developer-dir", developerDir,
+		"--scale", fmt.Sprintf("%.4f", config.Scale),
+		"--fps", fmt.Sprintf("%d", config.FPS),
 	}
-	if config.FPS > 0 {
-		args = append(args, "--fps", fmt.Sprintf("%d", config.FPS))
-	}
+	// zero leaves the tool's own default, like on the other encoders
 	if config.Bitrate > 0 {
 		args = append(args, "--bitrate", fmt.Sprintf("%d", config.Bitrate))
 	}
 	return args
 }
 
-// launchUnlessStopped prepares and launches the tool, one at a time, and gives up
-// once cancel is closed. A capture that is stopped while it starts returns at
-// once (see runAvcServer), so the next one may already be starting: an abandoned
-// launch must not take the control channel from it.
-func (a *simulatorAvc) launchUnlessStopped(cancel <-chan struct{}, prepare func() (*exec.Cmd, error)) (*avcServerProcess, error) {
-	var cmd *exec.Cmd
-	push := func() (err error) {
-		cmd, err = prepare()
-		return err
-	}
-	noLeftovers := func() {} // the tool exits with the mobilecli that started it
-	return launchUnlessStopped(&a.starts, cancel, push, noLeftovers, func() (*avcServerProcess, error) { return a.launch(cmd) })
+// launchUnlessStopped prepares and launches the tool, one at a time: an abandoned
+// launch must not take the control channel from the capture after it.
+func (a *simulatorAvc) launchUnlessStopped(cancel <-chan struct{}, prepare func() (*exec.Cmd, error)) (*avcProcess, error) {
+	return launchUnlessStopped(&a.starts, cancel, func() (*avcProcess, error) {
+		cmd, err := prepare()
+		if err != nil {
+			return nil, err
+		}
+		return a.launch(cmd)
+	})
 }
 
 // launch starts cmd, whose stdout is the stream, and makes its stdin the
 // control channel for as long as it runs.
-func (a *simulatorAvc) launch(cmd *exec.Cmd) (*avcServerProcess, error) {
+func (a *simulatorAvc) launch(cmd *exec.Cmd) (*avcProcess, error) {
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create stdin pipe: %w", err)
@@ -164,7 +163,7 @@ func (a *simulatorAvc) launch(cmd *exec.Cmd) (*avcServerProcess, error) {
 		close(exited)
 	}()
 
-	return &avcServerProcess{
+	return &avcProcess{
 		stdout:  stdoutReader,
 		exited:  exited,
 		exitErr: func() error { return exitErr },
@@ -205,9 +204,6 @@ func (a *simulatorAvc) closeControl(stdin io.WriteCloser) {
 // sendAvcControl sends a live encoder change to the running capture, as one line
 // of JSON-RPC. The tool does not respond.
 func (s *SimulatorDevice) sendAvcControl(method string, params map[string]any) error {
-	if s.avc == nil {
-		return errNoSimulatorAvcStream
-	}
 	message, err := json.Marshal(map[string]any{
 		"jsonrpc": jsonRPCVersion,
 		"method":  method,

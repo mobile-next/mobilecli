@@ -87,16 +87,26 @@ const (
 	DefaultScale = 1.0
 	// default streaming framerate (frames per second)
 	DefaultFramerate = 30
-	// default avc framerate of iOS simulators, which the host's encoder keeps up with
-	DefaultSimulatorAvcFramerate = 60
 )
 
-// DefaultScreenCaptureFramerate is the framerate of a capture that names none.
-func DefaultScreenCaptureFramerate(device ControllableDevice, format string) int {
-	if _, isSimulator := device.(*SimulatorDevice); isSimulator && format == FormatAVC {
-		return DefaultSimulatorAvcFramerate
+// ScreenCaptureProfile is how a device captures its screen in one format.
+type ScreenCaptureProfile struct {
+	NeedsAgent bool // the agent on the device has to run first
+	DefaultFPS int  // the frame rate of a capture that asks for none
+}
+
+// screenCaptureProfiler is a device that captures some format differently from
+// the default profile.
+type screenCaptureProfiler interface {
+	screenCaptureProfile(format string) ScreenCaptureProfile
+}
+
+// ScreenCaptureProfileOf is how device captures its screen in format.
+func ScreenCaptureProfileOf(device ControllableDevice, format string) ScreenCaptureProfile {
+	if profiler, ok := device.(screenCaptureProfiler); ok {
+		return profiler.screenCaptureProfile(format)
 	}
-	return DefaultFramerate
+	return ScreenCaptureProfile{NeedsAgent: true, DefaultFPS: DefaultFramerate}
 }
 
 func buildMjpegURL(port, fps int, scale float64) string {
@@ -446,11 +456,7 @@ func GetAllControllableDevices(includeOffline bool) ([]ControllableDevice, error
 		filteredSims := filterSimulatorsByDownloadsDirectory(sims)
 		simulatorsCount = len(filteredSims)
 		for _, sim := range filteredSims {
-			allDevices = append(allDevices, &SimulatorDevice{
-				Simulator:       sim,
-				deviceKitClient: nil,
-				avc:             &simulatorAvc{},
-			})
+			allDevices = append(allDevices, newSimulatorDevice(sim))
 		}
 	}
 

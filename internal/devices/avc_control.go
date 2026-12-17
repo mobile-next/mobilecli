@@ -15,54 +15,46 @@ import (
 // forward host stdin to the device process.
 const avcControlSocket = "mobilecli-avc"
 
+// avcControllable is a device whose running avc encoder takes live changes.
+// Every encoder accepts the same JSON-RPC payloads; only the transport differs:
+// Android a localabstract control socket, real iOS devices the live stream conn,
+// iOS simulators the capture tool's stdin.
+type avcControllable interface {
+	sendAvcControl(method string, params map[string]any) error
+}
+
 // SetAvcBitrate changes the bitrate of an in-flight AVC capture without
-// restarting the stream. Every encoder accepts the same payload
-// ("screencapture.setBitrate" with a "bps" param); only the transport differs —
-// Android over the localabstract control socket, iOS over the live stream conn,
-// iOS simulators over the capture tool's stdin.
+// restarting the stream. Every avc capture of a device shares one encoder, so
+// this also sets a running recording's bitrate: a recording follows the live
+// view's adaptive bitrate.
 func SetAvcBitrate(device ControllableDevice, bitrate int) error {
-	switch dev := device.(type) {
-	case *AndroidDevice:
-		// every avc capture of the device shares one encoder (see
-		// startSharedAvcCapture), so this also sets a running recording's
-		// bitrate: a recording follows the live view's adaptive bitrate.
-		port, err := dev.ensureControlForward()
-		if err != nil {
-			return err
-		}
-		if _, err := agentRequest(port, "screencapture.setBitrate", map[string]any{"bps": bitrate}); err != nil {
-			return fmt.Errorf("set AVC bitrate: %w", err)
-		}
-		return nil
-	case *IOSDevice:
-		return dev.sendAvcControl("screencapture.setBitrate", map[string]any{"bps": bitrate})
-	case *SimulatorDevice:
-		return dev.sendAvcControl("screencapture.setBitrate", map[string]any{"bps": bitrate})
-	default:
-		return fmt.Errorf("live bitrate control is not supported for this device type")
-	}
+	return sendAvcControl(device, "screencapture.setBitrate", map[string]any{"bps": bitrate})
 }
 
 // RequestAvcKeyFrame asks the in-flight AVC encoder for an immediate sync
 // frame (e.g. in response to a viewer PLI).
 func RequestAvcKeyFrame(device ControllableDevice) error {
-	switch dev := device.(type) {
-	case *AndroidDevice:
-		port, err := dev.ensureControlForward()
-		if err != nil {
-			return err
-		}
-		if _, err := agentRequest(port, "screencapture.requestKeyFrame", nil); err != nil {
-			return fmt.Errorf("request AVC keyframe: %w", err)
-		}
-		return nil
-	case *IOSDevice:
-		return dev.sendAvcControl("screencapture.requestKeyFrame", nil)
-	case *SimulatorDevice:
-		return dev.sendAvcControl("screencapture.requestKeyFrame", nil)
-	default:
-		return fmt.Errorf("keyframe request is not supported for this device type")
+	return sendAvcControl(device, "screencapture.requestKeyFrame", nil)
+}
+
+func sendAvcControl(device ControllableDevice, method string, params map[string]any) error {
+	encoder, ok := device.(avcControllable)
+	if !ok {
+		return fmt.Errorf("live encoder control is not supported for this device type")
 	}
+	return encoder.sendAvcControl(method, params)
+}
+
+// sendAvcControl sends a live encoder change to AvcServer's control socket.
+func (d *AndroidDevice) sendAvcControl(method string, params map[string]any) error {
+	port, err := d.ensureControlForward()
+	if err != nil {
+		return err
+	}
+	if _, err := agentRequest(port, method, params); err != nil {
+		return fmt.Errorf("%s: %w", method, err)
+	}
+	return nil
 }
 
 // ensureControlForward returns a host TCP port forwarded to the AvcServer control
