@@ -103,20 +103,29 @@ struct RunningApp {
             return false
         }
 
+        // system uptime, not the wall clock: a clock change cannot stretch the limit
         let start = ProcessInfo.processInfo.systemUptime
         let deadline = start + timeout
         var ended = false
-        while true {
+        waiting: while true {
             let left = deadline - ProcessInfo.processInfo.systemUptime
             guard left > 0 else {
                 break
             }
-            let outcome = await waitOnce(for: app, timeout: left)
-            ended = outcome.ended
-            // a wait that joined an observation started earlier may be answered by an idle
-            // moment from before its own animation began: confirm with an observation of its own
-            if !ended || !outcome.joined {
-                break
+            switch await AnimationIdleObservations.shared.wait(for: app, since: start, timeout: left) {
+            case .idle:
+                ended = true
+                break waiting
+            case .stale:
+                // idle from before this wait began; wait again on the app if it is still in front,
+                // or let the caller spend what is left on the app that replaced it
+                guard app.state == .runningForeground else {
+                    break waiting
+                }
+            case .relaunched:
+                continue
+            case .timedOut, .unavailable:
+                break waiting
             }
         }
 
@@ -124,59 +133,42 @@ struct RunningApp {
         logger.info("Waited \(waited)s for animations to end (ended: \(ended))")
         return ended
     }
-
-    /// One wait on the app's idle observation, for at most `timeout` seconds.
-    /// - Returns: whether the animations ended, and whether the wait joined an observation
-    ///   that an earlier wait had started.
-    @MainActor
-    private static func waitOnce(for app: XCUIApplication, timeout: TimeInterval) async -> (ended: Bool, joined: Bool) {
-        var joined = false
-        let ended = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            let once = ResumeOnce(continuation)
-            switch AnimationIdleObservations.shared.wait(for: app, waiter: once) {
-            case .unavailable:
-                once.resume(returning: false)
-                return
-            case .joined:
-                joined = true
-            case .started:
-                break
-            }
-            // not a blocking wait: XCTest may send the reply on the main queue
-            let bundleID = app.bundleID ?? ""
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                once.resume(returning: false)
-                AnimationIdleObservations.shared.forget(once, of: bundleID)
-            }
-        }
-        return (ended, joined)
-    }
 }
 
-/// One XCTest animation-idle observation per app, shared by every wait on it.
+/// XCTest's animation-idle observations of each app, one at a time.
 ///
 /// XCTest keeps an observation until the app reports idle, and offers no way to cancel it.
-/// A wait that times out therefore leaves its observation behind. On a screen that never
-/// stops animating, one observation per dump would pile up for the life of the runner; here a
-/// timed-out wait leaves the observation for the next wait on the same app to join.
-///
-/// An entry belongs to one process of the app and carries a token. A relaunched app replaces
-/// the entry of the process before it, and a reply to a replaced observation is ignored, so
-/// entries neither pile up across relaunches nor answer for an observation they did not start.
+/// Starting one per dump would pile them up on a screen that never stops animating, so an app
+/// has at most one, and every wait on the app is attached to it:
+/// - when the app reports idle, the waits that began before the observation started are done.
+///   The others may have begun after that idle moment, so they are told it is stale, and they
+///   start the next observation together
+/// - a wait that times out leaves the observation for the next wait to join
+/// - when the app is relaunched, its old observation can no longer answer: its waits are told,
+///   and a reply to it is ignored
 private final class AnimationIdleObservations: @unchecked Sendable {
-    enum Outcome {
-        /// a new observation was started for this wait
-        case started
-        /// the wait joined an observation that an earlier wait had started
-        case joined
+    enum Outcome: Sendable {
+        /// the app reported idle after the wait began
+        case idle
+        /// the app reported idle, but maybe before the wait began
+        case stale
+        /// the app was relaunched while the wait was on its previous process
+        case relaunched
+        case timedOut
         /// no observation could be started, so there is nothing to wait for
         case unavailable
+    }
+
+    private struct Waiter {
+        let reply: ResumeOnce
+        let since: TimeInterval
     }
 
     private struct Observation {
         let processID: pid_t
         let token: UUID
-        var waiters: [ResumeOnce]
+        let startedAt: TimeInterval
+        var waiters: [Waiter]
     }
 
     static let shared = AnimationIdleObservations()
@@ -184,42 +176,60 @@ private final class AnimationIdleObservations: @unchecked Sendable {
     private let lock = NSLock()
     private var observations: [String: Observation] = [:]
 
-    func wait(for app: XCUIApplication, waiter: ResumeOnce) -> Outcome {
-        let bundleID = app.bundleID ?? ""
+    /// Waits for `app` to report idle, for at most `timeout` seconds.
+    /// - Parameter since: when the caller's wait began, in system uptime.
+    @MainActor
+    func wait(for app: XCUIApplication, since: TimeInterval, timeout: TimeInterval) async -> Outcome {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Outcome, Never>) in
+            let reply = ResumeOnce(continuation)
+            let bundleID = app.bundleID ?? ""
+            attach(Waiter(reply: reply, since: since), to: app, bundleID: bundleID)
+            // not a blocking wait: XCTest may send the reply on the main queue
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in
+                reply.resume(returning: .timedOut)
+                self?.detach(reply, from: bundleID)
+            }
+        }
+    }
+
+    private func attach(_ waiter: Waiter, to app: XCUIApplication, bundleID: String) {
         let processID = app.processID
         lock.lock()
         if var observation = observations[bundleID], observation.processID == processID {
             observation.waiters.append(waiter)
             observations[bundleID] = observation
             lock.unlock()
-            return .joined
+            return
         }
+        let relaunched = observations.removeValue(forKey: bundleID)?.waiters ?? []
         let token = UUID()
-        observations[bundleID] = Observation(processID: processID, token: token, waiters: [waiter])
+        observations[bundleID] = Observation(
+            processID: processID,
+            token: token,
+            startedAt: ProcessInfo.processInfo.systemUptime,
+            waiters: [waiter]
+        )
         lock.unlock()
+        relaunched.forEach { $0.reply.resume(returning: .relaunched) }
 
         let started = AXClientProxy.sharedClient().notifyWhenAnimationsAreIdle(in: app) { [weak self] in
-            self?.idle(bundleID, token: token)
+            self?.finish(bundleID, token: token) { observation, waiter in
+                waiter.since <= observation.startedAt ? .idle : .stale
+            }
         }
         if !started {
-            lock.lock()
-            if observations[bundleID]?.token == token {
-                observations[bundleID] = nil
-            }
-            lock.unlock()
-            return .unavailable
+            finish(bundleID, token: token) { _, _ in .unavailable }
         }
-        return .started
     }
 
-    /// Drops a waiter whose time ran out; the app's observation stays for the next wait.
-    func forget(_ waiter: ResumeOnce, of bundleID: String) {
+    private func detach(_ reply: ResumeOnce, from bundleID: String) {
         lock.lock()
         defer { lock.unlock() }
-        observations[bundleID]?.waiters.removeAll { $0 === waiter }
+        observations[bundleID]?.waiters.removeAll { $0.reply === reply }
     }
 
-    private func idle(_ bundleID: String, token: UUID) {
+    /// Ends the observation `token` of `bundleID`, if it is still the app's, and answers its waits.
+    private func finish(_ bundleID: String, token: UUID, outcome: (Observation, Waiter) -> Outcome) {
         lock.lock()
         guard let observation = observations[bundleID], observation.token == token else {
             lock.unlock()
@@ -227,20 +237,20 @@ private final class AnimationIdleObservations: @unchecked Sendable {
         }
         observations[bundleID] = nil
         lock.unlock()
-        observation.waiters.forEach { $0.resume(returning: true) }
+        observation.waiters.forEach { $0.reply.resume(returning: outcome(observation, $0)) }
     }
 }
 
 /// Resumes a continuation once: the reply and the time limit race each other.
 private final class ResumeOnce: @unchecked Sendable {
     private let lock = NSLock()
-    private var continuation: CheckedContinuation<Bool, Never>?
+    private var continuation: CheckedContinuation<AnimationIdleObservations.Outcome, Never>?
 
-    init(_ continuation: CheckedContinuation<Bool, Never>) {
+    init(_ continuation: CheckedContinuation<AnimationIdleObservations.Outcome, Never>) {
         self.continuation = continuation
     }
 
-    func resume(returning value: Bool) {
+    func resume(returning value: AnimationIdleObservations.Outcome) {
         lock.lock()
         let pending = continuation
         continuation = nil
