@@ -37,6 +37,10 @@ struct RunningApp {
     /// when the client does not say. The same as the Android agent's wait for an idle UI.
     static let defaultAnimationTimeout: TimeInterval = 2.0
 
+    /// The longest wait a client can ask for. The wait cannot be cancelled, and a WebSocket
+    /// client's next request waits behind it, so a larger value is cut to this one.
+    static let maxAnimationTimeout: TimeInterval = 10.0
+
     /// The app in front, after waiting for its animations to end (`waitForAnimationsToEnd`).
     ///
     /// Finding the app can take 1 s per active app when the daemon does not answer, so it is
@@ -47,12 +51,26 @@ struct RunningApp {
     static func foregroundAppAfterAnimations(
         timeout: TimeInterval = defaultAnimationTimeout
     ) async -> XCUIApplication? {
-        guard let app = getForegroundApp() else {
+        guard var app = getForegroundApp() else {
             return nil
         }
 
-        await waitForAnimationsToEnd(of: app, timeout: timeout)
-        return app.state == .runningForeground ? app : getForegroundApp()
+        // the app that came to the front during a wait is the one the caller reads, so it
+        // is waited for too, within what is left of the same time limit
+        let deadline = Date().addingTimeInterval(min(timeout, maxAnimationTimeout))
+        while true {
+            await waitForAnimationsToEnd(of: app, timeout: deadline.timeIntervalSinceNow)
+            if app.state == .runningForeground {
+                return app
+            }
+            guard let replacement = getForegroundApp() else {
+                return nil
+            }
+            app = replacement
+            if deadline.timeIntervalSinceNow <= 0 {
+                return app
+            }
+        }
     }
 
     /// Wait until the main run loop of the app in front has been idle and no animations are
@@ -86,22 +104,74 @@ struct RunningApp {
         let start = Date()
         let ended = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             let once = ResumeOnce(continuation)
-            let started = AXClientProxy.sharedClient().notifyWhenAnimationsAreIdle(in: app) {
-                once.resume(returning: true)
-            }
-            guard started else {
+            guard AnimationIdleObservations.shared.wait(for: app, waiter: once) else {
                 once.resume(returning: false)
                 return
             }
             // not a blocking wait: XCTest may send the reply on the main queue
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
                 once.resume(returning: false)
+                AnimationIdleObservations.shared.forget(once)
             }
         }
 
         let waited = Date().timeIntervalSince(start)
         logger.info("Waited \(waited)s for animations to end (ended: \(ended))")
         return ended
+    }
+}
+
+/// One XCTest animation-idle observation per app process, shared by every wait on it.
+///
+/// XCTest keeps an observation until the app reports idle, and offers no way to cancel it.
+/// A wait that times out therefore leaves its observation behind. On a screen that never
+/// stops animating, one observation per dump would pile up for the life of the runner; here a
+/// timed-out wait leaves the observation for the next wait on the same process to join.
+private final class AnimationIdleObservations: @unchecked Sendable {
+    static let shared = AnimationIdleObservations()
+
+    private let lock = NSLock()
+    // waiters per process, for each observation XCTest still holds
+    private var waiters: [String: [ResumeOnce]] = [:]
+
+    /// Adds `waiter` to the observation of `app`'s process, starting one if there is none.
+    /// - Returns: false when no observation could be started, so there is nothing to wait for.
+    func wait(for app: XCUIApplication, waiter: ResumeOnce) -> Bool {
+        let key = "\(app.bundleID):\(app.processID)"
+        lock.lock()
+        if waiters[key] != nil {
+            waiters[key]?.append(waiter)
+            lock.unlock()
+            return true
+        }
+        waiters[key] = [waiter]
+        lock.unlock()
+
+        let started = AXClientProxy.sharedClient().notifyWhenAnimationsAreIdle(in: app) { [weak self] in
+            self?.idle(key)
+        }
+        if !started {
+            lock.lock()
+            waiters[key] = nil
+            lock.unlock()
+        }
+        return started
+    }
+
+    /// Drops a waiter whose time ran out; its process's observation stays for the next wait.
+    func forget(_ waiter: ResumeOnce) {
+        lock.lock()
+        defer { lock.unlock() }
+        for (key, list) in waiters {
+            waiters[key] = list.filter { $0 !== waiter }
+        }
+    }
+
+    private func idle(_ key: String) {
+        lock.lock()
+        let done = waiters.removeValue(forKey: key) ?? []
+        lock.unlock()
+        done.forEach { $0.resume(returning: true) }
     }
 }
 

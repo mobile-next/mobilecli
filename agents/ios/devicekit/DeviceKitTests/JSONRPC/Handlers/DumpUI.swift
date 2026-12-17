@@ -24,7 +24,8 @@ struct DumpUIRequest: Codable {
     // a whole app. Older clients don't send this and keep getting it
     let statusBar: Bool?
     /// ms to wait at most for the animations of the app in front to end before the
-    /// snapshot, see `RunningApp.waitForAnimationsToEnd`. Default 2000, 0 does not wait.
+    /// snapshot, see `RunningApp.waitForAnimationsToEnd`. Default 2000, at most 10000,
+    /// 0 does not wait.
     let animationTimeout: Double?
 }
 
