@@ -26,7 +26,9 @@ var lastDumpFull sync.Map
 
 // DumpUIResponse represents the response for a dump UI command
 type DumpUIResponse struct {
-	Elements []devices.ScreenElement `json:"elements,omitempty"`
+	// omitzero, not omitempty: a screen with nothing on it is an empty list,
+	// and only the raw and text formats leave the field out
+	Elements []devices.ScreenElement `json:"elements,omitzero"`
 	RawData  any                     `json:"rawData,omitempty"`
 	Text     string                  `json:"text,omitempty"`
 }
@@ -66,6 +68,9 @@ func DumpUICommand(req DumpUIRequest) *CommandResponse {
 				Text: types.FormatText(elements),
 			}
 		} else {
+			if elements == nil {
+				elements = []devices.ScreenElement{}
+			}
 			response = DumpUIResponse{
 				Elements: elements,
 			}

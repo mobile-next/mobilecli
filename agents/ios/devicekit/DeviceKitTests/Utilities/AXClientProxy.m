@@ -211,6 +211,60 @@ static NSString *const AXLabelAttributeName = @"XC_kAXXCAttributeLabel";
     return label.length > 0 ? label : nil;
 }
 
+#pragma mark - Animations
+
+- (BOOL)notifyWhenAnimationsAreIdleInApplication:(XCUIApplication *)application
+                                           reply:(void (^)(BOOL idle))reply {
+    // private API: check every step, valueForKey: on a missing key would raise
+    // and take the test host down with it
+    if (![application respondsToSelector:NSSelectorFromString(@"applicationImpl")]) {
+        NSLog(@"[DeviceKit] XCUIApplication has no applicationImpl, not waiting for animations");
+        return NO;
+    }
+    id impl = [application valueForKey:@"applicationImpl"];
+    if (![impl respondsToSelector:NSSelectorFromString(@"currentProcess")]) {
+        NSLog(@"[DeviceKit] Application impl has no currentProcess, not waiting for animations");
+        return NO;
+    }
+    id process = [impl valueForKey:@"currentProcess"];
+    SEL animationsIdle = NSSelectorFromString(@"_notifyWhenAnimationsAreIdle:");
+    SEL runLoopIdle = NSSelectorFromString(@"_notifyWhenMainRunLoopIsIdle:");
+    if (nil == process || ![process respondsToSelector:animationsIdle]) {
+        NSLog(@"[DeviceKit] Application process has no animation notification, not waiting for animations");
+        return NO;
+    }
+
+    // the same order as XCTest's quiescence wait: the main run loop first, then the animations.
+    // XCTest calls both with an error, nil when the app is idle. Only that argument is read:
+    // it is the first one whichever way the private headers declare the block
+    typedef void (*NotifyMethod)(id, SEL, void (^)(NSError *));
+    void (^waitForAnimations)(void) = ^{
+      NotifyMethod method = (NotifyMethod)[process methodForSelector:animationsIdle];
+      method(process, animationsIdle, ^(NSError *error) {
+        if (nil != error) {
+            NSLog(@"[DeviceKit] Animation idle check failed: %@", error);
+            reply(NO);
+            return;
+        }
+        reply(YES);
+      });
+    };
+    if ([process respondsToSelector:runLoopIdle]) {
+        NotifyMethod method = (NotifyMethod)[process methodForSelector:runLoopIdle];
+        method(process, runLoopIdle, ^(NSError *error) {
+          if (nil != error) {
+              NSLog(@"[DeviceKit] Run loop idle check failed: %@", error);
+              reply(NO);
+              return;
+          }
+          waitForAnimations();
+        });
+    } else {
+        waitForAnimations();
+    }
+    return YES;
+}
+
 /** Finds the accessibility element of a running application by its process id. */
 - (nullable id)accessibilityElementForProcessIdentifier:(int)pid {
     for (id<XCAccessibilityElement> candidate in [AXClient activeApplications]) {
