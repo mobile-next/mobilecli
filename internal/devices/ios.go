@@ -940,7 +940,8 @@ func (d *IOSDevice) PressKeys(combos []KeyCombo) error {
 	return d.deviceKitClient.PressKeys(toDeviceKitKeyCombos(combos))
 }
 
-// Fill presses the HID clear key, which empties the focused field in one event, then types
+// Fill presses the HID clear key, which empties the focused field in one event,
+// then types the text, at FillTypingFrequency unless opts set a speed
 func (d *IOSDevice) Fill(text string, opts TextOptions) error {
 	if err := d.PressKeys([]KeyCombo{{Key: "clear"}}); err != nil {
 		return err
@@ -948,7 +949,7 @@ func (d *IOSDevice) Fill(text string, opts TextOptions) error {
 	if text == "" {
 		return nil
 	}
-	return d.SendKeys(text, opts)
+	return d.SendKeys(text, opts.forFill())
 }
 
 func (d *IOSDevice) OpenURL(url string) error {
