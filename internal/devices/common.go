@@ -217,6 +217,27 @@ type BootOptions struct {
 	Headed bool
 }
 
+// TextOptions tune how text is typed. Android sets the text without typing, so
+// it has no use for them.
+type TextOptions struct {
+	// characters per second on iOS; 0 leaves it to the agent
+	TypingFrequency int
+}
+
+// FillTypingFrequency is how fast, in characters per second, a fill types on
+// iOS when the caller sets no speed. A fill only has to replace the text, so it
+// types faster than io text, which keeps the agent's 60 for apps that react to
+// every key.
+const FillTypingFrequency = 240
+
+// forFill gives a fill its own default speed when the caller sets none
+func (o TextOptions) forFill() TextOptions {
+	if o.TypingFrequency == 0 {
+		o.TypingFrequency = FillTypingFrequency
+	}
+	return o
+}
+
 type ControllableDevice interface {
 	ID() string
 	Name() string
@@ -234,12 +255,12 @@ type ControllableDevice interface {
 	Swipe(x1, y1, x2, y2, duration int) error
 	Gesture(actions []devicekit.TapAction) error
 	StartAgent(config StartAgentConfig) error
-	SendKeys(text string) error
+	SendKeys(text string, opts TextOptions) error
 	GetClipboard() (string, error)
 	SetClipboard(text string) error
 	PressKeys(combos []KeyCombo) error
 	// Fill replaces the focused text field's text; "" clears it
-	Fill(text string) error
+	Fill(text string, opts TextOptions) error
 	PressButton(key string) error
 	LaunchApp(bundleID string, opts LaunchOptions) error
 	TerminateApp(bundleID string) error

@@ -1126,8 +1126,8 @@ func (d *AndroidDevice) PressKeys(combos []KeyCombo) error {
 
 // Fill sets the focused field's text through accessibility, not keys: a Compose
 // TextField moves its cursor to the tap a moment after focusing, which collapses
-// a ctrl+a selection.
-func (d *AndroidDevice) Fill(text string) error {
+// a ctrl+a selection. The text is set in one step, so opts, which tune typing, do not apply.
+func (d *AndroidDevice) Fill(text string, _ TextOptions) error {
 	if _, err := d.serverRequest("device.io.fill", textParams{Text: text}); err != nil {
 		return fmt.Errorf("AndroidDevice: failed to fill text: %w", err)
 	}
@@ -1144,7 +1144,8 @@ func isAscii(text string) bool {
 	return true
 }
 
-func (d *AndroidDevice) SendKeys(text string) error {
+// SendKeys types on Android at the speed of the device server; opts apply to iOS only.
+func (d *AndroidDevice) SendKeys(text string, _ TextOptions) error {
 	if text == "" {
 		// bailing early, so we don't run adb shell with empty string.
 		// this happens when you prompt with a simple "submit".

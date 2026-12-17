@@ -932,23 +932,24 @@ func (d *IOSDevice) TerminateApp(bundleID string) error {
 	return fmt.Errorf("process of %s not found", bundleID)
 }
 
-func (d *IOSDevice) SendKeys(text string) error {
-	return d.deviceKitClient.SendKeys(text)
+func (d *IOSDevice) SendKeys(text string, opts TextOptions) error {
+	return d.deviceKitClient.SendKeys(text, opts.TypingFrequency)
 }
 
 func (d *IOSDevice) PressKeys(combos []KeyCombo) error {
 	return d.deviceKitClient.PressKeys(toDeviceKitKeyCombos(combos))
 }
 
-// Fill presses the HID clear key, which empties the focused field in one event, then types
-func (d *IOSDevice) Fill(text string) error {
+// Fill presses the HID clear key, which empties the focused field in one event,
+// then types the text, at FillTypingFrequency unless opts set a speed
+func (d *IOSDevice) Fill(text string, opts TextOptions) error {
 	if err := d.PressKeys([]KeyCombo{{Key: "clear"}}); err != nil {
 		return err
 	}
 	if text == "" {
 		return nil
 	}
-	return d.SendKeys(text)
+	return d.SendKeys(text, opts.forFill())
 }
 
 func (d *IOSDevice) OpenURL(url string) error {
