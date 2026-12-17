@@ -103,6 +103,28 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable NSString *)labelForProcessIdentifier:(int)pid
     NS_SWIFT_NAME(label(forProcessIdentifier:));
 
+/**
+ * Calls reply once the main run loop of the application has been idle and no
+ * animations are running, the two waits of XCTest's quiescence wait before an
+ * event (XCTestPatches turns that wait off).
+ *
+ * An alert, a sheet or a fade has its final frame in the UI tree from the
+ * start of its animation, but ignores touches until the animation is done.
+ * And a tap can start work on the main run loop that moves the screen a few
+ * hundred ms later, such as a form that scrolls when the keyboard changes.
+ * A client that taps as soon as the element is in the tree taps too early.
+ *
+ * reply is not called when the process cannot be resolved or XCTest has no
+ * such notification: the caller waits with a time limit and goes on.
+ *
+ * @param application The application to watch, as RunningApp gives it.
+ * @param reply Called on an arbitrary queue when no animations are running.
+ * @return NO when no notification could be set up, so there is nothing to wait for.
+ */
+- (BOOL)notifyWhenAnimationsAreIdleInApplication:(XCUIApplication *)application
+                                           reply:(void (^)(void))reply
+    NS_SWIFT_NAME(notifyWhenAnimationsAreIdle(in:reply:));
+
 @end
 
 NS_ASSUME_NONNULL_END

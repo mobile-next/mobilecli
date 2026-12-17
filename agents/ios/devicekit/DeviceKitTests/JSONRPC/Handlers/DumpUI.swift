@@ -23,6 +23,9 @@ struct DumpUIRequest: Codable {
     // the status bar belongs to springboard and costs about as much to read as
     // a whole app. Older clients don't send this and keep getting it
     let statusBar: Bool?
+    /// ms to wait at most for the animations of the app in front to end before the
+    /// snapshot, see `RunningApp.waitForAnimationsToEnd`. Default 2000, 0 does not wait.
+    let animationTimeout: Double?
 }
 
 private enum DumpUIFormat: String {
@@ -59,7 +62,9 @@ struct DumpUIMethodHandler: RPCMethodHandler {
         logger.info("dump_ui requested with format: \(format.rawValue)")
 
         do {
-            let foregroundApp = RunningApp.getForegroundApp()
+            let foregroundApp = await RunningApp.foregroundAppAfterAnimations(
+                timeout: request.animationTimeout.map { $0 / 1000 } ?? RunningApp.defaultAnimationTimeout
+            )
             guard let foregroundApp = foregroundApp else {
                 logger.warning("No foreground app found, returning springboard app hierarchy")
                 let springboardHierarchy = springboardAppInInterfaceSpace(
