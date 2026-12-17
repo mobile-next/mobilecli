@@ -214,7 +214,7 @@ static NSString *const AXLabelAttributeName = @"XC_kAXXCAttributeLabel";
 #pragma mark - Animations
 
 - (BOOL)notifyWhenAnimationsAreIdleInApplication:(XCUIApplication *)application
-                                           reply:(void (^)(void))reply {
+                                           reply:(void (^)(BOOL idle))reply {
     // private API: check every step, valueForKey: on a missing key would raise
     // and take the test host down with it
     if (![application respondsToSelector:NSSelectorFromString(@"applicationImpl")]) {
@@ -234,17 +234,29 @@ static NSString *const AXLabelAttributeName = @"XC_kAXXCAttributeLabel";
         return NO;
     }
 
-    // the same order as XCTest's quiescence wait: the main run loop first, then the animations
+    // the same order as XCTest's quiescence wait: the main run loop first, then the animations.
+    // Both callbacks get nil and NULL when the app is idle (seen on the iOS 18.3 simulator);
+    // anything else is XCTest reporting that it could not tell, which is not idle
     typedef void (*NotifyMethod)(id, SEL, void (^)(id, void *));
     void (^waitForAnimations)(void) = ^{
       NotifyMethod method = (NotifyMethod)[process methodForSelector:animationsIdle];
-      method(process, animationsIdle, ^(id _unused1, void *_unused2) {
-        reply();
+      method(process, animationsIdle, ^(id result, void *error) {
+        if (nil != result || NULL != error) {
+            NSLog(@"[DeviceKit] Animation idle check failed: %@ %p", result, error);
+            reply(NO);
+            return;
+        }
+        reply(YES);
       });
     };
     if ([process respondsToSelector:runLoopIdle]) {
         NotifyMethod method = (NotifyMethod)[process methodForSelector:runLoopIdle];
-        method(process, runLoopIdle, ^(id _unused1, void *_unused2) {
+        method(process, runLoopIdle, ^(id result, void *error) {
+          if (nil != result || NULL != error) {
+              NSLog(@"[DeviceKit] Run loop idle check failed: %@ %p", result, error);
+              reply(NO);
+              return;
+          }
           waitForAnimations();
         });
     } else {

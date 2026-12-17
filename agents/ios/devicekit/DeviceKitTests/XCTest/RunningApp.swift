@@ -154,7 +154,7 @@ private final class AnimationIdleObservations: @unchecked Sendable {
         /// the app was relaunched while the wait was on its previous process
         case relaunched
         case timedOut
-        /// no observation could be started, so there is nothing to wait for
+        /// no observation could be started, or XCTest could not tell, so there is nothing to wait for
         case unavailable
     }
 
@@ -182,12 +182,13 @@ private final class AnimationIdleObservations: @unchecked Sendable {
         await withCheckedContinuation { (continuation: CheckedContinuation<Outcome, Never>) in
             let reply = ResumeOnce(continuation)
             let bundleID = app.bundleID ?? ""
-            attach(Waiter(reply: reply, since: since), to: app, bundleID: bundleID)
-            // not a blocking wait: XCTest may send the reply on the main queue
+            // the time limit starts before XCTest is asked, so a slow registration counts too.
+            // Not a blocking wait: XCTest may send the reply on the main queue
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in
                 reply.resume(returning: .timedOut)
                 self?.detach(reply, from: bundleID)
             }
+            attach(Waiter(reply: reply, since: since), to: app, bundleID: bundleID)
         }
     }
 
@@ -211,9 +212,12 @@ private final class AnimationIdleObservations: @unchecked Sendable {
         lock.unlock()
         relaunched.forEach { $0.reply.resume(returning: .relaunched) }
 
-        let started = AXClientProxy.sharedClient().notifyWhenAnimationsAreIdle(in: app) { [weak self] in
+        let started = AXClientProxy.sharedClient().notifyWhenAnimationsAreIdle(in: app) { [weak self] idle in
             self?.finish(bundleID, token: token) { observation, waiter in
-                waiter.since <= observation.startedAt ? .idle(processID: observation.processID) : .stale
+                guard idle else {
+                    return .unavailable
+                }
+                return waiter.since <= observation.startedAt ? .idle(processID: observation.processID) : .stale
             }
         }
         if !started {

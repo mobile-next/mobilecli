@@ -118,11 +118,12 @@ NS_ASSUME_NONNULL_BEGIN
  * such notification: the caller waits with a time limit and goes on.
  *
  * @param application The application to watch, as RunningApp gives it.
- * @param reply Called on an arbitrary queue when no animations are running.
+ * @param reply Called on an arbitrary queue, with YES when no animations are running
+ *              and NO when XCTest reported that it could not tell.
  * @return NO when no notification could be set up, so there is nothing to wait for.
  */
 - (BOOL)notifyWhenAnimationsAreIdleInApplication:(XCUIApplication *)application
-                                           reply:(void (^)(void))reply
+                                           reply:(void (^)(BOOL idle))reply
     NS_SWIFT_NAME(notifyWhenAnimationsAreIdle(in:reply:));
 
 @end
