@@ -22,13 +22,13 @@ func (c *DeviceKitClient) SendKeys(text string, typingFrequency int) error {
 		params["typingFrequency"] = typingFrequency
 	}
 
-	_, err := c.CallRPCWithTimeout("device.io.text", params, sendKeysTimeout(text, typingFrequency))
+	_, err := c.CallRPCWithTimeout("device.io.text", params, SendKeysTimeout(text, typingFrequency))
 	return err
 }
 
-// sendKeysTimeout gives the agent the time it needs to type the text at the
+// SendKeysTimeout gives the agent the time it needs to type the text at the
 // given speed on top of the default RPC timeout, below the http client's own timeout
-func sendKeysTimeout(text string, typingFrequency int) time.Duration {
+func SendKeysTimeout(text string, typingFrequency int) time.Duration {
 	if typingFrequency <= 0 {
 		typingFrequency = slowestTypingFrequency
 	}

@@ -47,8 +47,8 @@ func TestSendKeysLeavesTheDefaultToTheAgent(t *testing.T) {
 }
 
 func TestSendKeysTimeoutGrowsWithTheTypingTime(t *testing.T) {
-	short := sendKeysTimeout("hello", 60)
-	long := sendKeysTimeout(string(make([]rune, 300)), 10)
+	short := SendKeysTimeout("hello", 60)
+	long := SendKeysTimeout(string(make([]rune, 300)), 10)
 
 	if want := defaultRPCTimeout + slowStartTimeout + 30*time.Second; long != want {
 		t.Errorf("300 characters at 10 a second: timeout = %v, want %v", long, want)
@@ -56,7 +56,7 @@ func TestSendKeysTimeoutGrowsWithTheTypingTime(t *testing.T) {
 	if short >= long {
 		t.Errorf("timeout for 5 characters (%v) is not shorter than for 300 (%v)", short, long)
 	}
-	if capped := sendKeysTimeout(string(make([]rune, 10000)), 1); capped != maxPressKeysTimeout {
+	if capped := SendKeysTimeout(string(make([]rune, 10000)), 1); capped != maxPressKeysTimeout {
 		t.Errorf("timeout = %v, want the cap %v", capped, maxPressKeysTimeout)
 	}
 }
