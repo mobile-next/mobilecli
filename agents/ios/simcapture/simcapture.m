@@ -34,9 +34,14 @@ static const int kDefaultBitrate = 5000000;
 static const int kMaxFPS = 60;
 
 // a key frame at least this often, so a reader that missed one, or lost
-// packets, can decode again without having to ask. the encoder's own key frame
-// interval cannot be relied on: low latency rate control may not keep it.
-static const uint64_t kKeyFrameInterval = 2 * NSEC_PER_SEC;
+// packets, can decode again without having to ask. the encoder makes them: one
+// forced through a frame option skips the rate control, and on a screen that does
+// not compress was seen at 17 times the bitrate.
+static const double kKeyFrameIntervalSeconds = 2.0;
+// low latency rate control is documented to send a single key frame. it keeps
+// the intervals above on the Macs tried; if one ever does not, a key frame is
+// forced after this long without one.
+static const uint64_t kKeyFrameOverdue = 3 * (uint64_t)(kKeyFrameIntervalSeconds * NSEC_PER_SEC);
 
 // how soon a capture that got no picture tries again
 static const uint64_t kRetryInterval = 100 * NSEC_PER_MSEC;
@@ -185,6 +190,15 @@ static void appendDelimiter(NSMutableData *out) {
 	appendNAL(out, delimiter, sizeof(delimiter));
 }
 
+static BOOL isKeyFrame(CMSampleBufferRef sample) {
+	CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, false);
+	if (attachments == NULL || CFArrayGetCount(attachments) == 0) {
+		return YES;
+	}
+	NSDictionary *first = (__bridge NSDictionary *)CFArrayGetValueAtIndex(attachments, 0);
+	return ![first[(__bridge NSString *)kCMSampleAttachmentKey_NotSync] boolValue];
+}
+
 // annexB converts an encoded picture from VideoToolbox's length-prefixed layout.
 static NSData *annexB(CMSampleBufferRef sample) {
 	CMFormatDescriptionRef format = CMSampleBufferGetFormatDescription(sample);
@@ -193,12 +207,6 @@ static NSData *annexB(CMSampleBufferRef sample) {
 		return nil;
 	}
 
-	CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, false);
-	BOOL isKeyFrame = YES;
-	if (attachments != NULL && CFArrayGetCount(attachments) > 0) {
-		NSDictionary *first = (__bridge NSDictionary *)CFArrayGetValueAtIndex(attachments, 0);
-		isKeyFrame = ![first[(__bridge NSString *)kCMSampleAttachmentKey_NotSync] boolValue];
-	}
 
 	size_t setCount = 0;
 	int lengthSize = 0;
@@ -214,7 +222,7 @@ static NSData *annexB(CMSampleBufferRef sample) {
 	}
 
 	NSMutableData *out = [NSMutableData dataWithCapacity:total + 256];
-	if (isKeyFrame) {
+	if (isKeyFrame(sample)) {
 		for (size_t i = 0; i < setCount; i++) {
 			const uint8_t *set = NULL;
 			size_t size = 0;
@@ -288,7 +296,7 @@ static NSData *annexB(CMSampleBufferRef sample) {
 	BOOL _captureScheduled;
 	uint64_t _nextCapture; // uptime in ns
 	uint64_t _pictureCount; // pictures captured, tells a repeat that the screen moved on
-	uint64_t _nextKeyFrame; // uptime in ns
+	uint64_t _lastKeyFrame; // uptime in ns of the last key frame written
 	atomic_int _inFlight;
 }
 
@@ -668,6 +676,10 @@ static OSStatus createSession(size_t width, size_t height, NSDictionary *specifi
 		// WebRTC needs pictures in decode order, and B frames add latency
 		(id)kVTCompressionPropertyKey_AllowFrameReordering: @NO,
 		(id)kVTCompressionPropertyKey_ExpectedFrameRate: @(_fps),
+		// both: a still screen repeats its picture once a second, too slow for a
+		// key frame interval counted in pictures
+		(id)kVTCompressionPropertyKey_MaxKeyFrameInterval: @((int)(_fps * kKeyFrameIntervalSeconds)),
+		(id)kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration: @(kKeyFrameIntervalSeconds),
 		// counted in pictures and not in time, so a still screen costs next to nothing
 		(id)kVTCompressionPropertyKey_ColorPrimaries: (id)kCVImageBufferColorPrimaries_ITU_R_709_2,
 		(id)kVTCompressionPropertyKey_TransferFunction: (id)kCVImageBufferTransferFunction_sRGB,
@@ -718,9 +730,9 @@ static OSStatus createSession(size_t width, size_t height, NSDictionary *specifi
 	_lastTime = time;
 
 	uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-	BOOL isKeyFrameForced = _forceKeyFrame || now >= _nextKeyFrame;
+	BOOL isKeyFrameForced = _forceKeyFrame || now - _lastKeyFrame > kKeyFrameOverdue;
 	if (isKeyFrameForced) {
-		_nextKeyFrame = now + kKeyFrameInterval;
+		_lastKeyFrame = now; // not forced again while this one is on its way
 	}
 	NSDictionary *options = isKeyFrameForced ? @{(id)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES} : nil;
 	_forceKeyFrame = NO;
@@ -733,6 +745,11 @@ static OSStatus createSession(size_t width, size_t height, NSDictionary *specifi
 			warn("encoding a picture", encodeStatus);
 		} else if (sample != NULL && !(flags & kVTEncodeInfo_FrameDropped)) {
 			picture = annexB(sample);
+			if (isKeyFrame(sample)) {
+				dispatch_async(self->_queue, ^{
+					self->_lastKeyFrame = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+				});
+			}
 		}
 		if (picture == nil && isKeyFrameForced) {
 			// the rate control dropped it: the next picture takes its place
