@@ -1,3 +1,10 @@
+## [1.0.29](https://github.com/mobile-next/mobilecli/releases/tag/1.0.29) (2026-12-17)
+* Feat(simulator): `screencapture --format avc` streams iOS simulators as H.264, at 60 fps by default, with live bitrate changes and key frame requests, so a simulator can be shared over WebRTC like a real device. No agent is needed on the simulator for it ([#667](https://github.com/mobile-next/mobilecli/pull/667))
+* Fix(ios): `dump ui` waits until the app's animations end before reading the screen, for at most 2 seconds, as it already does on Android. A tap on a sheet or alert that has just opened is no longer lost. This fixes tests that started failing on simulators with 1.0.28 ([#668](https://github.com/mobile-next/mobilecli/pull/668)), thanks to [@wswebcreation](https://github.com/wswebcreation)
+* Fix(ios): `dump ui` always returns `elements`, as an empty list when the screen has none, instead of leaving the field out ([#668](https://github.com/mobile-next/mobilecli/pull/668)), reported by [@NginxL](https://github.com/NginxL) and [@philogical](https://github.com/philogical)
+* Fix(ios): `device location clear` succeeds when no location was set, on iOS 17 and later, without starting the tunnel or mounting the developer disk image ([#669](https://github.com/mobile-next/mobilecli/pull/669), [#670](https://github.com/mobile-next/mobilecli/pull/670))
+* Fix(ios): an app that was just left for the home screen is no longer brought back when the agent starts on a simulator ([#666](https://github.com/mobile-next/mobilecli/pull/666), [#670](https://github.com/mobile-next/mobilecli/pull/670))
+
 ## [1.0.28](https://github.com/mobile-next/mobilecli/releases/tag/1.0.28) (2026-12-16)
 * Feat(ios): re-sign IPAs and install the agent from Linux and Windows, with a `.p12` certificate passed as `--p12` ([#657](https://github.com/mobile-next/mobilecli/pull/657))
 * Feat(ios): mount the developer disk image when a device has none, such as after a restart, so commands no longer need Xcode to do it first ([#658](https://github.com/mobile-next/mobilecli/pull/658))
