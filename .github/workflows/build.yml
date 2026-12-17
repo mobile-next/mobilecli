@@ -115,6 +115,51 @@ jobs:
           agents/ios/devicekit/build/export/*-Sim-*.zip
         retention-days: 4
 
+  # the app flutter.spec.ts needs: flutter reads its widget tree from a debug build only
+  build_flutter_demo:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      FLUTTER_VERSION: 3.41.9
+      FLUTTER_COMMIT: 00b0c91f06209d9e4a41f71b7a512d6eb3b9c694
+    steps:
+    - uses: actions/checkout@v5
+      with:
+        persist-credentials: false
+
+    - name: Restore the app built by an earlier run
+      id: cache
+      uses: actions/cache@v5
+      with:
+        path: test/flutter-demo
+        key: flutter-demo-${{ env.FLUTTER_VERSION }}-${{ env.FLUTTER_COMMIT }}-${{ hashFiles('test/build-flutter-demo.sh') }}
+
+    - name: Set up JDK 21
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/setup-java@v5
+      with:
+        java-version: '21'
+        distribution: 'temurin'
+
+    # flutter reads its own version from the git tag. a tag can be moved, so check the commit
+    - name: Install Flutter
+      if: steps.cache.outputs.cache-hit != 'true'
+      run: |
+        git clone -q --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+        test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_COMMIT"
+        echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+
+    - name: Build the app
+      if: steps.cache.outputs.cache-hit != 'true'
+      run: test/build-flutter-demo.sh
+
+    - name: Upload the app
+      uses: actions/upload-artifact@v7
+      with:
+        name: flutter-demo
+        path: test/flutter-demo
+        retention-days: 4
+
   test:
     runs-on: macos-latest
     timeout-minutes: 15
@@ -302,7 +347,7 @@ jobs:
   e2e_test:
     runs-on: self-hosted
     timeout-minutes: 10
-    needs: [build, build_devicekit]
+    needs: [build, build_devicekit, build_flutter_demo]
 
     steps:
     - uses: actions/checkout@v5
@@ -338,6 +383,12 @@ jobs:
         for udid in $(xcrun simctl list devices booted | grep -oE '[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}'); do
           xcrun simctl install "$udid" devicekit-iosUITests-Runner.app
         done
+
+    - name: Download the flutter demo app
+      uses: actions/download-artifact@v8
+      with:
+        name: flutter-demo
+        path: test/flutter-demo
 
     - name: npm install
       run: |

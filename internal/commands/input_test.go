@@ -5,8 +5,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mobile-next/mobilecli/internal/devices"
 	"github.com/mobile-next/mobilecli/internal/devices/devicekit"
 	"github.com/mobile-next/mobilecli/internal/types"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestFindElementByRefSearchesNestedChildren(t *testing.T) {
@@ -161,4 +164,77 @@ func TestDragCommandRejectsBadInputBeforeLookingForADevice(t *testing.T) {
 			t.Errorf("%s: expected the error to name %q, got %q", name, c.mention, response.Error)
 		}
 	}
+}
+
+// refDevice dumps an app button, then, only when full, a status bar element,
+// then a web view link: the order the iOS agent builds them in
+type refDevice struct {
+	devices.ControllableDevice
+	dumps  []devices.DumpOptions
+	tapped [2]int
+}
+
+func (d *refDevice) ID() string                                       { return "ref-device" }
+func (d *refDevice) StartAgent(config devices.StartAgentConfig) error { return nil }
+
+func (d *refDevice) DumpSource(opts devices.DumpOptions) ([]types.ScreenElement, error) {
+	d.dumps = append(d.dumps, opts)
+	elements := []types.ScreenElement{{Type: "Button", Rect: types.ScreenElementRect{X: 0, Y: 100, Width: 10, Height: 10}}}
+	if opts.Full {
+		elements = append(elements, types.ScreenElement{Type: "StatusBar", Rect: types.ScreenElementRect{X: 0, Y: 0, Width: 10, Height: 10}})
+	}
+	return append(elements, types.ScreenElement{Type: "Link", Rect: types.ScreenElementRect{X: 0, Y: 200, Width: 10, Height: 10}}), nil
+}
+
+func (d *refDevice) Tap(x, y int) error {
+	d.tapped = [2]int{x, y}
+	return nil
+}
+
+func withRefDevice(t *testing.T) *refDevice {
+	device := &refDevice{}
+	mu.Lock()
+	deviceCache[device.ID()] = device
+	mu.Unlock()
+	t.Cleanup(func() {
+		mu.Lock()
+		delete(deviceCache, device.ID())
+		mu.Unlock()
+		lastDumpFull.Delete(device.ID())
+	})
+	return device
+}
+
+// A ref from a full dump counts elements a normal dump leaves out, so it must
+// be looked up in a full dump, or it points at another element.
+func TestRefFromAFullDumpIsLookedUpInAFullDump(t *testing.T) {
+	device := withRefDevice(t)
+
+	dump := DumpUICommand(DumpUIRequest{DeviceID: device.ID(), Full: true})
+	require.Equal(t, "ok", dump.Status, dump.Error)
+	elements := dump.Data.(DumpUIResponse).Elements
+	require.Equal(t, "Link", elements[2].Type)
+
+	tap := TapCommand(TapRequest{DeviceID: device.ID(), Ref: elements[2].Ref})
+	require.Equal(t, "ok", tap.Status, tap.Error)
+
+	assert.Equal(t, [2]int{5, 205}, device.tapped)
+	assert.Equal(t, devices.DumpOptions{Full: true}, device.dumps[len(device.dumps)-1])
+}
+
+func TestRefFromANormalDumpIsLookedUpInANormalDump(t *testing.T) {
+	device := withRefDevice(t)
+
+	dump := DumpUICommand(DumpUIRequest{DeviceID: device.ID(), Full: true})
+	require.Equal(t, "ok", dump.Status, dump.Error)
+	dump = DumpUICommand(DumpUIRequest{DeviceID: device.ID()})
+	require.Equal(t, "ok", dump.Status, dump.Error)
+	elements := dump.Data.(DumpUIResponse).Elements
+	require.Equal(t, "Link", elements[1].Type)
+
+	tap := TapCommand(TapRequest{DeviceID: device.ID(), Ref: elements[1].Ref})
+	require.Equal(t, "ok", tap.Status, tap.Error)
+
+	assert.Equal(t, [2]int{5, 205}, device.tapped)
+	assert.Equal(t, devices.DumpOptions{}, device.dumps[len(device.dumps)-1])
 }

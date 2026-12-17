@@ -20,6 +20,7 @@ final class JSONRPCDispatcher {
         registerHandler(AppsTerminateMethodHandler())
         registerHandler(IOSwipeMethodHandler())
         registerHandler(IOLongpressMethodHandler())
+        registerHandler(IOPickerSetMethodHandler())
         registerHandler(ScreenshotMethodHandler())
         registerHandler(URLMethodHandler())
         registerHandler(IOGestureMethodHandler())

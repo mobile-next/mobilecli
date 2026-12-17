@@ -366,6 +366,52 @@
       }
     },
     {
+      "name": "device.io.picker.set",
+      "summary": "Turn a picker wheel",
+      "description": "Turns the picker wheel at the given coordinates to a value, iOS only. Typing does not move a wheel; this steps it until it shows the value, and fails when the wheel has no such value or there is no picker wheel at the point. On Android a dropdown is a list: tap its item instead",
+      "params": [
+        {
+          "name": "deviceId",
+          "description": "ID of the target device",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "x",
+          "description": "X coordinate of a point on the picker wheel",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "y",
+          "description": "Y coordinate of a point on the picker wheel",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "value",
+          "description": "Value to turn the wheel to, as the wheel shows it",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "success",
+        "description": "Operation result",
+        "schema": {
+          "$ref": "#/components/schemas/SuccessResult"
+        }
+      }
+    },
+    {
       "name": "device.clipboard.get",
       "summary": "Read clipboard",
       "description": "Reads the text currently on the device clipboard",
@@ -1209,7 +1255,7 @@
         },
         {
           "name": "full",
-          "description": "Include additional elements normally left out, such as the on-screen keyboard and the Android status bar",
+          "description": "Include additional elements normally left out, such as the on-screen keyboard and the status bar",
           "required": false,
           "schema": {
             "type": "boolean",
@@ -1394,7 +1440,7 @@
         },
         {
           "name": "provisioningProfile",
-          "description": "Path to a .mobileprovision file to use for re-signing. If not provided, a matching profile is auto-detected.",
+          "description": "Path to a .mobileprovision file to use for re-signing. If not provided, a matching profile is auto-detected on macOS.",
           "required": false,
           "schema": {
             "type": "string"
@@ -1402,7 +1448,23 @@
         },
         {
           "name": "signingIdentity",
-          "description": "Signing identity name or SHA-1 hash to use for re-signing. If not provided, a matching identity is auto-detected.",
+          "description": "Signing identity name or SHA-1 hash to use for re-signing. If not provided, a matching identity is auto-detected. macOS only.",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "p12",
+          "description": "Path to a .p12 file with the signing certificate and its private key. Required to re-sign on Linux and Windows, together with provisioningProfile. Not supported on macOS.",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "p12Password",
+          "description": "Password of the .p12 file",
           "required": false,
           "schema": {
             "type": "string"

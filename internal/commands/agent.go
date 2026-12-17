@@ -17,6 +17,16 @@ type AgentInstallRequest struct {
 	DeviceID            string `json:"deviceId"`
 	Force               bool   `json:"force,omitempty"`
 	ProvisioningProfile string `json:"provisioningProfile,omitempty"`
+	P12                 string `json:"p12,omitempty"`
+	P12Password         string `json:"p12Password,omitempty"`
+}
+
+func (r AgentInstallRequest) resignOptions() utils.ResignOptions {
+	return utils.ResignOptions{
+		RequiredBundleIDSuffix: iosRunnerBundleID,
+		P12Path:                r.P12,
+		P12Password:            r.P12Password,
+	}
 }
 
 // release builds rewrite agentVersionIOS, agentReleaseURL and agentChecksums
@@ -102,6 +112,7 @@ func AgentInstallCommand(req AgentInstallRequest) *CommandResponse {
 	utils.Verbose("platform: %s", device.Platform())
 	utils.Verbose("type: %s", device.DeviceType())
 
+	var oldAgent *devices.InstalledAppInfo
 	if !req.Force {
 		if agent := findInstalledAgent(device); agent != nil {
 			expectedVersion := agentVersionForPlatform(device.Platform())
@@ -110,18 +121,12 @@ func AgentInstallCommand(req AgentInstallRequest) *CommandResponse {
 				return agentStatusResponse("Agent is already installed", agent)
 			}
 
-			if err := requireProvisioningProfile(device, req.ProvisioningProfile); err != nil {
-				return NewErrorResponse(err)
-			}
-
-			utils.Verbose("installed agent version %s differs from expected %s, uninstalling before reinstall", agent.Version, expectedVersion)
-			if _, err := device.UninstallApp(agent.PackageName); err != nil {
-				return NewErrorResponse(fmt.Errorf("failed to uninstall existing agent: %w", err))
-			}
+			utils.Verbose("installed agent version %s differs from expected %s, replacing it", agent.Version, expectedVersion)
+			oldAgent = agent
 		}
 	}
 
-	if err := installAgent(device, req.ProvisioningProfile); err != nil {
+	if err := installAgent(device, oldAgent, req.ProvisioningProfile, req.resignOptions()); err != nil {
 		return NewErrorResponse(err)
 	}
 
@@ -132,17 +137,19 @@ func AgentInstallCommand(req AgentInstallRequest) *CommandResponse {
 	return agentStatusResponse("Agent installed successfully", agent)
 }
 
-func installAgent(device devices.ControllableDevice, provisioningProfile string) error {
+// installAgent installs the agent in place of oldAgent, which is nil when there is none
+// to remove.
+func installAgent(device devices.ControllableDevice, oldAgent *devices.InstalledAppInfo, provisioningProfile string, opts utils.ResignOptions) error {
 	switch device.Platform() {
 	case devices.PlatformIOS:
 		switch device.DeviceType() {
 		case devices.DeviceTypeSimulator:
-			return installAgentOnSimulator(device)
+			return installAgentOnSimulator(device, oldAgent)
 		case devices.DeviceTypeReal:
-			if err := requireProvisioningProfile(device, provisioningProfile); err != nil {
+			if err := requireSigningInputs(device, provisioningProfile, opts); err != nil {
 				return err
 			}
-			return installAgentOnRealIOS(device, provisioningProfile)
+			return installAgentOnRealIOS(device, oldAgent, provisioningProfile, opts)
 		default:
 			return fmt.Errorf("unsupported device type: %s", device.DeviceType())
 		}
@@ -151,8 +158,18 @@ func installAgent(device devices.ControllableDevice, provisioningProfile string)
 	}
 }
 
-// requireProvisioningProfile runs before an old agent is removed, so a missing
-// profile cannot leave a real device with no agent.
+// requireSigningInputs refuses a profile or a certificate the agent cannot run with,
+// before anything is downloaded.
+func requireSigningInputs(device devices.ControllableDevice, provisioningProfile string, opts utils.ResignOptions) error {
+	if err := requireProvisioningProfile(device, provisioningProfile); err != nil {
+		return err
+	}
+	if device.DeviceType() != devices.DeviceTypeReal {
+		return nil
+	}
+	return utils.CheckAgentResignInputs(device.ID(), provisioningProfile, opts)
+}
+
 func requireProvisioningProfile(device devices.ControllableDevice, provisioningProfile string) error {
 	if device.DeviceType() == devices.DeviceTypeReal && provisioningProfile == "" {
 		return fmt.Errorf("--provisioning-profile is required for real iOS devices")
@@ -196,7 +213,7 @@ func agentVersionForPlatform(platform string) string {
 	return ""
 }
 
-func downloadAndInstallAgent(device devices.ControllableDevice, agentURL, tmpPath string, transform func(string) (string, error)) error {
+func downloadAndInstallAgent(device devices.ControllableDevice, oldAgent *devices.InstalledAppInfo, agentURL, tmpPath string, transform func(string) (string, error)) error {
 	utils.Verbose("downloading agent from %s", agentURL)
 	if err := utils.DownloadFile(agentURL, tmpPath); err != nil {
 		return fmt.Errorf("failed to download agent: %w", err)
@@ -228,15 +245,30 @@ func downloadAndInstallAgent(device devices.ControllableDevice, agentURL, tmpPat
 		defer func() { _ = os.Remove(installPath) }()
 	}
 
-	utils.Verbose("installing agent on device %s", device.ID())
-	if err := device.InstallApp(installPath); err != nil {
-		return fmt.Errorf("failed to install agent: %w", err)
+	if err := replaceAgent(device, oldAgent, installPath); err != nil {
+		return err
 	}
 
 	return waitForAgentInstalled(device)
 }
 
-func installAgentOnSimulator(device devices.ControllableDevice) error {
+// replaceAgent removes oldAgent last, once the new agent is downloaded and signed, so a
+// failure before that cannot leave the device with no agent.
+func replaceAgent(device devices.ControllableDevice, oldAgent *devices.InstalledAppInfo, installPath string) error {
+	if oldAgent != nil {
+		if _, err := device.UninstallApp(oldAgent.PackageName); err != nil {
+			return fmt.Errorf("failed to uninstall existing agent: %w", err)
+		}
+	}
+
+	utils.Verbose("installing agent on device %s", device.ID())
+	if err := device.InstallApp(installPath); err != nil {
+		return fmt.Errorf("failed to install agent: %w", err)
+	}
+	return nil
+}
+
+func installAgentOnSimulator(device devices.ControllableDevice, oldAgent *devices.InstalledAppInfo) error {
 	var arch string
 	if runtime.GOARCH == "amd64" {
 		arch = "x86_64"
@@ -253,12 +285,12 @@ func installAgentOnSimulator(device devices.ControllableDevice) error {
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	return downloadAndInstallAgent(device, agentURL, filepath.Join(tmpDir, filename), nil)
+	return downloadAndInstallAgent(device, oldAgent, agentURL, filepath.Join(tmpDir, filename), nil)
 }
 
 // installAgentOnRealIOS downloads the runner, re-signs it using the supplied
 // provisioning profile and its bundle identifier, and installs it on the device.
-func installAgentOnRealIOS(device devices.ControllableDevice, provisioningProfile string) error {
+func installAgentOnRealIOS(device devices.ControllableDevice, oldAgent *devices.InstalledAppInfo, provisioningProfile string, opts utils.ResignOptions) error {
 	filename := "devicekit-ios-runner.ipa"
 	agentURL := fmt.Sprintf("%s/%s/%s", agentReleaseURL, agentVersionIOS, filename)
 
@@ -268,9 +300,9 @@ func installAgentOnRealIOS(device devices.ControllableDevice, provisioningProfil
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	return downloadAndInstallAgent(device, agentURL, filepath.Join(tmpDir, filename), func(downloaded string) (string, error) {
+	return downloadAndInstallAgent(device, oldAgent, agentURL, filepath.Join(tmpDir, filename), func(downloaded string) (string, error) {
 		utils.Verbose("re-signing agent with provisioning profile %s", provisioningProfile)
-		resignedPath, err := utils.ResignIPA(downloaded, device.ID(), provisioningProfile, "", utils.ResignOptions{RequiredBundleIDSuffix: iosRunnerBundleID})
+		resignedPath, err := utils.ResignIPA(downloaded, device.ID(), provisioningProfile, "", opts)
 		if err != nil {
 			return "", fmt.Errorf("failed to re-sign agent: %w", err)
 		}

@@ -3,7 +3,8 @@ import {execFileSync, spawn} from 'child_process';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
-import type {InstalledApp, Point, UIElement, UIDumpResponse, ForegroundAppResponse} from './types';
+import type {Device, InstalledApp, Point, UIElement, UIDumpResponse, ForegroundAppResponse} from './types';
+import {adb, adbSerialOf, adbShell, isDeviceAwake, wakeDeviceAndDismissKeyguard, withSlowNetwork} from './adb';
 import {coverageEnv} from './coverage';
 import {describeFsEdgeCases, type FsCommands} from './fs-edge-cases';
 import {eventually} from './poll';
@@ -83,15 +84,6 @@ const UIAUTOMATOR_DUMP_FILE = '/sdcard/mobilecli-test-uiautomator.xml';
 
 // macOS's os.tmpdir() is too long for a unix socket path
 const DAEMON_HOME_ROOT = process.platform === 'darwin' ? '/tmp' : os.tmpdir();
-
-type Device = {
-	id: string;
-	name: string;
-	platform: string;
-	type: string;
-	version: string;
-	state: string;
-};
 
 type DragTiming = {
 	holdMs: number;
@@ -623,13 +615,8 @@ test.describe('Android Tests', () => {
 
 			// the app restores whatever url the webview last showed, so start every
 			// run from the sample page instead of inheriting the previous run's state
-			// when the webview is already on the sample page, the page it is leaving
-			// still answers as loaded until the reload commits, and whatever a test
-			// set on it is lost; so mark that page and wait for one without the mark
-			markWebViewPageAsOld(deviceId, webViewId);
 			webViewGoto(deviceId, webViewId, WEBVIEW_SAMPLE_URL);
 			webViewWait(deviceId, webViewId, 'load');
-			await eventually(() => isWebViewPageOld(deviceId, webViewId), 'the webview never loaded a fresh page').toBe(false);
 
 			// the webview is listed as soon as it exists, before its page has a title,
 			// so settle it here rather than leaving every test to race the load
@@ -772,6 +759,28 @@ test.describe('Android Tests', () => {
 			await expectWebViewUrlToBecome(() => webViewUrl(device!.id, webViewId), WEBVIEW_DONE_URL);
 		});
 
+		test('should wait for the new page after a reload, and after going to the same url', ({deviceType}) => {
+			test.skip(!device, 'No Android device found');
+			test.skip(deviceType === 'real', 'only an emulator can slow its network down');
+
+			for (const navigate of [
+				() => webViewReload(device!.id, webViewId),
+				() => webViewGoto(device!.id, webViewId, webViewUrl(device!.id, webViewId)),
+			]) {
+				webViewEval(device!.id, webViewId, '(() => { window.__isPageBefore = true; return true; })()');
+
+				// the page before the navigation stays on screen for as long as the next one
+				// takes to arrive, which is too short to notice on a fast network
+				withSlowNetwork(adbSerialOf(device!), () => {
+					navigate();
+					webViewWait(device!.id, webViewId, 'load');
+				});
+
+				// asked once, right away: a wait that ends on the page before the navigation
+				// is the bug this test is for
+				expect(webViewEval(device!.id, webViewId, 'String(window.__isPageBefore)')).toBe('undefined');
+			}
+		});
 	});
 
 	// a person typing on the on-screen keyboard never takes the device out of touch
@@ -996,52 +1005,6 @@ function stopSharedDaemonIfRunning(): void {
 
 function makePrivateDaemonHome(): string {
 	return fs.mkdtempSync(path.join(DAEMON_HOME_ROOT, 'mcli-idle-'));
-}
-
-// mobilecli names an emulator by its avd, adb by its serial, so the tests that
-// reach the device through adb need the serial of the device under test
-function adbSerialOf(device: Device): string {
-	if (device.type === 'real') {
-		return device.id;
-	}
-	const serials = adb([], ['devices']).split('\n')
-		.filter(line => line.startsWith('emulator-'))
-		.map(line => line.split('\t')[0]);
-	const serial = serials.find(candidate => adb(['-s', candidate], ['emu', 'avd', 'name']).split('\n')[0].trim() === device.id);
-	if (!serial) {
-		throw new Error(`no running emulator is the avd ${device.id} (emulators: ${serials.join(', ')})`);
-	}
-	return serial;
-}
-
-function adbPath(): string {
-	const sdk = process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT;
-	const bundled = sdk ? path.join(sdk, 'platform-tools', 'adb') : '';
-	return bundled && fs.existsSync(bundled) ? bundled : 'adb';
-}
-
-function adb(selector: string[], args: string[]): string {
-	return execFileSync(adbPath(), [...selector, ...args], {encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe']});
-}
-
-// a command the device shell runs, reporting its exit status instead of throwing
-function adbShell(serial: string, command: string): {ok: boolean; output: string} {
-	try {
-		return {ok: true, output: adb(['-s', serial], ['shell', command])};
-	} catch (error: any) {
-		return {ok: false, output: `${error.stdout ?? ''}${error.stderr ?? ''}`};
-	}
-}
-
-// a sleeping device has no display to record and no app in the foreground, so
-// screenrecord and the foreground tests fail on it. waking an awake device is a no-op
-function wakeDeviceAndDismissKeyguard(serial: string): void {
-	adb(['-s', serial], ['shell', 'input', 'keyevent', 'KEYCODE_WAKEUP']);
-	adb(['-s', serial], ['shell', 'wm', 'dismiss-keyguard']);
-}
-
-function isDeviceAwake(serial: string): boolean {
-	return adbShell(serial, 'dumpsys power').output.includes('mWakefulness=Awake');
 }
 
 // a daemon of its own, started with env, launches the server the test wants. the
@@ -1451,14 +1414,6 @@ function recordTouchesInWebView(deviceId: string, webViewId: string): void {
 
 function fingersPerTouchInWebView(deviceId: string, webViewId: string): number[] {
 	return JSON.parse(webViewEval(deviceId, webViewId, 'JSON.stringify(window.__fingersPerTouch)') as string);
-}
-
-function markWebViewPageAsOld(deviceId: string, webViewId: string): void {
-	webViewEval(deviceId, webViewId, '(() => { window.__oldPage = true; return true; })()');
-}
-
-function isWebViewPageOld(deviceId: string, webViewId: string): boolean {
-	return webViewEval(deviceId, webViewId, 'String(window.__oldPage)') === 'true';
 }
 
 // follows one drag through the page: where it starts, how often it moves and

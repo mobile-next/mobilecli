@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -238,6 +239,11 @@ func (d *IOSDevice) Tap(x, y int) error {
 
 func (d *IOSDevice) LongPress(x, y, duration int) error {
 	return d.deviceKitClient.LongPress(x, y, duration)
+}
+
+// SetPickerValue turns the picker wheel at x,y to value
+func (d *IOSDevice) SetPickerValue(x, y int, value string) error {
+	return d.deviceKitClient.SetPickerValue(x, y, value)
 }
 
 func (d *IOSDevice) Swipe(x1, y1, x2, y2, duration int) error {
@@ -478,6 +484,27 @@ func (d *IOSDevice) startTunnel() error {
 	return d.waitForTunnelReady()
 }
 
+// ensureDeveloperServices makes sure the services of the developer disk image are there.
+// Before iOS 17 the image depends on the iOS version and is left to Xcode.
+func (d *IOSDevice) ensureDeveloperServices(onMount func()) error {
+	if !d.requiresTunnel() {
+		return nil
+	}
+	if err := d.startTunnel(); err != nil {
+		return fmt.Errorf("failed to start tunnel: %w", err)
+	}
+	tunneled, err := d.getEnhancedDevice()
+	if err != nil {
+		return fmt.Errorf("failed to get enhanced device connection: %w", err)
+	}
+	// mounting does not go through the tunnel
+	device, err := ios.GetDevice(d.Udid)
+	if err != nil {
+		return fmt.Errorf("device not found: %s: %w", d.Udid, err)
+	}
+	return ios.EnsureDeveloperImage(device, tunneled.Rsd, onMount)
+}
+
 func (d *IOSDevice) StartAgent(config StartAgentConfig) error {
 	// register cleanup hook for this device
 	if config.Hook != nil {
@@ -596,9 +623,14 @@ func (d *IOSDevice) ensureDeviceKitAgentForwarder() error {
 
 // launchAgent launches the agent using testmanagerd and waits for it to answer.
 func (d *IOSDevice) launchAgent(agentBundleId string, config StartAgentConfig) error {
+	err := d.ensureDeveloperServices(func() { config.reportProgress("Mounting developer disk image") })
+	if err != nil {
+		return err
+	}
+
 	config.reportProgress("Launching agent")
 
-	err := d.LaunchTestRunner(agentBundleId, agentBundleId, "devicekit-iosUITests.xctest")
+	err = d.LaunchTestRunner(agentBundleId, agentBundleId, "devicekit-iosUITests.xctest")
 	if err != nil {
 		return fmt.Errorf("failed to launch agent: %w", err)
 	}
@@ -784,8 +816,13 @@ func (d *IOSDevice) LaunchApp(bundleID string, launchOpts LaunchOptions) error {
 
 	log.SetLevel(log.WarnLevel)
 
+	err := d.ensureDeveloperServices(func() { utils.Verbose("mounting developer disk image") })
+	if err != nil {
+		return err
+	}
+
 	// ensure tunnel is running for iOS 17+
-	err := d.startTunnel()
+	err = d.startTunnel()
 	if err != nil {
 		return fmt.Errorf("failed to start tunnel: %w", err)
 	}
@@ -949,15 +986,21 @@ func (d *IOSDevice) ListApps(onlyLaunchable bool) ([]InstalledAppInfo, error) {
 
 	var apps []InstalledAppInfo
 	for _, app := range response {
-		apps = append(apps, InstalledAppInfo{
-			PackageName: app.CFBundleIdentifier(),
-			AppName:     app.CFBundleName(),
-			Version:     app.CFBundleShortVersionString(),
-			VersionCode: stringValue(app[installationproxy.CFBundleVersion]),
-		})
+		apps = append(apps, installedAppFromProxy(app))
 	}
 
 	return apps, nil
+}
+
+// installedAppFromProxy maps an installation_proxy entry to the `apps list` shape.
+func installedAppFromProxy(app installationproxy.AppInfo) InstalledAppInfo {
+	return InstalledAppInfo{
+		PackageName: app.CFBundleIdentifier(),
+		AppName:     app.CFBundleName(),
+		Version:     app.CFBundleShortVersionString(),
+		VersionCode: stringValue(app[installationproxy.CFBundleVersion]),
+		Executable:  app.CFBundleExecutable(),
+	}
 }
 
 func (d *IOSDevice) GetForegroundApp() (*ForegroundAppInfo, error) {
@@ -1188,7 +1231,7 @@ func (d *IOSDevice) StartScreenCapture(config ScreenCaptureConfig) error {
 	return d.mjpegClient.StartScreenCapture(config.Format, config.OnData)
 }
 
-func (d *IOSDevice) DumpSource(_ DumpOptions) ([]ScreenElement, error) {
+func (d *IOSDevice) DumpSource(opts DumpOptions) ([]ScreenElement, error) {
 	// Flutter apps render into an opaque native view, so the accessibility dump
 	// misses typed/unlabeled/non-semantic widgets. When the foreground app is a
 	// Flutter app with a live Dart VM service, read its render tree instead. Any
@@ -1196,11 +1239,11 @@ func (d *IOSDevice) DumpSource(_ DumpOptions) ([]ScreenElement, error) {
 	if elements, ok := d.tryDumpFlutterSource(); ok {
 		return elements, nil
 	}
-	return d.deviceKitClient.GetSourceElements()
+	return d.deviceKitClient.GetSourceElements(devicekit.SourceOptions{StatusBar: opts.Full})
 }
 
-func (d *IOSDevice) DumpSourceRaw(_ DumpOptions) (any, error) {
-	return d.deviceKitClient.GetSourceRaw()
+func (d *IOSDevice) DumpSourceRaw(opts DumpOptions) (any, error) {
+	return d.deviceKitClient.GetSourceRaw(devicekit.SourceOptions{StatusBar: opts.Full})
 }
 
 func (d *IOSDevice) InstallApp(path string) error {
@@ -1313,7 +1356,7 @@ type DeviceKitInfo struct {
 // LLDB; on the devicekit app that attach succeeds, pauses the app, and takes
 // ~20s, longer than the whole picker timeout. the picker is never Flutter.
 func (d *IOSDevice) dumpBroadcastPickerElements() ([]ScreenElement, error) {
-	return d.deviceKitClient.GetSourceElements()
+	return d.deviceKitClient.GetSourceElements(devicekit.SourceOptions{})
 }
 
 // clickStartBroadcastButton polls for the "BroadcastUploadExtension" button, taps it,
@@ -1325,7 +1368,7 @@ func (d *IOSDevice) clickStartBroadcastButton() error {
 	// the dump can error or catch the app before it rendered, and skipping the record
 	// tap then means the picker never opens and the old wait loop timed out.
 	// the timeout covers the app launch too, which used to have its own 5s foreground wait
-	broadcastExtensionButton, err := d.waitForPickerButton("BroadcastUploadExtension", 15*time.Second, d.tapRecordButtonIfVisible)
+	broadcastExtensionButton, err := d.waitForPickerButton([]string{"BroadcastUploadExtension"}, 15*time.Second, d.tapRecordButtonIfVisible)
 	if err != nil {
 		return err
 	}
@@ -1333,16 +1376,21 @@ func (d *IOSDevice) clickStartBroadcastButton() error {
 		return err
 	}
 
-	startBroadcastButton, err := d.waitForPickerButton("Start Broadcast", 10*time.Second, nil)
+	startBroadcastButton, err := d.waitForPickerButton(startBroadcastButtonNames, 10*time.Second, nil)
 	if err != nil {
 		return err
 	}
 	return d.tapCenter(startBroadcastButton, "Start Broadcast")
 }
 
-// waitForPickerButton polls the broadcast picker until an element named name
+// startBroadcastButtonNames are the names of the button that starts the broadcast: iOS 27
+// renamed it.
+var startBroadcastButtonNames = []string{"Start Broadcast", "Start Sharing"}
+
+// waitForPickerButton polls the broadcast picker until an element with one of the names
 // shows up. whileWaiting, when set, runs on every tick the button is still missing.
-func (d *IOSDevice) waitForPickerButton(name string, wait time.Duration, whileWaiting func([]ScreenElement) error) (*ScreenElement, error) {
+func (d *IOSDevice) waitForPickerButton(names []string, wait time.Duration, whileWaiting func([]ScreenElement) error) (*ScreenElement, error) {
+	name := strings.Join(names, " or ")
 	utils.Verbose("Waiting for %s button to appear...", name)
 	timeout := time.After(wait)
 	ticker := time.NewTicker(100 * time.Millisecond)
@@ -1366,11 +1414,9 @@ func (d *IOSDevice) waitForPickerButton(name string, wait time.Duration, whileWa
 			elements = flattenElements(elements)
 			lastElements = elements
 
-			for i := range elements {
-				if elements[i].Name != nil && *elements[i].Name == name {
-					utils.Verbose("%s button found", name)
-					return &elements[i], nil
-				}
+			if button := findElementNamed(elements, names); button != nil {
+				utils.Verbose("%s button found", *button.Name)
+				return button, nil
 			}
 
 			if whileWaiting == nil {
@@ -1381,6 +1427,16 @@ func (d *IOSDevice) waitForPickerButton(name string, wait time.Duration, whileWa
 			}
 		}
 	}
+}
+
+// findElementNamed returns the first element with one of the names, or nil.
+func findElementNamed(elements []ScreenElement, names []string) *ScreenElement {
+	for i := range elements {
+		if elements[i].Name != nil && slices.Contains(names, *elements[i].Name) {
+			return &elements[i]
+		}
+	}
+	return nil
 }
 
 // tapRecordButtonIfVisible opens the picker: it taps the app's record button

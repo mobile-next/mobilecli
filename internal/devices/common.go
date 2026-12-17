@@ -187,7 +187,8 @@ type LaunchOptions struct {
 
 // DumpOptions controls what a UI dump includes.
 type DumpOptions struct {
-	// Full includes windows normally left out, such as the on-screen keyboard.
+	// Full includes what is normally left out: the on-screen keyboard and
+	// System UI on Android, the status bar on iOS.
 	Full bool
 }
 
@@ -571,6 +572,10 @@ type InstalledAppInfo struct {
 	Version     string `json:"version,omitempty"`
 	// VersionCode is the build identifier: CFBundleVersion on iOS, versionCode on Android.
 	VersionCode string `json:"versionCode,omitempty"`
+	// Executable is the app's main executable name (CFBundleExecutable), iOS only.
+	// It is the process name in `device logs`, and it often differs from AppName
+	// (a Flutter app's executable is always "Runner").
+	Executable string `json:"executable,omitempty"`
 }
 
 // ForegroundAppInfo represents information about the currently foreground application

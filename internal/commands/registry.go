@@ -71,6 +71,7 @@ func CLIRegistry() map[string]CLIHandler {
 		"cli.io.text":                adapt(TextCommand),
 		"cli.io.keys":                adapt(KeysCommand),
 		"cli.io.fill":                adapt(FillCommand),
+		"cli.io.picker.set":          adapt(PickerSetCommand),
 		"cli.io.swipe":               adapt(SwipeCommand),
 		"cli.io.pinch":               adapt(PinchCommand),
 		"cli.io.drag":                adapt(DragCommand),

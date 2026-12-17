@@ -37,6 +37,7 @@ JSON-RPC API for mobile device automation and control
 - [device.io.longpress](#deviceiolongpress)
 - [device.io.orientation.get](#deviceioorientationget)
 - [device.io.orientation.set](#deviceioorientationset)
+- [device.io.picker.set](#deviceiopickerset)
 - [device.io.pinch](#deviceiopinch)
 - [device.io.swipe](#deviceioswipe)
 - [device.io.tap](#deviceiotap)
@@ -152,8 +153,10 @@ Installs an application on the specified device from a local file path. Supports
 | `deviceId` | `string` | ✓ | ID of the target device |
 | `path` | `string` | ✓ | Local file path to the application package (.apk, .ipa, or .app) |
 | `forceResign` | `boolean` |  | Re-sign the IPA with a local provisioning profile before installing (only for .ipa files on real iOS devices) |
-| `provisioningProfile` | `string` |  | Path to a .mobileprovision file to use for re-signing. If not provided, a matching profile is auto-detected. |
-| `signingIdentity` | `string` |  | Signing identity name or SHA-1 hash to use for re-signing. If not provided, a matching identity is auto-detected. |
+| `provisioningProfile` | `string` |  | Path to a .mobileprovision file to use for re-signing. If not provided, a matching profile is auto-detected on macOS. |
+| `signingIdentity` | `string` |  | Signing identity name or SHA-1 hash to use for re-signing. If not provided, a matching identity is auto-detected. macOS only. |
+| `p12` | `string` |  | Path to a .p12 file with the signing certificate and its private key. Required to re-sign on Linux and Windows, together with provisioningProfile. Not supported on macOS. |
+| `p12Password` | `string` |  | Password of the .p12 file |
 
 #### Response
 
@@ -172,7 +175,9 @@ Operation result
     "path": "string",
     "forceResign": false,
     "provisioningProfile": "string",
-    "signingIdentity": "string"
+    "signingIdentity": "string",
+    "p12": "string",
+    "p12Password": "string"
   },
   "id": 1
 }
@@ -567,7 +572,7 @@ Dumps the UI hierarchy of the device screen
 |------|------|----------|-------------|
 | `deviceId` | `string` | ✓ | ID of the target device |
 | `format` | enum: `json, raw` |  | Output format (json or raw) |
-| `full` | `boolean` |  | Include additional elements normally left out, such as the on-screen keyboard and the Android status bar |
+| `full` | `boolean` |  | Include additional elements normally left out, such as the on-screen keyboard and the status bar |
 
 #### Response
 
@@ -1161,6 +1166,44 @@ Operation result
   "params": {
     "deviceId": "string",
     "orientation": "string"
+  },
+  "id": 1
+}
+```
+
+
+### device.io.picker.set
+
+**Turn a picker wheel**
+
+Turns the picker wheel at the given coordinates to a value, iOS only. Typing does not move a wheel; this steps it until it shows the value, and fails when the wheel has no such value or there is no picker wheel at the point. On Android a dropdown is a list: tap its item instead
+
+#### Parameters
+
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| `deviceId` | `string` | ✓ | ID of the target device |
+| `x` | `integer` | ✓ | X coordinate of a point on the picker wheel |
+| `y` | `integer` | ✓ | Y coordinate of a point on the picker wheel |
+| `value` | `string` | ✓ | Value to turn the wheel to, as the wheel shows it |
+
+#### Response
+
+**Type:** [`SuccessResult`](#successresult)
+
+Operation result
+
+#### Example Request
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "device.io.picker.set",
+  "params": {
+    "deviceId": "string",
+    "x": 0,
+    "y": 0,
+    "value": "string"
   },
   "id": 1
 }

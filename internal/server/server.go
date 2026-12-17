@@ -282,28 +282,6 @@ func StartServer(addr string, enableCORS bool) error {
 	}
 }
 
-// extendedWriteDeadline reports how long the HTTP write deadline should be
-// extended for a given RPC method, and whether an extension applies at all.
-// Some methods perform slow device-side work (booting a device, installing or
-// uninstalling an app) that routinely exceeds the default WriteTimeout. Without
-// an extension the server closes the connection mid-response, which the caller
-// sees as an opaque EOF instead of the real result.
-func extendedWriteDeadline(method string) (time.Duration, bool) {
-	switch method {
-	case "device.boot", "device.apps.install", "device.apps.uninstall":
-		return 3 * time.Minute, true
-	case "device.screenrecord.stop":
-		return 35 * time.Second, true
-	case "device.dump.ui":
-		return 60 * time.Second, true
-	case "device.io.keyboard.status", "device.io.keyboard.hide":
-		// status can have to start the on-device agent; hide adds injecting the
-		// in-app agent and the wait for the keyboard to close
-		return 60 * time.Second, true
-	}
-	return 0, false
-}
-
 func handleJSONRPC(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -326,15 +304,14 @@ func handleJSONRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	utils.Info("Request ID: %v, Method: %s, Params: %s", req.ID, req.Method, string(req.Params))
+	utils.Info("Request ID: %v, Method: %s, Params: %s", req.ID, req.Method, paramsForLog(req.Params))
 
 	var result any
 	var err error
 
-	// HTTP-specific: extend the write deadline for long-running operations so a
-	// slow device-side call can't trip the default WriteTimeout and close the
-	// connection mid-response (which the caller sees as an EOF).
-	if d, ok := extendedWriteDeadline(req.Method); ok {
+	// HTTP-specific: the default WriteTimeout closes the connection on a call that
+	// outlives it, which the caller sees as an EOF instead of a result or an error.
+	if d, ok := writeDeadline(req.Method, req.Params); ok {
 		if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(d)); err != nil {
 			utils.Verbose("failed to extend write deadline: %v", err)
 		}
@@ -799,6 +776,46 @@ func handleIoFill(params json.RawMessage) (any, error) {
 	return okResult(response)
 }
 
+type IoPickerSetParams struct {
+	DeviceID string  `json:"deviceId"`
+	X        *int    `json:"x"`
+	Y        *int    `json:"y"`
+	Value    *string `json:"value"`
+}
+
+func handleIoPickerSet(params json.RawMessage) (any, error) {
+	if len(params) == 0 {
+		return nil, fmt.Errorf("'params' is required with fields: deviceId, x, y, value")
+	}
+
+	var ioPickerSetParams IoPickerSetParams
+	if err := json.Unmarshal(params, &ioPickerSetParams); err != nil {
+		return nil, fmt.Errorf("invalid parameters: %w. Expected fields: deviceId, x, y, value", err)
+	}
+
+	if ioPickerSetParams.DeviceID == "" {
+		return nil, fmt.Errorf("'deviceId' is required")
+	}
+
+	if ioPickerSetParams.X == nil || ioPickerSetParams.Y == nil {
+		return nil, fmt.Errorf("'x' and 'y' are required")
+	}
+
+	if ioPickerSetParams.Value == nil || *ioPickerSetParams.Value == "" {
+		return nil, fmt.Errorf("'value' is required")
+	}
+
+	req := commands.PickerSetRequest{
+		DeviceID: ioPickerSetParams.DeviceID,
+		X:        *ioPickerSetParams.X,
+		Y:        *ioPickerSetParams.Y,
+		Value:    *ioPickerSetParams.Value,
+	}
+
+	response := commands.PickerSetCommand(req)
+	return okResult(response)
+}
+
 type IoButtonParams struct {
 	DeviceID string `json:"deviceId"`
 	Button   string `json:"button"`
@@ -861,7 +878,7 @@ type DeviceRebootParams struct {
 type DumpUIParams struct {
 	DeviceID string `json:"deviceId"`
 	Format   string `json:"format,omitempty"` // "json" or "raw"
-	Full     bool   `json:"full,omitempty"`   // include the on-screen keyboard, the Android status bar and other normally hidden windows
+	Full     bool   `json:"full,omitempty"`   // include the on-screen keyboard, the status bar and other normally hidden windows
 }
 
 type AppsLaunchParams struct {
@@ -892,6 +909,8 @@ type AppsInstallParams struct {
 	ForceResign         bool   `json:"forceResign,omitempty"`
 	ProvisioningProfile string `json:"provisioningProfile,omitempty"`
 	SigningIdentity     string `json:"signingIdentity,omitempty"`
+	P12                 string `json:"p12,omitempty"`
+	P12Password         string `json:"p12Password,omitempty"`
 }
 
 type AppsUninstallParams struct {
@@ -1403,6 +1422,8 @@ func handleAppsInstall(params json.RawMessage) (any, error) {
 		ForceResign:         p.ForceResign,
 		ProvisioningProfile: p.ProvisioningProfile,
 		SigningIdentity:     p.SigningIdentity,
+		P12:                 p.P12,
+		P12Password:         p.P12Password,
 	}
 
 	response := commands.InstallAppCommand(req)

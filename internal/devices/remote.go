@@ -141,6 +141,17 @@ func (r *RemoteDevice) LongPress(x, y, duration int) error {
 	return r.fireRPC("device.io.longpress", params{"x": x, "y": y, "duration": duration})
 }
 
+// SetPickerValue forwards to the fleet's mobilecli; a fleet without it answers
+// "method not found", and an Android device on it answers that it has no picker wheels
+func (r *RemoteDevice) SetPickerValue(x, y int, value string) error {
+	p := params{"deviceId": r.deviceID, "x": x, "y": y, "value": value}
+	return rpc.CallWithTimeout(r.token, "device.io.picker.set", p, nil, remotePickerTimeout)
+}
+
+// remotePickerTimeout covers the fleet starting the agent first (20s and more) and then
+// stepping a long wheel (25s)
+const remotePickerTimeout = 75 * time.Second
+
 func (r *RemoteDevice) Swipe(x1, y1, x2, y2, duration int) error {
 	p := params{"x1": x1, "y1": y1, "x2": x2, "y2": y2}
 	if duration > 0 {

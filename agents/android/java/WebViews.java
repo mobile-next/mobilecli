@@ -41,10 +41,29 @@ class WebViews {
 		});
 	}
 
+	// Until a navigation replaces the page, the old one still answers as loaded, so
+	// waitForLoadState needs to tell them apart: a new page does not have the mark.
+	private static final String IS_OLD_PAGE = "window.__mobilecliOldPage";
+
+	static void reload(WebView wv) {
+		wv.evaluateJavascript(IS_OLD_PAGE + " = true", null);
+		wv.reload();
+	}
+
+	static void loadUrl(WebView wv, String url) {
+		// a jump to a #fragment and a url that runs a script stay on the same page
+		wv.evaluateJavascript("(function() {" +
+			"  var to = new URL(" + JSONObject.quote(url) + ");" +
+			"  var isJump = to.href.includes('#') && to.href.split('#')[0] === location.href.split('#')[0];" +
+			"  if (to.protocol !== 'javascript:' && !isJump) { " + IS_OLD_PAGE + " = true; }" +
+			"})()", null);
+		wv.loadUrl(url);
+	}
+
 	static Consumer<WebView> navAction(String method) {
 		switch (method) {
 			case "device.webview.reload":
-				return WebView::reload;
+				return WebViews::reload;
 			case "device.webview.goBack":
 				return WebView::goBack;
 			default:
@@ -54,15 +73,47 @@ class WebViews {
 
 	/* ── device.webview.waitForLoadState ─────────────────────────────────── */
 
+	// how long a webview that still shows the old page must not be loading before its
+	// navigation counts as over; it takes a moment to start
+	private static final long NAVIGATION_OVER_AFTER_MS = 1000;
+
+	// The old page is the one to stay on, so the next wait must not take it for an old
+	// one. Navigations are started on the main thread too, so none comes in between.
+	private static boolean stayOnPageIfIdle(WebView wv) {
+		if (wv.getProgress() < 100) {
+			return false;
+		}
+		wv.evaluateJavascript(IS_OLD_PAGE + " = false", null);
+		return true;
+	}
+
 	static void waitForLoadState(WebView wv, String state, int timeoutMs) throws Exception {
-		String js = "domcontentloaded".equals(state)
-			? "document.readyState === 'interactive' || document.readyState === 'complete'"
+		String isLoaded = "domcontentloaded".equals(state)
+			? "document.readyState !== 'loading'"
 			: "document.readyState === 'complete'";
+		String js = isLoaded + " ? (" + IS_OLD_PAGE + " ? 'old' : 'loaded') : 'loading'";
 		long deadline = System.currentTimeMillis() + timeoutMs;
+		long lastLoadingAt = System.currentTimeMillis();
 		while (true) {
-			String raw = AndroidBridge.evalJs(wv, "String(" + js + ")");
-			if ("true".equals(raw) || "\"true\"".equals(raw)) {
+			String page = "";
+			try {
+				page = AndroidBridge.evalJs(wv, js);
+			} catch (AndroidBridge.PageReplacedException e) {
+				// the navigation this waits for: ask the new page
+			}
+			if ("\"loaded\"".equals(page)) {
 				return;
+			}
+			// a download, an empty answer, a failed request or a link to another app leaves
+			// the old page in place
+			boolean isIdleOnOldPage = "\"old\"".equals(page) && AndroidBridge.runOnMainThread(wv::getProgress) == 100;
+			if (!isIdleOnOldPage) {
+				lastLoadingAt = System.currentTimeMillis();
+			} else if (System.currentTimeMillis() - lastLoadingAt >= NAVIGATION_OVER_AFTER_MS) {
+				if (AndroidBridge.runOnMainThread(() -> stayOnPageIfIdle(wv))) {
+					return;
+				}
+				lastLoadingAt = System.currentTimeMillis();
 			}
 			if (System.currentTimeMillis() >= deadline) {
 				throw new Exception("waitForLoadState timed out waiting for '" + state + "'");

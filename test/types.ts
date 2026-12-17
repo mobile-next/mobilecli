@@ -1,3 +1,12 @@
+export interface Device {
+	id: string;
+	name: string;
+	platform: string;
+	type: string;
+	version: string;
+	state: string;
+}
+
 export interface UIElement {
 	type: string;
 	label?: string;
@@ -5,6 +14,8 @@ export interface UIElement {
 	value?: string;
 	text?: string;
 	identifier?: string;
+	// flutter debug builds only: the nearest enclosing widget Key
+	key?: string;
 	rect: {
 		x: number;
 		y: number;
@@ -62,6 +73,8 @@ export interface InstalledApp {
 	appName: string;
 	version: string;
 	versionCode: string;
+	// ios only: CFBundleExecutable, the process name in `device logs`
+	executable?: string;
 }
 
 export interface AppsListResponse {

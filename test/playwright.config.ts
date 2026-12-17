@@ -12,8 +12,8 @@ export default defineConfig<{}, DeviceTypeOptions>({
 		{name: 'server', testMatch: /server\.spec\.ts/},
 		{name: 'daemon', testMatch: /daemon\.spec\.ts/},
 		{name: 'launcher', testMatch: /launcher\.spec\.ts/},
-		{name: 'simulator', testMatch: /simulator\.spec\.ts/},
-		{name: 'emulator', testMatch: /android\.spec\.ts/, use: {deviceType: 'emulator'}},
-		{name: 'android', testMatch: /android\.spec\.ts/, use: {deviceType: 'real'}},
+		{name: 'simulator', testMatch: /(simulator|flutter)\.spec\.ts/, use: {deviceType: 'simulator'}},
+		{name: 'emulator', testMatch: /(android|flutter)\.spec\.ts/, use: {deviceType: 'emulator'}},
+		{name: 'android', testMatch: /(android|flutter)\.spec\.ts/, use: {deviceType: 'real'}},
 	],
 });

@@ -17,6 +17,20 @@ struct OrientationGeometry {
 
     private static let springboardBundleId = "com.apple.springboard"
 
+    // the single display's size, from springboard on first use, nil until it answers
+    private static var cachedPanelSize: CGSize?
+    private static func panelSize() -> CGSize? {
+        if let cachedPanelSize {
+            return cachedPanelSize
+        }
+        let size = XCUIApplication(bundleIdentifier: springboardBundleId).frame.size
+        guard size.width > 0, size.height > 0 else {
+            return nil
+        }
+        cachedPanelSize = size
+        return size
+    }
+
     static func current() -> OrientationGeometry {
         current(of: RunningApp.getForegroundApp())
     }
@@ -24,7 +38,26 @@ struct OrientationGeometry {
     // for a caller that already looked up the foreground app. nil means that no
     // app was found, and uses springboard without looking again
     static func current(of foregroundApp: XCUIApplication?) -> OrientationGeometry {
+        let start = Date()
         let app = foregroundApp ?? XCUIApplication(bundleIdentifier: springboardBundleId)
+        let orientation = touchOrientation(of: app)
+
+        // one display: touches go to the panel, whatever size the app's window is.
+        // app.frame resolves the app element inside the app, which an app whose main
+        // thread never settles (a playing video) never answers, and the touch waits
+        // with it. springboard always answers, and the panel never changes size, so
+        // its frame is read once. Not UIScreen.main: this runner has no launch screen,
+        // so iOS gives it a compatibility screen (320x480), not the panel
+        if !isMultiDisplay(), let size = panelSize() {
+            let geometry = OrientationGeometry(
+                portraitWidth: min(size.width, size.height),
+                portraitHeight: max(size.width, size.height),
+                orientation: orientation,
+                displayID: nil
+            )
+            NSLog("Touch geometry from the panel: \(geometry.portraitWidth)x\(geometry.portraitHeight), orientation \(orientation.rawValue), took \(Date().timeIntervalSince(start))")
+            return geometry
+        }
 
         var size = app.frame.size
         if size.width <= 0 || size.height <= 0 {
@@ -46,7 +79,7 @@ struct OrientationGeometry {
         return OrientationGeometry(
             portraitWidth: min(size.width, size.height),
             portraitHeight: max(size.width, size.height),
-            orientation: touchOrientation(of: app),
+            orientation: orientation,
             displayID: displayID
         )
     }
@@ -77,15 +110,17 @@ struct OrientationGeometry {
 
     // springboard lays its elements out, status bar included, on the panel's
     // portrait axes however the interface is turned, even when its own frame
-    // is landscape. nil when the interface is upright and there is nothing to undo
-    static func springboardToInterface() -> OrientationGeometry? {
+    // is landscape. nil when the interface is upright and there is nothing to undo.
+    // springboardSize spares asking springboard for its frame when the caller
+    // already has it
+    static func springboardToInterface(springboardSize: CGSize? = nil) -> OrientationGeometry? {
         let orientation = interfaceOrientation()
         let rotations: [UIDeviceOrientation] = [.landscapeLeft, .landscapeRight, .portraitUpsideDown]
         guard rotations.contains(orientation) else {
             return nil
         }
 
-        let size = XCUIApplication(bundleIdentifier: springboardBundleId).frame.size
+        let size = springboardSize ?? XCUIApplication(bundleIdentifier: springboardBundleId).frame.size
         guard size.width > 0, size.height > 0 else {
             return nil
         }

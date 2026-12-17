@@ -37,10 +37,6 @@ func TestDispatchRPCUnknownMethodIsNotForwarded(t *testing.T) {
 	assert.ErrorIs(t, err, errMethodNotFound)
 }
 
-func TestRPCTimeoutIsExtendedForSlowMethods(t *testing.T) {
-	assert.Greater(t, rpcTimeout("device.apps.install"), rpcTimeout("device.io.tap"))
-}
-
 func TestDispatchRPCForwardsMissingParamsAsMissing(t *testing.T) {
 	_, err := dispatchRPC("device.info", nil)
 	require.Error(t, err)
