@@ -182,13 +182,15 @@ private final class AnimationIdleObservations: @unchecked Sendable {
         await withCheckedContinuation { (continuation: CheckedContinuation<Outcome, Never>) in
             let reply = ResumeOnce(continuation)
             let bundleID = app.bundleID ?? ""
-            // the time limit starts before XCTest is asked, so a slow registration counts too.
+            // the time limit counts from here, so a slow registration with XCTest counts too;
+            // the timer is armed once the waiter is attached, so it always finds it to detach.
             // Not a blocking wait: XCTest may send the reply on the main queue
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in
+            let deadline = DispatchTime.now() + timeout
+            attach(Waiter(reply: reply, since: since), to: app, bundleID: bundleID)
+            DispatchQueue.global().asyncAfter(deadline: deadline) { [weak self] in
                 reply.resume(returning: .timedOut)
                 self?.detach(reply, from: bundleID)
             }
-            attach(Waiter(reply: reply, since: since), to: app, bundleID: bundleID)
         }
     }
 

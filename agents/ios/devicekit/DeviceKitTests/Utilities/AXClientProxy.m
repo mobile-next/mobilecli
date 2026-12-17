@@ -235,14 +235,14 @@ static NSString *const AXLabelAttributeName = @"XC_kAXXCAttributeLabel";
     }
 
     // the same order as XCTest's quiescence wait: the main run loop first, then the animations.
-    // Both callbacks get nil and NULL when the app is idle (seen on the iOS 18.3 simulator);
-    // anything else is XCTest reporting that it could not tell, which is not idle
-    typedef void (*NotifyMethod)(id, SEL, void (^)(id, void *));
+    // XCTest calls both with an error, nil when the app is idle. Only that argument is read:
+    // it is the first one whichever way the private headers declare the block
+    typedef void (*NotifyMethod)(id, SEL, void (^)(NSError *));
     void (^waitForAnimations)(void) = ^{
       NotifyMethod method = (NotifyMethod)[process methodForSelector:animationsIdle];
-      method(process, animationsIdle, ^(id result, void *error) {
-        if (nil != result || NULL != error) {
-            NSLog(@"[DeviceKit] Animation idle check failed: %@ %p", result, error);
+      method(process, animationsIdle, ^(NSError *error) {
+        if (nil != error) {
+            NSLog(@"[DeviceKit] Animation idle check failed: %@", error);
             reply(NO);
             return;
         }
@@ -251,9 +251,9 @@ static NSString *const AXLabelAttributeName = @"XC_kAXXCAttributeLabel";
     };
     if ([process respondsToSelector:runLoopIdle]) {
         NotifyMethod method = (NotifyMethod)[process methodForSelector:runLoopIdle];
-        method(process, runLoopIdle, ^(id result, void *error) {
-          if (nil != result || NULL != error) {
-              NSLog(@"[DeviceKit] Run loop idle check failed: %@ %p", result, error);
+        method(process, runLoopIdle, ^(NSError *error) {
+          if (nil != error) {
+              NSLog(@"[DeviceKit] Run loop idle check failed: %@", error);
               reply(NO);
               return;
           }
