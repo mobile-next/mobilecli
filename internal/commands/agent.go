@@ -306,6 +306,11 @@ func installAgentOnRealIOS(device devices.ControllableDevice, oldAgent *devices.
 		if err != nil {
 			return "", fmt.Errorf("failed to re-sign agent: %w", err)
 		}
+		// a device reached over CoreDevice starts the runner from this copy
+		if err := devices.SaveIOSAgentRunner(device.ID(), resignedPath); err != nil {
+			_ = os.Remove(resignedPath)
+			return "", err
+		}
 		return resignedPath, nil
 	})
 }

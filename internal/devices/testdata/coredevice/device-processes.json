@@ -1,0 +1,45 @@
+{
+  "info": {
+    "arguments": [
+      "devicectl",
+      "device",
+      "info",
+      "processes",
+      "--device",
+      "00008130-000A1B2C3D4E5F60",
+      "--json-output",
+      "processes.json",
+      "-q"
+    ],
+    "commandType": "devicectl.device.info.processes",
+    "environment": {},
+    "jsonVersion": 5,
+    "outcome": "success",
+    "version": "651.32"
+  },
+  "result": {
+    "deviceIdentifier": "11111111-2222-3333-4444-555555555555",
+    "runningProcesses": [
+      {
+        "executable": "file:///sbin/launchd",
+        "processIdentifier": 1
+      },
+      {
+        "executable": "file:///private/var/containers/Bundle/Application/C606786A-62FA-463A-8C4E-D3B602DCB55C/MobileNotes.app/MobileNotes",
+        "processIdentifier": 34224
+      },
+      {
+        "executable": "file:///private/var/containers/Bundle/Application/C606786A-62FA-463A-8C4E-D3B602DCB55C/MobileNotes.app/PlugIns/com.apple.mobilenotes.SpotlightIndexExtension.appex/com.apple.mobilenotes.SpotlightIndexExtension",
+        "processIdentifier": 38796
+      },
+      {
+        "executable": "file:///private/var/containers/Bundle/Application/C606786A-62FA-463A-8C4E-D3B602DCB55C/MobileNotes.app/PlugIns/com.apple.mobilenotes.WidgetExtension.appex/com.apple.mobilenotes.WidgetExtension",
+        "processIdentifier": 38802
+      },
+      {
+        "executable": "file:///private/var/containers/Bundle/Application/9801CD43-C8C7-4A3A-9C20-321BF4561763/devicekit-iosUITests-Runner.app/devicekit-iosUITests-Runner",
+        "processIdentifier": 39014
+      }
+    ]
+  }
+}

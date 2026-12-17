@@ -124,11 +124,7 @@ func FindDevice(deviceID string) (devices.ControllableDevice, error) {
 		return nil, fmt.Errorf("device ID is required")
 	}
 
-	// Check cache first
-	mu.RLock()
-	device, exists := deviceCache[deviceID]
-	mu.RUnlock()
-	if exists {
+	if device, exists := cachedDevice(deviceID); exists {
 		return device, nil
 	}
 
@@ -185,15 +181,41 @@ func FindDeviceOrAutoSelect(deviceID string) (devices.ControllableDevice, error)
 
 	// exactly 1 online device - check cache first to reuse existing instance
 	deviceID = onlineDevices[0].ID()
-	mu.RLock()
-	cachedDevice, exists := deviceCache[deviceID]
-	mu.RUnlock()
-	if exists {
-		return cachedDevice, nil
+	if cached, exists := cachedDevice(deviceID); exists {
+		return cached, nil
 	}
 
 	// not in cache, use the new device instance and cache it
 	return cacheDevice(onlineDevices[0]), nil
+}
+
+// cachedDevice returns the cached device for deviceID. A device whose
+// connection changed since it was cached (an iPhone moved between USB and
+// Wi-Fi) is cleaned up and dropped, so the caller scans for it again.
+func cachedDevice(deviceID string) (devices.ControllableDevice, bool) {
+	mu.RLock()
+	device, exists := deviceCache[deviceID]
+	mu.RUnlock()
+	if !exists {
+		return nil, false
+	}
+	moved, ok := device.(interface {
+		TransportChanged() bool
+		Cleanup() error
+	})
+	if !ok || !moved.TransportChanged() {
+		return device, true
+	}
+	utils.Verbose("device %s changed transport, reconnecting", deviceID)
+	mu.Lock()
+	if deviceCache[deviceID] == device {
+		delete(deviceCache, deviceID)
+	}
+	mu.Unlock()
+	if err := moved.Cleanup(); err != nil {
+		utils.Verbose("cleanup of %s before reconnecting: %v", deviceID, err)
+	}
+	return nil, false
 }
 
 // cacheDevice stores d unless a concurrent lookup already cached the same ID,

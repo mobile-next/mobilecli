@@ -118,6 +118,22 @@ func ScreenRecordCommand(req ScreenRecordRequest) *CommandResponse {
 		}, req, progress)
 	}
 
+	// the H.264 stream is out of reach over CoreDevice; record the agent's MJPEG.
+	// ready once ffmpeg encodes a frame, not on dispatch like the native recorders
+	if dev, ok := targetDevice.(*devices.IOSDevice); ok && dev.Transport() == devices.IOSTransportCoreDevice {
+		release, err := claimNativeRecorder(dev.ID())
+		if err != nil {
+			req.signalReady(err)
+			return NewErrorResponse(err)
+		}
+		defer release()
+		return screenRecordNative(func() error {
+			err := dev.ScreenRecord(req.OutputPath, req.TimeLimit, req.StopChan, func() { req.signalReady(nil) })
+			req.signalReady(err)
+			return err
+		}, req, progress)
+	}
+
 	switch {
 	case recordsFromSharedStream(targetDevice.Platform(), targetDevice.DeviceType()):
 		// screenRecordAvc signals req.Ready itself once the stream is live (on

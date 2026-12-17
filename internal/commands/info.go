@@ -29,14 +29,15 @@ func InfoCommand(deviceID string) *CommandResponse {
 	return NewSuccessResponse(response)
 }
 
-// findDeviceForInfo skips the agent on real iOS devices: their screen size
-// comes from lockdown, so device info works without an installed agent.
+// findDeviceForInfo skips the agent on real iOS devices reached over usbmuxd:
+// their screen size comes from lockdown, so device info works without an
+// installed agent. Over CoreDevice it comes from the agent.
 func findDeviceForInfo(deviceID string) (devices.ControllableDevice, error) {
 	targetDevice, err := FindDeviceOrAutoSelect(deviceID)
 	if err != nil {
 		return nil, fmt.Errorf("error finding device: %w", err)
 	}
-	if _, isRealIOS := targetDevice.(*devices.IOSDevice); isRealIOS {
+	if d, isRealIOS := targetDevice.(*devices.IOSDevice); isRealIOS && d.Transport() == devices.IOSTransportUsbmux {
 		return targetDevice, nil
 	}
 	err = targetDevice.StartAgent(devices.StartAgentConfig{

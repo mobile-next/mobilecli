@@ -1,0 +1,33 @@
+{
+  "error": {
+    "code": 1000,
+    "domain": "com.apple.dt.CoreDeviceError",
+    "userInfo": {
+      "DeviceName": {
+        "string": "00000000-BAD"
+      },
+      "NSLocalizedDescription": {
+        "string": "The specified device was not found. (Name: 00000000-BAD)"
+      }
+    }
+  },
+  "errorSignature": "(com.apple.dt.CoreDeviceError 1000)",
+  "info": {
+    "arguments": [
+      "devicectl",
+      "device",
+      "info",
+      "details",
+      "--device",
+      "00000000-BAD",
+      "--json-output",
+      "fail.json",
+      "-q"
+    ],
+    "commandType": "devicectl.device.info.details",
+    "environment": {},
+    "jsonVersion": 5,
+    "outcome": "failed",
+    "version": "651.32"
+  }
+}
