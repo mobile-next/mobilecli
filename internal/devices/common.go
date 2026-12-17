@@ -89,6 +89,26 @@ const (
 	DefaultFramerate = 30
 )
 
+// ScreenCaptureProfile is how a device captures its screen in one format.
+type ScreenCaptureProfile struct {
+	NeedsAgent bool // the agent on the device has to run first
+	DefaultFPS int  // the frame rate of a capture that asks for none
+}
+
+// screenCaptureProfiler is a device that captures some format differently from
+// the default profile.
+type screenCaptureProfiler interface {
+	screenCaptureProfile(format string) ScreenCaptureProfile
+}
+
+// ScreenCaptureProfileOf is how device captures its screen in format.
+func ScreenCaptureProfileOf(device ControllableDevice, format string) ScreenCaptureProfile {
+	if profiler, ok := device.(screenCaptureProfiler); ok {
+		return profiler.screenCaptureProfile(format)
+	}
+	return ScreenCaptureProfile{NeedsAgent: true, DefaultFPS: DefaultFramerate}
+}
+
 func buildMjpegURL(port, fps int, scale float64) string {
 	url := fmt.Sprintf("http://localhost:%d/mjpeg", port)
 	sep := "?"
@@ -436,10 +456,7 @@ func GetAllControllableDevices(includeOffline bool) ([]ControllableDevice, error
 		filteredSims := filterSimulatorsByDownloadsDirectory(sims)
 		simulatorsCount = len(filteredSims)
 		for _, sim := range filteredSims {
-			allDevices = append(allDevices, &SimulatorDevice{
-				Simulator:       sim,
-				deviceKitClient: nil,
-			})
+			allDevices = append(allDevices, newSimulatorDevice(sim))
 		}
 	}
 

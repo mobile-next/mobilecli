@@ -69,6 +69,13 @@ type SimulatorDevice struct {
 	deviceKitClient *devicekit.DeviceKitClient
 	// host pid of the DeviceKit agent deviceKitClient talks to, 0 if not known
 	deviceKitPID int
+	// shared by every avc capture of this simulator; a pointer, because many
+	// methods take the device by value
+	avc *simulatorAvc
+}
+
+func newSimulatorDevice(sim Simulator) *SimulatorDevice {
+	return &SimulatorDevice{Simulator: sim, avc: &simulatorAvc{}}
 }
 
 // parseSimulatorVersion parses iOS version from simulator runtime string
@@ -852,6 +859,10 @@ func (s *SimulatorDevice) Info() (*FullDeviceInfo, error) {
 }
 
 func (s *SimulatorDevice) StartScreenCapture(config ScreenCaptureConfig) error {
+	if config.Format == FormatAVC {
+		return s.startSharedAvcCapture(config)
+	}
+
 	mjpegPort, err := s.getDeviceKitMjpegPort()
 	if err != nil {
 		return fmt.Errorf("failed to get MJPEG port: %w", err)

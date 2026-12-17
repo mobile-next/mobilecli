@@ -129,7 +129,7 @@
     {
       "name": "device.screencapture",
       "summary": "Start screen capture streaming",
-      "description": "Starts screen capture streaming for the specified device. Supports MJPEG (iOS and Android) and AVC/H.264 (Android only) formats.",
+      "description": "Starts screen capture streaming for the specified device. Supports MJPEG and AVC/H.264 formats on iOS and Android, on real devices, simulators and emulators.",
       "params": [
         {
           "name": "deviceId",
@@ -141,7 +141,7 @@
         },
         {
           "name": "format",
-          "description": "Video format - 'mjpeg' for MJPEG stream (iOS and Android) or 'avc' for H.264 stream (Android only)",
+          "description": "Video format - 'mjpeg' for MJPEG stream or 'avc' for H.264 stream",
           "required": false,
           "schema": {
             "type": "string",
