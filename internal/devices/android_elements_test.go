@@ -905,3 +905,58 @@ func TestCollectUiNodeElementsKeepsLabeledInnerWebView(t *testing.T) {
 		t.Errorf("expected the inner WebView's text and identifier, got %+v", inner)
 	}
 }
+
+func TestDropInvisibleUiNodesRemovesOffscreenPageWithItsSubtree(t *testing.T) {
+	// a ViewPager whose left page (the DM inbox) is attached but off-screen:
+	// the device server reports it with visible=false and negative bounds.
+	nodes := []uiNode{
+		{
+			Class:   "androidx.viewpager.widget.ViewPager",
+			Visible: true,
+			Rect:    uiRect{X: 0, Y: 0, Width: 1080, Height: 2000},
+			Children: []uiNode{
+				{
+					Class:   "android.widget.FrameLayout",
+					Visible: false,
+					Rect:    uiRect{X: -1080, Y: 0, Width: 1080, Height: 2000},
+					Children: []uiNode{
+						{
+							Class:     "android.widget.Button",
+							Text:      "Your note",
+							Clickable: true,
+							Enabled:   true,
+							Visible:   false,
+							Rect:      uiRect{X: -1047, Y: 300, Width: 200, Height: 100},
+						},
+					},
+				},
+				{
+					Class:   "android.widget.FrameLayout",
+					Visible: true,
+					Rect:    uiRect{X: 0, Y: 0, Width: 1080, Height: 2000},
+					Children: []uiNode{
+						{
+							Class:     "android.widget.Button",
+							Text:      "Explore",
+							Clickable: true,
+							Enabled:   true,
+							Visible:   true,
+							Rect:      uiRect{X: 40, Y: 300, Width: 200, Height: 100},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	output := collectUiNodeElements(dropInvisibleUiNodes(nodes))
+
+	if len(output) != 1 || screenElementText(output[0]) != "Explore" {
+		t.Fatalf("expected only the visible 'Explore' button, got %+v", output)
+	}
+
+	// without the filter (as with --full) the off-screen button is still listed
+	if all := collectUiNodeElements(nodes); len(all) != 2 {
+		t.Fatalf("expected 2 elements without filtering, got %+v", all)
+	}
+}
