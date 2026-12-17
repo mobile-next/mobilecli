@@ -113,17 +113,16 @@ struct RunningApp {
                 break
             }
             switch await AnimationIdleObservations.shared.wait(for: app, since: start, timeout: left) {
-            case .idle:
+            case .idle(let processID) where processID == app.processID:
                 ended = true
                 break waiting
-            case .stale:
-                // idle from before this wait began; wait again on the app if it is still in front,
-                // or let the caller spend what is left on the app that replaced it
+            case .idle, .stale, .relaunched:
+                // the idle moment was from before this wait began, or from a process of the app
+                // that is gone: wait again if the app is still in front, or let the caller spend
+                // what is left on the app that replaced it
                 guard app.state == .runningForeground else {
                     break waiting
                 }
-            case .relaunched:
-                continue
             case .timedOut, .unavailable:
                 break waiting
             }
@@ -148,8 +147,8 @@ struct RunningApp {
 ///   and a reply to it is ignored
 private final class AnimationIdleObservations: @unchecked Sendable {
     enum Outcome: Sendable {
-        /// the app reported idle after the wait began
-        case idle
+        /// the process of the app reported idle after the wait began
+        case idle(processID: pid_t)
         /// the app reported idle, but maybe before the wait began
         case stale
         /// the app was relaunched while the wait was on its previous process
@@ -214,7 +213,7 @@ private final class AnimationIdleObservations: @unchecked Sendable {
 
         let started = AXClientProxy.sharedClient().notifyWhenAnimationsAreIdle(in: app) { [weak self] in
             self?.finish(bundleID, token: token) { observation, waiter in
-                waiter.since <= observation.startedAt ? .idle : .stale
+                waiter.since <= observation.startedAt ? .idle(processID: observation.processID) : .stale
             }
         }
         if !started {
