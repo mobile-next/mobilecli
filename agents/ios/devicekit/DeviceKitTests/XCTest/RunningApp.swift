@@ -182,26 +182,29 @@ private final class AnimationIdleObservations: @unchecked Sendable {
         await withCheckedContinuation { (continuation: CheckedContinuation<Outcome, Never>) in
             let reply = ResumeOnce(continuation)
             let bundleID = app.bundleID ?? ""
-            // the time limit counts from here, so a slow registration with XCTest counts too;
-            // the timer is armed once the waiter is attached, so it always finds it to detach.
-            // Not a blocking wait: XCTest may send the reply on the main queue
-            let deadline = DispatchTime.now() + timeout
-            attach(Waiter(reply: reply, since: since), to: app, bundleID: bundleID)
-            DispatchQueue.global().asyncAfter(deadline: deadline) { [weak self] in
+            // in this order: the waiter is attached, so the timer always finds it to detach;
+            // the timer is armed, so a slow registration with XCTest counts against the limit;
+            // then XCTest is asked. Not a blocking wait: XCTest may reply on the main queue
+            let startObservation = attach(Waiter(reply: reply, since: since), to: app, bundleID: bundleID)
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in
                 reply.resume(returning: .timedOut)
                 self?.detach(reply, from: bundleID)
             }
+            startObservation?()
         }
     }
 
-    private func attach(_ waiter: Waiter, to app: XCUIApplication, bundleID: String) {
+    /// Attaches `waiter` to the app's observation.
+    /// - Returns: what starts the observation with XCTest when there was none to join, for the
+    ///   caller to run once its time limit is armed.
+    private func attach(_ waiter: Waiter, to app: XCUIApplication, bundleID: String) -> (() -> Void)? {
         let processID = app.processID
         lock.lock()
         if var observation = observations[bundleID], observation.processID == processID {
             observation.waiters.append(waiter)
             observations[bundleID] = observation
             lock.unlock()
-            return
+            return nil
         }
         let relaunched = observations.removeValue(forKey: bundleID)?.waiters ?? []
         let token = UUID()
@@ -214,16 +217,18 @@ private final class AnimationIdleObservations: @unchecked Sendable {
         lock.unlock()
         relaunched.forEach { $0.reply.resume(returning: .relaunched) }
 
-        let started = AXClientProxy.sharedClient().notifyWhenAnimationsAreIdle(in: app) { [weak self] idle in
-            self?.finish(bundleID, token: token) { observation, waiter in
-                guard idle else {
-                    return .unavailable
+        return { [weak self] in
+            let started = AXClientProxy.sharedClient().notifyWhenAnimationsAreIdle(in: app) { idle in
+                self?.finish(bundleID, token: token) { observation, waiter in
+                    guard idle else {
+                        return .unavailable
+                    }
+                    return waiter.since <= observation.startedAt ? .idle(processID: observation.processID) : .stale
                 }
-                return waiter.since <= observation.startedAt ? .idle(processID: observation.processID) : .stale
             }
-        }
-        if !started {
-            finish(bundleID, token: token) { _, _ in .unavailable }
+            if !started {
+                self?.finish(bundleID, token: token) { _, _ in .unavailable }
+            }
         }
     }
 
