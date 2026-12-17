@@ -82,7 +82,7 @@ func (s *SimulatorDevice) findFrontApp() *simulatorApp {
 
 	candidates, err := sampleAppsInFront(func() ([]simulatorApp, error) {
 		return s.listAppsInFront(ctx)
-	})
+	}, wallClock)
 	if err != nil {
 		utils.Verbose("cannot tell which app is in front: %v", err)
 		return nil
@@ -90,11 +90,19 @@ func (s *SimulatorDevice) findFrontApp() *simulatorApp {
 	return pickFrontApp(candidates)
 }
 
+// sampleClock is the time sampleAppsInFront goes by, so that tests run it without waiting.
+type sampleClock struct {
+	now   func() time.Time
+	sleep func(time.Duration)
+}
+
+var wallClock = sampleClock{now: time.Now, sleep: time.Sleep}
+
 // sampleAppsInFront returns the apps that are in front in every sample, taken until
 // the answer is settled or the time for it is up.
-func sampleAppsInFront(listAppsInFront func() ([]simulatorApp, error)) ([]simulatorApp, error) {
+func sampleAppsInFront(listAppsInFront func() ([]simulatorApp, error), clock sampleClock) ([]simulatorApp, error) {
 	var candidates []simulatorApp
-	startedAt := time.Now()
+	startedAt := clock.now()
 	for sample := 1; ; sample++ {
 		inFront, err := listAppsInFront()
 		if err != nil {
@@ -107,10 +115,15 @@ func sampleAppsInFront(listAppsInFront func() ([]simulatorApp, error)) ([]simula
 		}
 		// by what is in front now: an app that came up since the first sample is not a
 		// candidate, but it shows that the screen is changing
-		if isFrontAppSettled(inFront, sample) || time.Since(startedAt) >= frontAppSampleTime {
+		if isFrontAppSettled(inFront, sample) || clock.now().Sub(startedAt) >= frontAppSampleTime {
 			return candidates, nil
 		}
-		time.Sleep(frontAppSampleInterval)
+		// a sample can only take candidates away, so once none could be brought back,
+		// more samples would not change the answer
+		if sample >= frontAppMinSamples && len(restorableApps(candidates)) == 0 {
+			return candidates, nil
+		}
+		clock.sleep(frontAppSampleInterval)
 	}
 }
 
@@ -125,14 +138,20 @@ func isFrontAppSettled(inFront []simulatorApp, samples int) bool {
 // pickFrontApp returns the app among the candidates that is in front, or nil when
 // that is the home screen or when there is more than one.
 func pickFrontApp(candidates []simulatorApp) *simulatorApp {
-	apps := slices.DeleteFunc(slices.Clone(candidates), func(app simulatorApp) bool {
-		return app.bundleID == homeScreenWidgetRenderer || strings.HasSuffix(app.bundleID, agentRunnerBundleID)
-	})
+	apps := restorableApps(candidates)
 	if len(apps) != 1 {
 		utils.Verbose("no single app is in front: %v", apps)
 		return nil
 	}
 	return &apps[0]
+}
+
+// restorableApps returns the candidates that could be brought back to the front: neither
+// the home screen's widget renderer nor the agent itself.
+func restorableApps(candidates []simulatorApp) []simulatorApp {
+	return slices.DeleteFunc(slices.Clone(candidates), func(app simulatorApp) bool {
+		return app.bundleID == homeScreenWidgetRenderer || strings.HasSuffix(app.bundleID, agentRunnerBundleID)
+	})
 }
 
 func appsInBoth(a, b []simulatorApp) []simulatorApp {
