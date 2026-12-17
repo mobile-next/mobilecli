@@ -241,7 +241,7 @@ Keys name physical keys and are case-insensitive: "cmd+A" is the same as "cmd+a"
 var ioFillCmd = &cobra.Command{
 	Use:   "fill [text]",
 	Short: "Replace the text of the focused text field on a device",
-	Long:  `Replaces the text of the field that has focus on the specified device; "" clears it. Tap the field first to focus it. On Android this sets the text in one step. On iOS it clears the field and types the text key by key, as "io text" does.`,
+	Long:  fmt.Sprintf(`Replaces the text of the field that has focus on the specified device; "" clears it. Tap the field first to focus it. On Android this sets the text in one step. On iOS it clears the field and types the text key by key, at %d characters a second unless --typing-frequency is set; "io text" types at 60, for apps that react to every key.`, devices.FillTypingFrequency),
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		frequency, err := typingFrequencyFlag(cmd)
@@ -448,7 +448,7 @@ func init() {
 	ioKeysCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to press keys on")
 	ioFillCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to fill the focused text field on")
 	ioTextCmd.Flags().IntVar(&typingFrequency, "typing-frequency", 0, "iOS: characters per second (default: 60 when the keyboard is up, else 30 after a slow first character)")
-	ioFillCmd.Flags().IntVar(&typingFrequency, "typing-frequency", 0, "iOS: characters per second (default: 60 when the keyboard is up, else 30 after a slow first character)")
+	ioFillCmd.Flags().IntVar(&typingFrequency, "typing-frequency", 0, fmt.Sprintf("iOS: characters per second (default: %d)", devices.FillTypingFrequency))
 	ioPickerSetCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to turn the picker wheel on")
 	ioSwipeCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to swipe on")
 	ioKeyboardStatusCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to check keyboard status on")

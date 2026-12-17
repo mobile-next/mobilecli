@@ -224,6 +224,20 @@ type TextOptions struct {
 	TypingFrequency int
 }
 
+// FillTypingFrequency is how fast, in characters per second, a fill types on
+// iOS when the caller sets no speed. A fill only has to replace the text, so it
+// types faster than io text, which keeps the agent's 60 for apps that react to
+// every key.
+const FillTypingFrequency = 240
+
+// forFill gives a fill its own default speed when the caller sets none
+func (o TextOptions) forFill() TextOptions {
+	if o.TypingFrequency == 0 {
+		o.TypingFrequency = FillTypingFrequency
+	}
+	return o
+}
+
 type ControllableDevice interface {
 	ID() string
 	Name() string

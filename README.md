@@ -203,7 +203,8 @@ mobilecli io text --device <device-id> 'hello world'
 # Replace the focused field's text ('' clears it)
 mobilecli io fill --device <device-id> 'hello world'
 
-# On iOS, type at a set speed in characters per second (io text and io fill)
+# On iOS, type at a set speed in characters per second (io text and io fill;
+# by default io text types at 60 and io fill at 240)
 mobilecli io fill --device <device-id> --typing-frequency 30 'hello world'
 
 # Turn an iOS picker wheel to a value (at x,y or an element ref)
