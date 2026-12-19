@@ -238,3 +238,32 @@ func Test_parseWmSize(t *testing.T) {
 		})
 	}
 }
+
+func Test_parseCurrentDisplaySize(t *testing.T) {
+	cases := []struct {
+		name          string
+		output        string
+		width, height int
+		ok            bool
+	}{
+		{"portrait, as AWS Device Farm prints it",
+			"  Display: mDisplayId=0 (organized)\n    init=1080x2400 420dpi mMinSizeOfResizeableTaskDp=220 cur=1080x2400 app=1080x2205 rng=1080x943-2268x2205\n",
+			1080, 2400, true},
+		{"landscape", "  Display: mDisplayId=0 (organized)\n    init=1080x2400 420dpi cur=2400x1080 app=2337x1080\n", 2400, 1080, true},
+		{"display 0 printed after another display",
+			"  Display: mDisplayId=2 (organized)\n    init=1920x1080 160dpi cur=1920x1080\n  Display: mDisplayId=0 (organized)\n    init=1080x2400 420dpi cur=1080x2400 app=1080x2205\n",
+			1080, 2400, true},
+		{"display 0 without a current size, another display with one",
+			"  Display: mDisplayId=0 (organized)\n    init=1080x2400 420dpi\n  Display: mDisplayId=2 (organized)\n    init=1920x1080 160dpi cur=1920x1080\n",
+			0, 0, false},
+		{"no display 0", "  Display: mDisplayId=2 (organized)\n    init=1920x1080 160dpi cur=1920x1080\n", 0, 0, false},
+		{"no current size", "  mCurrentFocus=Window{1 u0 com.example/com.example.Main}\n", 0, 0, false},
+		{"empty", "", 0, 0, false},
+	}
+	for _, tc := range cases {
+		width, height, ok := parseCurrentDisplaySize(tc.output)
+		if width != tc.width || height != tc.height || ok != tc.ok {
+			t.Errorf("%s: got %dx%d %v, want %dx%d %v", tc.name, width, height, ok, tc.width, tc.height, tc.ok)
+		}
+	}
+}
