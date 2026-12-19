@@ -119,6 +119,24 @@ func watchStop(stop <-chan struct{}) (<-chan struct{}, func()) {
 	return cancelled, func() { close(watching) }
 }
 
+// capture runs one avc capture of device on its shared stream, until it is
+// stopped or the stream ends. start launches the device's encoder when nobody
+// else is capturing.
+func (h *avcHub) capture(device ControllableDevice, config ScreenCaptureConfig, cancel <-chan struct{}, start func(emit func([]byte), ended func(error)) (func(), error)) error {
+	err := h.subscribe(avcSource{
+		start:           start,
+		ready:           config.OnReady,
+		requestKeyFrame: func() error { return RequestAvcKeyFrame(device) },
+	}, config.OnData, cancel)
+
+	utils.Verbose("avc stream ended")
+	// stopped by its caller before it began: an ordinary end, like any other stop
+	if errors.Is(err, errAvcStartCancelled) {
+		return nil
+	}
+	return err
+}
+
 // subscribe attaches onData to the device's shared avc source, starting it when
 // nobody else is capturing. Blocks until onData returns false, cancel is closed,
 // or the source ends.

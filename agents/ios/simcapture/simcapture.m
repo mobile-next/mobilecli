@@ -150,6 +150,10 @@ static void writeAll(NSData *data) {
 	}
 }
 
+static int clampBitrate(long long bps) {
+	return (int)MIN(MAX(bps, kMinBitrate), kMaxBitrate);
+}
+
 static const uint8_t kStartCode[] = {0, 0, 0, 1};
 
 static void appendNAL(NSMutableData *out, const uint8_t *nal, size_t length) {
@@ -272,7 +276,6 @@ static NSData *annexB(CMSampleBufferRef sample) {
 	int _fps;
 	int _bitrate;
 
-	id _device;
 	id _io;     // the display's descriptor is only valid while its io client is
 	id _screen; // the built-in display's port descriptor
 	dispatch_source_t _watchdog;
@@ -322,7 +325,6 @@ static NSData *annexB(CMSampleBufferRef sample) {
 }
 
 - (void)startWithDevice:(id)device {
-	_device = device;
 	_io = [device io];
 	_screen = [self builtInScreen];
 	if (_screen == nil) {
@@ -447,7 +449,11 @@ static NSData *annexB(CMSampleBufferRef sample) {
 	}
 	[self startFrameInterval];
 
-	CVPixelBufferRef picture = _surface == NULL ? NULL : [self copyPicture];
+	CVPixelBufferRef picture = NULL;
+	if (_surface != NULL) {
+		[self prepareForSurface];
+		picture = [self copyPicture];
+	}
 	if (picture == NULL) {
 		// a still screen sends no further change that would try again
 		[self scheduleCaptureIn:kRetryInterval];
@@ -549,8 +555,6 @@ static CVPixelBufferRef newBuffer(CVPixelBufferPoolRef pool) {
 // own. The simulator keeps drawing into the framebuffer, so it is not handed to
 // the encoder, which reads it later.
 - (CVPixelBufferRef)copyPicture {
-	[self prepareForSurface];
-
 	CVPixelBufferRef scaled = [self copyScaledFramebuffer];
 	if (scaled == NULL || _rotatedPool == NULL) {
 		return scaled;
@@ -774,7 +778,7 @@ static OSStatus createSession(size_t width, size_t height, NSDictionary *specifi
 #pragma mark control
 
 - (void)setBitrate:(long long)bps {
-	int clamped = (int)MIN(MAX(bps, kMinBitrate), kMaxBitrate);
+	int clamped = clampBitrate(bps);
 	dispatch_async(_queue, ^{
 		self->_bitrate = clamped;
 		[self applyBitrate];
@@ -884,7 +888,7 @@ int main(void) {
 	scale = MIN(scale, 1);
 	fps = MIN(fps, kMaxFPS);
 	int bitrate = options[@"--bitrate"].intValue;
-	bitrate = bitrate <= 0 ? kDefaultBitrate : MIN(MAX(bitrate, kMinBitrate), kMaxBitrate);
+	bitrate = bitrate <= 0 ? kDefaultBitrate : clampBitrate(bitrate);
 
 	Capture *capture = [[Capture alloc] initWithScale:scale fps:fps bitrate:bitrate];
 	// held until exit: keeps macOS from slowing this background process down

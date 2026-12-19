@@ -2,7 +2,6 @@ package devices
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -45,36 +44,25 @@ func (d *AndroidDevice) startSharedAvcCapture(config ScreenCaptureConfig) error 
 	cancel, stopWatching := watchStop(config.StopChan)
 	defer stopWatching()
 
-	onData := config.OnData
 	if config.StopMode == StopAfterAFinalFrame {
 		done := make(chan struct{})
 		defer close(done)
 		arrived := make(chan struct{}, 1)
-		onData = func(chunk []byte) bool {
+		onData := config.OnData
+		config.OnData = func(chunk []byte) bool {
 			select {
 			case arrived <- struct{}{}:
 			default:
 			}
-			return config.OnData(chunk)
+			return onData(chunk)
 		}
 		cancel = leaveAfterFinalFrame(cancel, d.requestFinalFrame, arrived, done, avcFinalFrameQuiet, avcFinalFrameLimit)
 	}
 
-	err := d.avcStream.subscribe(avcSource{
-		start: func(emit func([]byte), ended func(error)) (func(), error) {
-			launch := func() (*avcProcess, error) { return d.launchAvcServer(config, cancel) }
-			return runAvcServerRetrying(launch, d.killLeftoverAvcServers, avcServerStartGrace, cancel, emit, ended)
-		},
-		ready:           config.OnReady,
-		requestKeyFrame: func() error { return RequestAvcKeyFrame(d) },
-	}, onData, cancel)
-
-	utils.Verbose("avc stream ended")
-	// stopped by its caller before it began: an ordinary end, like any other stop
-	if errors.Is(err, errAvcStartCancelled) {
-		return nil
-	}
-	return err
+	return d.avcStream.capture(d, config, cancel, func(emit func([]byte), ended func(error)) (func(), error) {
+		launch := func() (*avcProcess, error) { return d.launchAvcServer(config, cancel) }
+		return runAvcServerRetrying(launch, d.killLeftoverAvcServers, avcServerStartGrace, cancel, emit, ended)
+	})
 }
 
 // runAvcServerRetrying is runAvcProcess, retried once after killing leftover

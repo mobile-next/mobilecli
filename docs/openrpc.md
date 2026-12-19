@@ -1506,7 +1506,7 @@ Reboot operation result
 
 **Start screen capture streaming**
 
-Starts screen capture streaming for the specified device. Supports MJPEG and AVC/H.264 formats on iOS and Android, on real devices, simulators and emulators.
+Starts screen capture streaming for the specified device. Supports the MJPEG and AVC (H.264) formats on real devices, Android emulators, and iOS simulators.
 
 #### Parameters
 

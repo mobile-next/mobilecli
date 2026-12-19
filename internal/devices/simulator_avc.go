@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -64,28 +63,18 @@ func (s *SimulatorDevice) startSharedAvcCapture(config ScreenCaptureConfig) erro
 	cancel, stopWatching := watchStop(config.StopChan)
 	defer stopWatching()
 
-	err := s.avc.stream.subscribe(avcSource{
-		start: func(emit func([]byte), ended func(error)) (func(), error) {
-			if config.OnProgress != nil {
-				config.OnProgress("Starting video stream")
-			}
-			prepare := func() (*exec.Cmd, error) { return s.simCaptureCommand(config) }
-			launch := func() (*avcProcess, error) { return s.avc.launchUnlessStopped(cancel, prepare) }
-			return runAvcProcess(launch, simCaptureStartGrace, cancel, emit, ended)
-		},
-		ready:           config.OnReady,
-		requestKeyFrame: func() error { return RequestAvcKeyFrame(s) },
-	}, config.OnData, cancel)
-
-	utils.Verbose("simulator avc stream ended")
-	// stopped by its caller before it began: an ordinary end, like any other stop
-	if errors.Is(err, errAvcStartCancelled) {
-		return nil
-	}
-	return err
+	return s.avc.stream.capture(s, config, cancel, func(emit func([]byte), ended func(error)) (func(), error) {
+		if config.OnProgress != nil {
+			config.OnProgress("Starting video stream")
+		}
+		prepare := func() (*exec.Cmd, error) { return s.simCaptureCommand(config) }
+		launch := func() (*avcProcess, error) { return s.avc.launchUnlessStopped(cancel, prepare) }
+		return runAvcProcess(launch, simCaptureStartGrace, cancel, emit, ended)
+	})
 }
 
-// simCaptureCommand is the capture tool, installed and with config's settings.
+// simCaptureCommand installs the capture tool and returns the command that runs
+// it with config's settings.
 func (s *SimulatorDevice) simCaptureCommand(config ScreenCaptureConfig) (*exec.Cmd, error) {
 	toolPath, err := installSimCapture(agentassets.SimCapture)
 	if err != nil {
@@ -204,14 +193,9 @@ func (a *simulatorAvc) closeControl(stdin io.WriteCloser) {
 // sendAvcControl sends a live encoder change to the running capture, as one line
 // of JSON-RPC. The tool does not respond.
 func (s *SimulatorDevice) sendAvcControl(method string, params map[string]any) error {
-	message, err := json.Marshal(map[string]any{
-		"jsonrpc": jsonRPCVersion,
-		"method":  method,
-		"params":  params,
-		"id":      1,
-	})
+	message, err := avcControlMessage(method, params)
 	if err != nil {
-		return fmt.Errorf("marshal %s: %w", method, err)
+		return err
 	}
 
 	s.avc.mu.Lock()
