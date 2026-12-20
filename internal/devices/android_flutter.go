@@ -907,7 +907,18 @@ func (vm *flutterVM) readNodeSemantics(renderNodeID string) *flutterSemantics {
 			sem.enabled = vm.triState(fco.field("isEnabled"))
 		}
 	}
+	sem.applyButtonTooltip(obj)
 	return sem
+}
+
+// Use a complete inline tooltip to label an otherwise unlabeled button without extra VM calls.
+func (sem *flutterSemantics) applyButtonTooltip(obj *vmInstance) {
+	if sem.label != "" || !sem.isButton {
+		return
+	}
+	if tooltip := obj.field("tooltip"); tooltip != nil && tooltip.Kind == "String" && !tooltip.ValueAsStrTruncated {
+		sem.label = tooltip.ValueAsStr
+	}
 }
 
 // invokeString invokes a no-arg selector expected to return a String and returns
