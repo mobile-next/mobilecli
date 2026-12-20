@@ -974,7 +974,7 @@ Replaces the text of the focused text field; an empty string clears it. On Andro
 |------|------|----------|-------------|
 | `deviceId` | `string` | ✓ | ID of the target device |
 | `text` | `string` | ✓ | Text to put in the field, or an empty string to clear it |
-| `typingFrequency` | `integer` |  | iOS only: characters per second to type at, at least 1. Left out, a fill types at 240, faster than device.io.text, because it only has to replace the text. When the keyboard is not up yet, the agent first waits for it and types the first character slowly. Android ignores it |
+| `typingFrequency` | `integer` |  | iOS only: characters per second to type at, at least 1. Left out, the agent types at 60 when the keyboard is up, else it waits for the keyboard and types the first character slowly and the rest at 30. Android ignores it |
 
 #### Response
 

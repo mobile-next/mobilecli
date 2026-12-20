@@ -742,8 +742,7 @@ func (s SimulatorDevice) PressKeys(combos []KeyCombo) error {
 	return s.deviceKitClient.PressKeys(toDeviceKitKeyCombos(combos))
 }
 
-// Fill presses the HID clear key, which empties the focused field in one event,
-// then types the text, at FillTypingFrequency unless opts set a speed
+// Fill presses the HID clear key, which empties the focused field in one event, then types
 func (s SimulatorDevice) Fill(text string, opts TextOptions) error {
 	if err := s.PressKeys([]KeyCombo{{Key: "clear"}}); err != nil {
 		return err
@@ -751,7 +750,7 @@ func (s SimulatorDevice) Fill(text string, opts TextOptions) error {
 	if text == "" {
 		return nil
 	}
-	return s.SendKeys(text, opts.forFill())
+	return s.SendKeys(text, opts)
 }
 
 func (s SimulatorDevice) Tap(x, y int) error {
