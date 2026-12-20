@@ -974,7 +974,7 @@ Replaces the text of the focused text field; an empty string clears it. On Andro
 |------|------|----------|-------------|
 | `deviceId` | `string` | ✓ | ID of the target device |
 | `text` | `string` | ✓ | Text to put in the field, or an empty string to clear it |
-| `typingFrequency` | `integer` |  | iOS only: characters per second to type at, at least 1. Left out, the agent types at 60 when the keyboard is up, else it waits for the keyboard and types the first character slowly and the rest at 30. Android ignores it |
+| `typingFrequency` | `integer` |  | iOS only: characters per second to type at, at least 1. Left out, the agent types at 60 when the keyboard is up, else it waits for the keyboard and types the first character slowly and the rest at 30. Faster than 60 can lose characters in some apps, such as a React Native text field right after the app started. Android ignores it |
 
 #### Response
 
@@ -1344,7 +1344,7 @@ Inputs the specified text on the device
 |------|------|----------|-------------|
 | `deviceId` | `string` | ✓ | ID of the target device |
 | `text` | `string` | ✓ | Text to input |
-| `typingFrequency` | `integer` |  | iOS only: characters per second to type at, at least 1. Left out, the agent types at 60 when the keyboard is up, else it waits for the keyboard and types the first character slowly and the rest at 30. Android ignores it |
+| `typingFrequency` | `integer` |  | iOS only: characters per second to type at, at least 1. Left out, the agent types at 60 when the keyboard is up, else it waits for the keyboard and types the first character slowly and the rest at 30. Faster than 60 can lose characters in some apps, such as a React Native text field right after the app started. Android ignores it |
 
 #### Response
 
