@@ -9,6 +9,7 @@ class RpcException extends Exception {
 	static final int INTERNAL_ERROR   = -32603;
 	static final int SERVER_ERROR     = -32000;
 	static final int WEBVIEW_NOT_FOUND = -32100;
+	static final int UNAUTHORIZED     = -32001;
 
 	final int code;
 
