@@ -328,7 +328,7 @@
         },
         {
           "name": "typingFrequency",
-          "description": "iOS only: characters per second to type at, at least 1. Left out, the agent types at 60 when the keyboard is up, else it waits for the keyboard and types the first character slowly and the rest at 30. Android ignores it",
+          "description": "iOS only: characters per second to type at, at least 1. Left out, the agent types at 60 when the keyboard is up, else it waits for the keyboard and types the first character slowly and the rest at 30. Faster than 60 can lose characters in some apps, such as a React Native text field right after the app started. Android ignores it",
           "required": false,
           "schema": {
             "type": "integer",
@@ -367,7 +367,7 @@
         },
         {
           "name": "typingFrequency",
-          "description": "iOS only: characters per second to type at, at least 1. Left out, the agent types at 60 when the keyboard is up, else it waits for the keyboard and types the first character slowly and the rest at 30. Android ignores it",
+          "description": "iOS only: characters per second to type at, at least 1. Left out, the agent types at 60 when the keyboard is up, else it waits for the keyboard and types the first character slowly and the rest at 30. Faster than 60 can lose characters in some apps, such as a React Native text field right after the app started. Android ignores it",
           "required": false,
           "schema": {
             "type": "integer",

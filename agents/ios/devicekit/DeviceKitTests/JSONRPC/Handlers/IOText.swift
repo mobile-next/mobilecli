@@ -9,7 +9,8 @@ private enum Constants {
     static let typingFrequency = 30
     static let slowInputCharactersCount = 1
     // characters per second when the keyboard is up before typing starts,
-    // the default maxTypingFrequency of WebDriverAgent
+    // the default maxTypingFrequency of WebDriverAgent. Faster can lose
+    // characters, depending on the app, see typeFirstCharacterAlone
     static let readyTypingFrequency = 60
 }
 
@@ -40,8 +41,11 @@ struct IOTextMethodHandler: RPCMethodHandler {
 
             if keyboardIsPresented() {
                 // the field has the focus and the keyboard is up, as after a
-                // tap on the field: nothing to wait for, type it all at once
-                try await typeText(request.text, typingSpeed: request.typingFrequency ?? Constants.readyTypingFrequency)
+                // tap on the field: no waiting for the keyboard
+                try await typeFirstCharacterAlone(
+                    request.text,
+                    typingSpeed: request.typingFrequency ?? Constants.readyTypingFrequency
+                )
             } else {
                 await waitUntilKeyboardIsPresented()
                 try await inputText(request.text, typingFrequency: request.typingFrequency ?? Constants.typingFrequency)
@@ -60,6 +64,30 @@ struct IOTextMethodHandler: RPCMethodHandler {
         let app = RunningApp.getForegroundApp() ?? XCUIApplication(bundleIdentifier: RunningApp.springboardBundleId)
 
         return app.keyboards.firstMatch.exists
+    }
+
+    // The keyboard is up, so the field has the focus, but some apps lose
+    // the keys that come right after the first one. A React Native field
+    // whose value is set from JavaScript does, right after the app started:
+    // with the whole text in one event at 240 characters a second, "Hello"
+    // became "Hlo" in 5 of 30 fills on the iOS 27.2 simulator; the search
+    // field of Settings lost none. XCTest sees such an app as idle, the
+    // JavaScript is not on its main run loop, so a wait for the app to be
+    // idle does not help. Typing the first character in an event of its
+    // own does: XCTest takes about 220 ms per event, so the rest comes that
+    // much later, and by then the app has handled the first character.
+    // One event with a pause in it does not work: XCTest types only one
+    // text per event.
+    private func typeFirstCharacterAlone(_ text: String, typingSpeed: Int) async throws {
+        let firstCharacter = String(text.prefix(Constants.slowInputCharactersCount))
+        try await typeText(firstCharacter, typingSpeed: typingSpeed)
+
+        guard text.count > Constants.slowInputCharactersCount else {
+            return
+        }
+
+        let remainingText = String(text.dropFirst(Constants.slowInputCharactersCount))
+        try await typeText(remainingText, typingSpeed: typingSpeed)
     }
 
     private func waitUntilKeyboardIsPresented() async {
