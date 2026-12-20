@@ -154,7 +154,7 @@ mobilecli io tap --device <device-id> @e5
 ```bash
 mobilecli screencapture --device <device-id> --format mjpeg | ffplay -
 
-# Stream H.264 video instead, on real devices, emulators and simulators
+# Stream H.264 video instead, on real devices, emulators, and simulators
 mobilecli screencapture --device <device-id> --format avc --fps 60 | ffplay -fflags nobuffer -flags low_delay -framerate 60 -f h264 -
 ```
 

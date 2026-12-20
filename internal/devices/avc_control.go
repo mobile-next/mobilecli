@@ -1,6 +1,7 @@
 package devices
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -43,6 +44,21 @@ func sendAvcControl(device ControllableDevice, method string, params map[string]
 		return fmt.Errorf("live encoder control is not supported for this device type")
 	}
 	return encoder.sendAvcControl(method, params)
+}
+
+// avcControlMessage is the JSON-RPC request for a live encoder change, for the
+// encoders that read it from a stream. They send no response.
+func avcControlMessage(method string, params map[string]any) ([]byte, error) {
+	message, err := json.Marshal(map[string]any{
+		"jsonrpc": jsonRPCVersion,
+		"method":  method,
+		"params":  params,
+		"id":      1,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal %s: %w", method, err)
+	}
+	return message, nil
 }
 
 // sendAvcControl sends a live encoder change to AvcServer's control socket.

@@ -1043,14 +1043,9 @@ func (d *IOSDevice) sendAvcControl(method string, params map[string]any) error {
 		return fmt.Errorf("no active H.264 capture stream")
 	}
 
-	msg, err := json.Marshal(map[string]any{
-		"jsonrpc": jsonRPCVersion,
-		"method":  method,
-		"params":  params,
-		"id":      1,
-	})
+	msg, err := avcControlMessage(method, params)
 	if err != nil {
-		return fmt.Errorf("marshal %s: %w", method, err)
+		return err
 	}
 
 	// bound the length before the allocation and uint32 conversion (CodeQL CWE-190)
@@ -1202,19 +1197,12 @@ func (d *IOSDevice) StartScreenCapture(config ScreenCaptureConfig) error {
 		cancel, stopWatching := watchStop(config.StopChan)
 		defer stopWatching()
 
-		err := d.avcStream.subscribe(avcSource{
-			start: func(emit func([]byte), ended func(error)) (func(), error) {
-				return d.startAvcStream(config, emit, ended)
-			},
-			// DeviceKit is confirmed running (either reused or freshly started and
-			// the broadcast picker was clicked) — safe to tell the caller capture
-			// is live. a late joiner is live right away.
-			ready:           config.OnReady,
-			requestKeyFrame: func() error { return RequestAvcKeyFrame(d) },
-		}, config.OnData, cancel)
-
-		utils.Verbose("stream ended")
-		return err
+		// once this start returns, DeviceKit is confirmed running (either reused or
+		// freshly started and the broadcast picker was clicked), so it is safe for
+		// OnReady to tell the caller capture is live
+		return d.avcStream.capture(d, config, cancel, func(emit func([]byte), ended func(error)) (func(), error) {
+			return d.startAvcStream(config, emit, ended)
+		})
 	}
 
 	// mjpeg is served on the same port as the agent HTTP server at /mjpeg
