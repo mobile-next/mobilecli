@@ -122,16 +122,33 @@ public class Input {
 		}
 
 		int meta = 0;
-		for (int modifier : modifierCodes) {
-			meta |= metaFor(modifier);
-			inject(automation, KeyEvent.ACTION_DOWN, modifier, meta);
+		int pressed = 0;
+		Exception failure = null;
+		try {
+			for (int modifier : modifierCodes) {
+				int nextMeta = meta | metaFor(modifier);
+				inject(automation, KeyEvent.ACTION_DOWN, modifier, nextMeta);
+				meta = nextMeta;
+				pressed++;
+			}
+			inject(automation, KeyEvent.ACTION_DOWN, code, meta);
+			inject(automation, KeyEvent.ACTION_UP, code, meta);
+		} catch (Exception e) {
+			failure = e;
+		} finally {
+			// A failed paste can leave Flutter treating subsequent text as Ctrl shortcuts.
+			// Release every modifier that went down, preserving the first error.
+			for (int i = pressed - 1; i >= 0; i--) {
+				meta &= ~metaFor(modifierCodes[i]);
+				try {
+					inject(automation, KeyEvent.ACTION_UP, modifierCodes[i], meta);
+				} catch (Exception e) {
+					if (failure == null) failure = e;
+					else failure.addSuppressed(e);
+				}
+			}
 		}
-		inject(automation, KeyEvent.ACTION_DOWN, code, meta);
-		inject(automation, KeyEvent.ACTION_UP, code, meta);
-		for (int i = count - 1; i >= 0; i--) {
-			meta &= ~metaFor(modifierCodes[i]);
-			inject(automation, KeyEvent.ACTION_UP, modifierCodes[i], meta);
-		}
+		if (failure != null) throw failure;
 		return ok();
 	}
 
