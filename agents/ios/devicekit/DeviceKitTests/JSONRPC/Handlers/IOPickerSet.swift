@@ -5,6 +5,10 @@ private enum Constants {
     /// how long to wait at most for a picker that is still sliding in to stop
     static let settleTimeout: TimeInterval = 2
     static let settleInterval: UInt64 = 50_000_000
+    /// how long to wait at most for the app to be idle before the turn, part of
+    /// `settleTimeout`. A picker slid in within about 0.35 s on a simulator. The rest of
+    /// `settleTimeout` is left for the frame check, for an app whose animations never end
+    static let idleTimeout: TimeInterval = 0.5
     /// how long to wait at most for a turned wheel to stop on a row
     static let stopTimeout: TimeInterval = 3
     /// how long the value must stay the same before the wheel counts as stopped
@@ -95,16 +99,17 @@ struct IOPickerSetMethodHandler: RPCMethodHandler {
     /// wheel was at the same place in the next look in 60 of 60 turns, and the wait costs
     /// nothing when the picker is open already, as after a `device.dump.ui`, which waits too.
     ///
-    /// When the wait cannot tell or no wheel contains the point, the wheel is looked up
-    /// again until one contains the point and its frame is the same twice in a row, within
-    /// what is left of `Constants.settleTimeout`. A wheel that is still moving then is used
-    /// as it is.
+    /// The wait takes at most `Constants.idleTimeout`. When it cannot tell, the time is up
+    /// (an app with an animation that never ends) or no wheel contains the point, the wheel
+    /// is looked up again until one contains the point and its frame is the same twice in a
+    /// row, within what is left of `Constants.settleTimeout`. A wheel that is still moving
+    /// then is used as it is.
     private static func settledWheel(
         at point: CGPoint,
         in app: XCUIApplication
     ) async -> (wheel: XCUIElement?, count: Int) {
         let deadline = Date().addingTimeInterval(Constants.settleTimeout)
-        if await RunningApp.waitForAnimationsToEnd(of: app, timeout: Constants.settleTimeout) {
+        if await RunningApp.waitForAnimationsToEnd(of: app, timeout: Constants.idleTimeout) {
             let wheels = app.pickerWheels.allElementsBoundByIndex
             if let wheel = wheels.first(where: { $0.frame.contains(point) }) {
                 return (wheel, wheels.count)
