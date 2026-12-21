@@ -63,6 +63,45 @@ com.example/.Outer$Inner`,
 	}
 }
 
+func TestResolveLauncherActivity(t *testing.T) {
+	const pkg = "com.example"
+	const chooser = "priority=0 preferredOrder=0 match=0x0 specificIndex=-1 isDefault=false\r\nandroid/com.android.internal.app.ResolverActivity\r\n"
+	const query = "cmd package query-activities --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.example"
+	tests := []struct {
+		name, resolved, activities, want string
+	}{
+		{"keeps the preferred activity", "com.example/.Preferred", "", "com.example/.Preferred"},
+		{"picks the first launcher in package manager order", chooser, "com.example/.Home$Alias\r\ncom.example/.Second\r\n", "com.example/.Home$Alias"},
+		{"no activity after resolution", chooser, "No activities found", ""},
+		{"rejects a different package", chooser, "com.example.other/.Main", ""},
+		{"no launcher", "No activity found", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			queried := false
+			shell := func(args ...string) ([]byte, error) {
+				switch strings.Join(args, " ") {
+				case "cmd package resolve-activity --brief com.example":
+					return []byte(tt.resolved), nil
+				case query:
+					queried = true
+					return []byte(tt.activities), nil
+				default:
+					t.Fatalf("unexpected command: %q", args)
+					return nil, nil
+				}
+			}
+			got, err := resolveLauncherActivity(pkg, shell)
+			if got != tt.want || (err != nil) != (tt.want == "") {
+				t.Fatalf("got %q, %v, want %q", got, err, tt.want)
+			}
+			if queried != (tt.activities != "") {
+				t.Fatalf("queried activities: %v", queried)
+			}
+		})
+	}
+}
+
 func Test_buildLaunchComponent(t *testing.T) {
 	tests := []struct {
 		name     string

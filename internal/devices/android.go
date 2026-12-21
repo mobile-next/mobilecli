@@ -464,9 +464,8 @@ func buildLaunchComponent(bundleID, activity string) (string, error) {
 	return bundleID + "/" + activity, nil
 }
 
-// parseResolveActivityOutput extracts the "pkg/activity" component from the
-// output of `cmd package resolve-activity --brief <pkg>`. Returns "" if no
-// launcher activity is present (e.g. unknown package, or output is "{}").
+// parseResolveActivityOutput returns the first component in resolve-activity
+// or query-activities output, or "" if no activity was found.
 func parseResolveActivityOutput(output string) string {
 	for _, line := range strings.Split(output, "\n") {
 		line = strings.TrimSpace(line)
@@ -477,13 +476,23 @@ func parseResolveActivityOutput(output string) string {
 	return ""
 }
 
-func (d *AndroidDevice) resolveLauncherActivity(bundleID string) (string, error) {
-	output, err := d.runAdbShell("cmd", "package", "resolve-activity", "--brief", bundleID)
+func resolveLauncherActivity(bundleID string, shell func(...string) ([]byte, error)) (string, error) {
+	output, err := shell("cmd", "package", "resolve-activity", "--brief", bundleID)
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve launcher activity for %s: %w\nOutput: %s", bundleID, err, string(output))
 	}
 	component := parseResolveActivityOutput(string(output))
-	if component == "" {
+	// With equally ranked launchers Android may resolve to the system chooser.
+	// Keep a preferred activity, but never start another package's resolver.
+	if component != "" && !strings.HasPrefix(component, bundleID+"/") {
+		output, err = shell("cmd", "package", "query-activities", "--components",
+			"-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", bundleID)
+		if err != nil {
+			return "", fmt.Errorf("failed to query launcher activities for %s: %w\nOutput: %s", bundleID, err, string(output))
+		}
+		component = parseResolveActivityOutput(string(output))
+	}
+	if !strings.HasPrefix(component, bundleID+"/") {
 		return "", fmt.Errorf("no launcher activity found for %s (is it installed?)", bundleID)
 	}
 	return component, nil
@@ -515,7 +524,7 @@ func (d *AndroidDevice) LaunchApp(bundleID string, opts LaunchOptions) error {
 	if opts.Activity != "" {
 		component, err = buildLaunchComponent(bundleID, opts.Activity)
 	} else {
-		component, err = d.resolveLauncherActivity(bundleID)
+		component, err = resolveLauncherActivity(bundleID, d.runAdbShell)
 	}
 	if err != nil {
 		return err
