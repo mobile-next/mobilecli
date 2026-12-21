@@ -36,7 +36,16 @@ type ScreenElement struct {
 	Selected    *bool               `json:"selected,omitempty"`  // only set when true
 	Clickable   *bool               `json:"clickable,omitempty"` // android only: only set when true
 	PaneTitle   *string             `json:"paneTitle,omitempty"` // android only: a window-like region's title, e.g. "Dialog"
-	Children    []ScreenElement     `json:"children,omitempty"`
+	// android only, as the accessibility node reports them: the booleans are only set
+	// when true, visible only when false (the node is not visible to the user)
+	Checkable     *bool           `json:"checkable,omitempty"`
+	Focusable     *bool           `json:"focusable,omitempty"`
+	LongClickable *bool           `json:"longClickable,omitempty"`
+	Password      *bool           `json:"password,omitempty"`
+	Scrollable    *bool           `json:"scrollable,omitempty"`
+	Visible       *bool           `json:"visible,omitempty"`
+	Package       *string         `json:"package,omitempty"` // android only: the package the node belongs to
+	Children      []ScreenElement `json:"children,omitempty"`
 }
 
 // AttachRefs assigns each element a ref ("@e1".."@eN") in depth-first pre-order,
