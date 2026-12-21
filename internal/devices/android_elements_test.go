@@ -1013,3 +1013,25 @@ func TestUiNodeKeepsNodePropertiesInRawFormat(t *testing.T) {
 		}
 	}
 }
+
+func TestUiNodeWithoutVisibleLeavesItOutOfRawFormat(t *testing.T) {
+	for payload, want := range map[string]bool{
+		`{"class":"android.widget.EditText"}`:                 false,
+		`{"class":"android.widget.EditText","visible":false}`: true,
+	} {
+		var node uiNode
+		if err := json.Unmarshal([]byte(payload), &node); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		raw, err := json.Marshal(node)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if strings.Contains(string(raw), `"visible":null`) {
+			t.Errorf("visible is null in %s", raw)
+		}
+		if got := strings.Contains(string(raw), `"visible":false`); got != want {
+			t.Errorf("%s: \"visible\":false in the output is %v, want %v: %s", payload, got, want, raw)
+		}
+	}
+}

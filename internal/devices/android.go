@@ -1916,7 +1916,7 @@ type uiNode struct {
 	Scrollable    bool   `json:"scrollable"`
 	Package       string `json:"package"`
 	// a pointer, so that a node without it is not taken as hidden
-	Visible  *bool    `json:"visible"`
+	Visible  *bool    `json:"visible,omitempty"`
 	Rect     uiRect   `json:"rect"`
 	Children []uiNode `json:"children"`
 	// a slider, progress bar or rating bar's RangeInfo
