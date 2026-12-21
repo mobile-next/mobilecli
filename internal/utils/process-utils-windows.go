@@ -3,8 +3,8 @@
 package utils
 
 import (
-	"os"
 	"os/exec"
+	"syscall"
 )
 
 // ConfigureDetachedProcAttr is a no-op on Windows since process groups
@@ -18,11 +18,13 @@ func ProcessExists(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	// on Windows FindProcess opens a handle and fails when the pid is gone
-	p, err := os.FindProcess(pid)
+	// Another process can still hold a handle after exit, keeping the PID
+	// valid. A terminated process is signaled even while that handle is open.
+	h, err := syscall.OpenProcess(syscall.SYNCHRONIZE, false, uint32(pid))
 	if err != nil {
 		return false
 	}
-	_ = p.Release()
-	return true
+	defer syscall.CloseHandle(h)
+	status, err := syscall.WaitForSingleObject(h, 0)
+	return err == nil && status == syscall.WAIT_TIMEOUT
 }
