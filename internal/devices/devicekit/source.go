@@ -88,18 +88,18 @@ func filterSourceElements(source sourceTreeElement) []types.ScreenElement {
 	// strip XCUIElementType prefix if present
 	elementType := strings.TrimPrefix(source.Type, "XCUIElementType")
 
-	isLabeledLeaf := elementType == elementTypeOther && hasText(source.Label) &&
+	isTextLeaf := elementType == elementTypeOther && (hasText(source.Label) || hasText(source.Value)) &&
 		len(childElements) == 0 && !isScrollBar(source)
 
 	// elements explicitly tagged with accessibilityIdentifier are always
 	// included, regardless of type, see https://github.com/mobile-next/mobilecli/issues/341
-	typeAccepted := slices.Contains(acceptedSourceTypes, elementType) || hasText(source.RawIdentifier) || isLabeledLeaf
+	typeAccepted := slices.Contains(acceptedSourceTypes, elementType) || hasText(source.RawIdentifier) || isTextLeaf
 
 	if !typeAccepted || !isVisible(source.Rect) {
 		return childElements
 	}
 
-	hasIdentifier := hasText(source.Label) || hasText(source.Name) || hasText(source.RawIdentifier) || hasText(source.PlaceholderValue)
+	hasIdentifier := hasText(source.Label) || hasText(source.Name) || hasText(source.RawIdentifier) || hasText(source.PlaceholderValue) || hasText(source.Value)
 	alwaysInclude := slices.Contains(alwaysIncludedSourceTypes, elementType)
 	if !hasIdentifier && !alwaysInclude {
 		return childElements

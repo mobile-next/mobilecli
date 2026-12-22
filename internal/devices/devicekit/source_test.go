@@ -353,8 +353,8 @@ func withValue(element sourceTreeElement, value string) sourceTreeElement {
 	return element
 }
 
-func unlabeledOther() sourceTreeElement {
-	return sourceTreeElement{Type: "XCUIElementTypeOther", Rect: visibleRect(20, 80, 30, 30)}
+func unlabeledOther(children ...sourceTreeElement) sourceTreeElement {
+	return sourceTreeElement{Type: "XCUIElementTypeOther", Rect: visibleRect(20, 80, 30, 30), Children: children}
 }
 
 func outsideTheScreen(element sourceTreeElement) sourceTreeElement {
@@ -379,6 +379,49 @@ func TestFilterSourceElementsIncludesOtherThatHasOnlyALabel(t *testing.T) {
 
 			if len(output) != 1 || output[0].Type != "Other" || elementLabel(output[0]) != "9:00 AM" {
 				t.Fatalf("expected only the labeled Other, got %+v", output)
+			}
+		})
+	}
+}
+
+func TestFilterSourceElementsIncludesElementsThatHaveOnlyAValue(t *testing.T) {
+	progress := sourceTreeElement{Type: "XCUIElementTypeProgressIndicator", Rect: visibleRect(20, 80, 300, 4)}
+	cases := []struct {
+		name     string
+		tree     sourceTreeElement
+		wantType string
+		want     string
+	}{
+		{name: "an Other", tree: withValue(unlabeledOther(), "3 items"), wantType: "Other", want: "3 items"},
+		{name: "a progress bar", tree: withValue(progress, "30%"), wantType: "ProgressIndicator", want: "30%"},
+		{name: "a wrapper with the same value", tree: withValue(unlabeledOther(withValue(unlabeledOther(), "3 items")), "3 items"), wantType: "Other", want: "3 items"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			output := filterSourceElements(tc.tree)
+
+			if len(output) != 1 || output[0].Type != tc.wantType || output[0].Value == nil || *output[0].Value != tc.want || output[0].Children != nil {
+				t.Fatalf("expected only the %s with value %q, got %+v", tc.wantType, tc.want, output)
+			}
+		})
+	}
+}
+
+func TestFilterSourceElementsRejectsUnlabeledElementsWithoutAUsefulValue(t *testing.T) {
+	cases := []struct {
+		name string
+		tree sourceTreeElement
+	}{
+		{name: "an empty value", tree: withValue(unlabeledOther(), "")},
+		{name: "a progress bar with an empty value", tree: withValue(sourceTreeElement{Type: "XCUIElementTypeProgressIndicator", Rect: visibleRect(20, 80, 300, 4)}, "")},
+		{name: "a scroll bar", tree: withValue(unlabeledOther(unlabeledOther()), "50%")},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if output := filterSourceElements(tc.tree); len(output) != 0 {
+				t.Fatalf("expected nothing, got %+v", output)
 			}
 		})
 	}
@@ -429,8 +472,6 @@ func TestFilterSourceElementsRejectsScrollBarsInEveryRegion(t *testing.T) {
 
 func TestFilterSourceElementsIncludesLabeledOtherWithAPercentage(t *testing.T) {
 	image := sourceTreeElement{Type: "XCUIElementTypeImage", Rect: visibleRect(20, 80, 30, 30)}
-	wrapper := unlabeledOther()
-	wrapper.Children = []sourceTreeElement{unlabeledOther()}
 	identified := outsideTheScreen(unlabeledOther())
 	identified.RawIdentifier = strPtr("fill")
 	cases := []struct {
@@ -440,9 +481,9 @@ func TestFilterSourceElementsIncludesLabeledOtherWithAPercentage(t *testing.T) {
 		{name: "without children"},
 		{name: "with two children", children: []sourceTreeElement{unlabeledOther(), unlabeledOther()}},
 		{name: "with an image", children: []sourceTreeElement{image}},
-		{name: "with a nested child", children: []sourceTreeElement{wrapper}},
+		{name: "with a nested child", children: []sourceTreeElement{unlabeledOther(unlabeledOther())}},
 		{name: "with a labeled child outside the screen", children: []sourceTreeElement{outsideTheScreen(labeledOther("Done"))}},
-		{name: "with a child that has only a value", children: []sourceTreeElement{withValue(unlabeledOther(), "1")}},
+		{name: "with a child outside the screen that has only a value", children: []sourceTreeElement{outsideTheScreen(withValue(unlabeledOther(), "1"))}},
 		{name: "with an identified child outside the screen", children: []sourceTreeElement{identified}},
 	}
 
