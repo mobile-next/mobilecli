@@ -24,7 +24,7 @@ platform-specific part is getting the VM service URI (port + auth token).
 | Platform | Flutter detection | VM service URI | Reaching it |
 |---|---|---|---|
 | Android | app is debuggable and the injected agent finds `FlutterJNI` | agent calls `FlutterJNI.getVMServiceUri()` in-process | `adb forward` to the device port |
-| iOS simulator | app bundle contains `Frameworks/Flutter.framework` | mDNS `_dartVmService._tcp` (what `flutter attach` uses); simulator log as fallback | direct, the app runs on the Mac's loopback |
+| iOS simulator | app bundle contains `Frameworks/Flutter.framework` | mDNS `_dartVmService._tcp` (what `flutter attach` uses), only the service the foreground app's process listens on; that process's lines in the simulator log as fallback | direct, the app runs on the Mac's loopback; through `flutter run`'s DDS while it is attached |
 | iOS device | app's Info.plist advertises `_dartVmService._tcp` (Flutter adds it to debug/profile builds) | mDNS `_dartVmService._tcp`, which also reaches the Mac over the USB link; the injected agent reading `engine.publisher.url` is the fallback | port forward over the go-ios tunnel |
 
 On a real iOS device nothing is attached to the app unless mDNS finds no VM
@@ -63,7 +63,7 @@ Look for one of these lines:
 ```
 flutter: render-tree dump produced 42 elements in 1.2s     # VM service path used
 flutter: vmServiceUri for com.example.app: not a flutter app  # not Flutter, a11y dump used
-flutter: no Dart VM service URI found for ... (release build, ...)  # sim: release build
+flutter: no Dart VM service of ... could be confirmed on this simulator (release build, ...)  # sim: a11y dump used
 flutter: render-tree dump failed, falling back: ...        # VM path broke, a11y dump used
 ```
 
