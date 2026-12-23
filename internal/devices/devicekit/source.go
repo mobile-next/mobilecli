@@ -30,6 +30,7 @@ type sourceTreeElement struct {
 	HasFocus         *bool                 `json:"hasFocus"`
 	Rect             sourceTreeElementRect `json:"rect"`
 	Children         []sourceTreeElement   `json:"children"`
+	Visible          *bool                 `json:"-"`
 }
 
 func isVisible(rect sourceTreeElementRect) bool {
@@ -97,6 +98,7 @@ func filterSourceElements(source sourceTreeElement) []types.ScreenElement {
 		Enabled:     source.Enabled,
 		Selected:    source.Selected,
 		Focused:     source.HasFocus,
+		Visible:     source.Visible,
 		Rect: types.ScreenElementRect{
 			X:      int(source.Rect.X),
 			Y:      int(source.Rect.Y),
@@ -124,6 +126,38 @@ func filterSourceElements(source sourceTreeElement) []types.ScreenElement {
 	}
 
 	return []types.ScreenElement{element}
+}
+
+func hasSize(rect sourceTreeElementRect) bool {
+	return rect.Width > 0 && rect.Height > 0
+}
+
+func overlaps(a, b sourceTreeElementRect) bool {
+	return a.X < b.X+b.Width && b.X < a.X+a.Width &&
+		a.Y < b.Y+b.Height && b.Y < a.Y+a.Height
+}
+
+// markOffscreen sets Visible to false on every element completely outside both
+// the nearest app and the nearest window above it. The app alone is not enough:
+// springboard's frame keeps the cover display's size on an unfolded foldable.
+func markOffscreen(element *sourceTreeElement, app, window sourceTreeElementRect) {
+	switch strings.TrimPrefix(element.Type, "XCUIElementType") {
+	case "Application":
+		app, window = element.Rect, sourceTreeElementRect{}
+	case "Window":
+		window = element.Rect
+	}
+
+	isInApp := hasSize(app) && overlaps(element.Rect, app)
+	isInWindow := hasSize(window) && overlaps(element.Rect, window)
+	if (hasSize(app) || hasSize(window)) && !isInApp && !isInWindow {
+		visible := false
+		element.Visible = &visible
+	}
+
+	for i := range element.Children {
+		markOffscreen(&element.Children[i], app, window)
+	}
 }
 
 // SourceOptions selects what the agent puts in a ui dump.
@@ -173,6 +207,7 @@ func (c *DeviceKitClient) GetSourceElements(opts SourceOptions) ([]types.ScreenE
 	elapsed := time.Since(startTime)
 	utils.Verbose("GetSourceElements took %.2f seconds", elapsed.Seconds())
 
+	markOffscreen(&sourceTree, sourceTreeElementRect{}, sourceTreeElementRect{})
 	elements := filterSourceElements(sourceTree)
 	return elements, nil
 }
