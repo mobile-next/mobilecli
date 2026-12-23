@@ -14,6 +14,7 @@ private struct ResolvedKeyCombo {
     let key: String
     let flags: XCUIElement.KeyModifierFlags
     let preferTypeText: Bool
+    var joinsText = false
 }
 
 private let modifierFlagsByName: [String: XCUIElement.KeyModifierFlags] = [
@@ -61,6 +62,16 @@ private let typeTextKeyNames: Set<String> = [
     "tab", "space", "escape",
 ]
 
+// Keys without a modifier that only edit the text where the cursor is. A run of
+// them, and of literal characters, is typed in one typeText call: every typeText
+// call costs one XCTest event (about 0.3 s), but inside one call the keys are
+// still pressed one by one. Return, enter, tab and escape keep an event of their
+// own: they can submit a form or move the focus, and the next key has to wait
+// until the app has handled that.
+private let joinedTextKeyNames: Set<String> = [
+    "backspace", "delete", "space",
+]
+
 @MainActor
 struct IOKeysMethodHandler: RPCMethodHandler {
     static let methodName = "device.io.keys"
@@ -86,7 +97,8 @@ struct IOKeysMethodHandler: RPCMethodHandler {
             return ResolvedKeyCombo(
                 key: resolved.value,
                 flags: try resolveModifiers(combo.modifiers),
-                preferTypeText: resolved.preferTypeText
+                preferTypeText: resolved.preferTypeText,
+                joinsText: resolved.joinsText
             )
         }
 
@@ -94,7 +106,16 @@ struct IOKeysMethodHandler: RPCMethodHandler {
         logger.info("[Start] Typing \(request.keys.count) keys")
 
         let app = RunningApp.getForegroundApp() ?? XCUIApplication(bundleIdentifier: RunningApp.springboardBundleId)
+        var joinedText = ""
         for combo in resolvedCombos {
+            if combo.flags.isEmpty && combo.joinsText {
+                joinedText += combo.key
+                continue
+            }
+            if !joinedText.isEmpty {
+                app.typeText(joinedText)
+                joinedText = ""
+            }
             // typeKey delivers modifier combos and navigation/function keys;
             // typeText handles literal characters and control-character keys,
             // which typeKey does not deliver reliably without a modifier.
@@ -106,23 +127,26 @@ struct IOKeysMethodHandler: RPCMethodHandler {
                 app.typeKey(combo.key, modifierFlags: combo.flags)
             }
         }
+        if !joinedText.isEmpty {
+            app.typeText(joinedText)
+        }
 
         let duration = Date().timeIntervalSince(start)
         logger.info("[Done] Typing keys took \(duration)")
         return .object(["success": .bool(true)])
     }
 
-    private func resolveKey(_ key: String) throws -> (value: String, preferTypeText: Bool) {
+    private func resolveKey(_ key: String) throws -> (value: String, preferTypeText: Bool, joinsText: Bool) {
         let lowered = key.lowercased()
         if let namedKey = keyboardKeysByName[lowered] {
-            return (namedKey.rawValue, typeTextKeyNames.contains(lowered))
+            return (namedKey.rawValue, typeTextKeyNames.contains(lowered), joinedTextKeyNames.contains(lowered))
         }
 
         guard key.count == 1 else {
             throw RPCMethodError.invalidParams("Unsupported key: \(key)")
         }
 
-        return (key, true)
+        return (key, true, true)
     }
 
     private func resolveModifiers(_ modifiers: [String]) throws -> XCUIElement.KeyModifierFlags {
