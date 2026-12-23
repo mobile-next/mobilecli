@@ -32,6 +32,7 @@ type ScreenElement struct {
 	Range       *ScreenElementRange `json:"range,omitempty"`     // android only: slider, progress bar, rating bar
 	Focused     *bool               `json:"focused,omitempty"`   // android tv, and ios when hasFocus is reported
 	Enabled     *bool               `json:"enabled,omitempty"`   // only set when false
+	Visible     *bool               `json:"visible,omitempty"`   // ios only: only set when false, for an element completely outside its app and window
 	Checked     *bool               `json:"checked,omitempty"`   // only set when true
 	Selected    *bool               `json:"selected,omitempty"`  // only set when true
 	Clickable   *bool               `json:"clickable,omitempty"` // android only: only set when true
