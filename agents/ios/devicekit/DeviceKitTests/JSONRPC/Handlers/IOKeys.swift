@@ -14,6 +14,7 @@ private struct ResolvedKeyCombo {
     let key: String
     let flags: XCUIElement.KeyModifierFlags
     let preferTypeText: Bool
+    var hidUsage: UInt32?
 }
 
 private let modifierFlagsByName: [String: XCUIElement.KeyModifierFlags] = [
@@ -46,18 +47,23 @@ private let keyboardKeysByName: [String: XCUIKeyboardKey] = [
     "f9": .F9, "f10": .F10, "f11": .F11, "f12": .F12,
 ]
 
-// HID "Keyboard Clear" (page 0x07, usage 0x9C) wipes the focused text field in one event.
-// Sent as a device event, not through typeKey, which has no key for it.
-private let hidClearKeyName = "clear"
+// Keys sent as a HID device event (page 0x07) when pressed without a modifier:
+// - "Keyboard Clear" (usage 0x9C) wipes the focused text field in one event;
+//   typeKey has no key for it.
+// - "Keyboard Delete Forward" (usage 0x4C): typeText and typeKey of
+//   XCUIKeyboardKey.forwardDelete ("\u{F728}") leave a text field unchanged.
 private let hidKeyboardPage: UInt32 = 0x07
-private let hidKeyboardClearUsage: UInt32 = 0x9C
+private let hidKeyboardUsagesByName: [String: UInt32] = [
+    "clear": 0x9C,
+    "forwarddelete": 0x4C,
+]
 
 // Named keys whose XCUIKeyboardKey rawValue is a real control character that
 // typeText delivers correctly without a modifier. Every other named key (arrows,
 // home/end, page nav, F-keys) carries a scalar that typeText would insert as a
 // literal glyph, so it must be sent through typeKey instead.
 private let typeTextKeyNames: Set<String> = [
-    "return", "enter", "backspace", "delete", "forwarddelete",
+    "return", "enter", "backspace", "delete",
     "tab", "space", "escape",
 ]
 
@@ -79,8 +85,8 @@ struct IOKeysMethodHandler: RPCMethodHandler {
         // resolve all combos upfront, so an invalid combo fails before any
         // key is pressed
         let resolvedCombos = try request.keys.map { combo -> ResolvedKeyCombo in
-            if combo.key.lowercased() == hidClearKeyName && combo.modifiers.isEmpty {
-                return ResolvedKeyCombo(key: hidClearKeyName, flags: [], preferTypeText: false)
+            if let usage = hidKeyboardUsagesByName[combo.key.lowercased()], combo.modifiers.isEmpty {
+                return ResolvedKeyCombo(key: combo.key.lowercased(), flags: [], preferTypeText: false, hidUsage: usage)
             }
             let resolved = try resolveKey(combo.key)
             return ResolvedKeyCombo(
@@ -98,8 +104,8 @@ struct IOKeysMethodHandler: RPCMethodHandler {
             // typeKey delivers modifier combos and navigation/function keys;
             // typeText handles literal characters and control-character keys,
             // which typeKey does not deliver reliably without a modifier.
-            if combo.key == hidClearKeyName {
-                try sendHIDEvent(page: hidKeyboardPage, usage: hidKeyboardClearUsage)
+            if let usage = combo.hidUsage {
+                try sendHIDEvent(page: hidKeyboardPage, usage: usage)
             } else if combo.flags.isEmpty && combo.preferTypeText {
                 app.typeText(combo.key)
             } else {
