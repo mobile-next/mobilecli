@@ -66,6 +66,9 @@ func TestScrollUntilOptionsTurnAwayWhatTheDeviceCannotUse(t *testing.T) {
 		"area over int32": func(r *ScrollUntilRequest) {
 			r.Area = &types.ScreenElementRect{Width: 100, Height: math.MaxInt32 + 1}
 		},
+		"area wider than int32": func(r *ScrollUntilRequest) {
+			r.Area = &types.ScreenElementRect{X: -1_500_000_000, Width: 3_000_000_400, Height: 800}
+		},
 		"area that ends past int32": func(r *ScrollUntilRequest) {
 			r.Area = &types.ScreenElementRect{X: math.MaxInt32 - 10, Width: 100, Height: 100}
 		},
