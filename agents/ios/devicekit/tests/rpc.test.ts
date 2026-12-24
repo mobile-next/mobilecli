@@ -1,3 +1,6 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { machine } from "node:os";
 import {
   test,
   expect,
@@ -10,6 +13,8 @@ const BASE_URL = "http://localhost:12004";
 
 // rotates with the device, which the home screen of an iphone does not
 const SAFARI_BUNDLE_ID = "com.apple.mobilesafari";
+
+const COPY_APP_BUNDLE_ID = "com.mobilenext.copyapp";
 
 type RpcError = { code: number; message?: string };
 type RpcResponse = {
@@ -95,6 +100,37 @@ async function showSafariInLandscape(request: APIRequestContext): Promise<void> 
 async function returnToPortraitHomeScreen(request: APIRequestContext): Promise<void> {
   returnsResult(await rpc(request, "device.io.orientation.set", { orientation: "PORTRAIT" }));
   returnsResult(await rpc(request, "device.io.button", { button: "home" }));
+}
+
+function iosMajorVersion(udid: string): number {
+  const json = execFileSync("xcrun", ["simctl", "list", "devices", "booted", "-j"], { encoding: "utf8" });
+  const devices = JSON.parse(json).devices as Record<string, { udid: string }[]>;
+  const runtime = Object.keys(devices).find((key) => devices[key].some((device) => device.udid === udid))!;
+  return Number(runtime.match(/iOS-(\d+)/)![1]);
+}
+
+function installCopyApp(udid: string, appPath: string, text: string): void {
+  mkdirSync(appPath, { recursive: true });
+  writeFileSync(
+    `${appPath}/Info.plist`,
+    `<plist version="1.0"><dict>
+      <key>CFBundleIdentifier</key><string>${COPY_APP_BUNDLE_ID}</string>
+      <key>CFBundleExecutable</key><string>CopyApp</string>
+    </dict></plist>`,
+  );
+  const source = `
+    import SwiftUI
+    @main struct CopyApp: App {
+      init() { UIPasteboard.general.string = "${text}" }
+      var body: some Scene { WindowGroup { Text("copied") } }
+    }`;
+  const target = `${machine()}-apple-ios15.0-simulator`;
+  execFileSync(
+    "xcrun",
+    ["--sdk", "iphonesimulator", "swiftc", "-parse-as-library", "-target", target, "-o", `${appPath}/CopyApp`, "-"],
+    { input: source },
+  );
+  execFileSync("xcrun", ["simctl", "install", udid, appPath]);
 }
 
 // ---------------------------------------------------------------------------
@@ -585,6 +621,28 @@ test.describe("device.clipboard", () => {
   test("fails without text", async ({ request }) => {
     const error = returnsError(await rpc(request, "device.clipboard.set"));
     expect(error.code).toBeTruthy();
+  });
+
+  test("reads text copied by another app", async ({ request }, testInfo) => {
+    test.setTimeout(120_000);
+    const udid = process.env.DEVICEKIT_SIMULATOR_UDID!;
+    const text = `copied by another app ${Date.now()}`;
+    installCopyApp(udid, testInfo.outputPath("CopyApp.app"), text);
+
+    try {
+      returnsResult(await rpc(request, "device.apps.launch", { bundleId: COPY_APP_BUNDLE_ID }));
+      await sleep(1000);
+
+      const response = await rpc(request, "device.clipboard.get");
+      if (response.error && iosMajorVersion(udid) >= 27) {
+        // iOS 27 simulators refuse to show the alert, so the text can't be read
+        expect(response.error.message).toContain("iOS did not allow reading it");
+      } else {
+        expect(returnsResult(response).text).toBe(text);
+      }
+    } finally {
+      execFileSync("xcrun", ["simctl", "uninstall", udid, COPY_APP_BUNDLE_ID]);
+    }
   });
 });
 

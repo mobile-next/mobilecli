@@ -25,6 +25,8 @@ xcodebuild build-for-testing \
     -enableCodeCoverage YES \
     > /dev/null
 
+scripts/patch-runner.sh "$PRODUCTS"
+
 # Install host app + runner on the booted simulator
 echo "Installing apps on simulator $BOOTED..."
 xcrun simctl install "$BOOTED" "$PRODUCTS/${SCHEME}.app"
