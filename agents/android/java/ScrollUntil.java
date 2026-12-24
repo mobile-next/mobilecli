@@ -195,6 +195,7 @@ class ScrollUntil {
 	 *                 count. With -1 no scroll counts
 	 * @return true when a scroll event shows it moved a list
 	 */
+	@SuppressWarnings("deprecation") // recycle() is a no-op on API 33+, still frees pools below
 	private static boolean swipe(UiAutomation automation, int[] line, int windowId, int durationMs, int holdMs)
 			throws Exception {
 		final JSONArray actions = new JSONArray()
@@ -203,7 +204,7 @@ class ScrollUntil {
 				.put(new JSONObject().put("type", "release").put("duration", holdMs / 1000.0));
 		final Exception[] failure = {null};
 		try {
-			automation.executeAndWaitForEvent(() -> {
+			AccessibilityEvent scrolled = automation.executeAndWaitForEvent(() -> {
 				try {
 					Gestures.perform(automation, actions);
 				} catch (Exception e) {
@@ -211,6 +212,7 @@ class ScrollUntil {
 				}
 			}, event -> event.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED
 					&& windowId >= 0 && event.getWindowId() == windowId, SCROLL_EVENT_TIMEOUT_MS);
+			scrolled.recycle();
 		} catch (TimeoutException e) {
 			if (failure[0] != null) throw failure[0];
 			return false;
@@ -352,9 +354,12 @@ class ScrollUntil {
 		if (area == null) return null;
 		long x = area.getLong("x");
 		long y = area.getLong("y");
-		long right = x + area.getLong("width");
-		long bottom = y + area.getLong("height");
-		if (Math.min(x, y) < Integer.MIN_VALUE || Math.max(right, bottom) > Integer.MAX_VALUE) {
+		long width = area.getLong("width");
+		long height = area.getLong("height");
+		long right = x + width;
+		long bottom = y + height;
+		// Rect.width() and height() subtract in int, so the size has to fit too
+		if (Math.min(x, y) < Integer.MIN_VALUE || Math.max(Math.max(right, bottom), Math.max(width, height)) > Integer.MAX_VALUE) {
 			throw new RpcException(RpcException.INVALID_PARAMS, "area is outside the range of a screen");
 		}
 		return new Rect((int) x, (int) y, (int) right, (int) bottom);
