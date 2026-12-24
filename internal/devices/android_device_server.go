@@ -320,12 +320,18 @@ func embeddedDexSHA256() string {
 // resent: the server may still be running it, and repeating a tap or a line of
 // text is worse than reporting the timeout.
 func (d *AndroidDevice) serverRequest(method string, params any) (json.RawMessage, error) {
+	return d.serverRequestWithTimeout(method, params, defaultAgentTimeout)
+}
+
+// serverRequestWithTimeout is serverRequest for a method that may take longer
+// than the default timeout on the device.
+func (d *AndroidDevice) serverRequestWithTimeout(method string, params any, timeout time.Duration) (json.RawMessage, error) {
 	port, err := d.ensureDeviceServerReady()
 	if err != nil {
 		return nil, err
 	}
 
-	raw, err := agentRequest(port, method, params)
+	raw, err := agentRequestWithTimeout(port, method, params, timeout)
 	if !errors.Is(err, errAgentUnreachable) {
 		return raw, err
 	}
@@ -336,7 +342,7 @@ func (d *AndroidDevice) serverRequest(method string, params any) (json.RawMessag
 	if startErr != nil {
 		return nil, fmt.Errorf("%w (restart failed: %v)", err, startErr)
 	}
-	return agentRequest(port, method, params)
+	return agentRequestWithTimeout(port, method, params, timeout)
 }
 
 // foregroundPackage is the app in front, as the DeviceServer sees it.

@@ -52,6 +52,24 @@ class UiTreeSerializer {
 			}
 		}
 
+		List<AccessibilityNodeInfo> roots = collectRoots(automation, full);
+		try {
+			JSONArray array = new JSONArray();
+			for (AccessibilityNodeInfo root : roots) {
+				array.put(nodeToJson(root, 0));
+			}
+			return new JSONObject().put("hierarchy", array);
+		} finally {
+			for (AccessibilityNodeInfo root : roots) root.recycle();
+		}
+	}
+
+	/**
+	 * The roots of the windows a dump walks, from a fresh tree: without the soft
+	 * keyboard and the System UI beside an app, unless full. The caller recycles them.
+	 */
+	@SuppressWarnings("deprecation") // recycle() is a no-op on API 33+, still frees pools below
+	static List<AccessibilityNodeInfo> collectRoots(UiAutomation automation, boolean full) {
 		clearNodeCache(automation);
 
 		List<AccessibilityNodeInfo> roots = new ArrayList<>();
@@ -84,16 +102,12 @@ class UiTreeSerializer {
 			AccessibilityNodeInfo active = automation.getRootInActiveWindow();
 			if (active != null) roots.add(active);
 		}
+		return roots;
+	}
 
-		try {
-			JSONArray array = new JSONArray();
-			for (AccessibilityNodeInfo root : roots) {
-				array.put(nodeToJson(root, 0));
-			}
-			return new JSONObject().put("hierarchy", array);
-		} finally {
-			for (AccessibilityNodeInfo root : roots) root.recycle();
-		}
+	/** A child, read with the prefetch strategy where the platform lets us choose it. */
+	static AccessibilityNodeInfo getChild(AccessibilityNodeInfo node, int index) {
+		return canChoosePrefetch() ? node.getChild(index, PREFETCH_STRATEGY) : node.getChild(index);
 	}
 
 	/**

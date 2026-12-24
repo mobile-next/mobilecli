@@ -43,6 +43,8 @@ func rpcTimeout(method string, params json.RawMessage) time.Duration {
 		return 90 * time.Second
 	case "device.webview.waitForLoadState":
 		return daemon.DefaultCallTimeout + loadStateTimeout(params)
+	case "device.io.scrollUntil":
+		return daemon.DefaultCallTimeout + scrollUntilTimeout(params)
 	}
 	if strings.HasPrefix(method, "device.webview.") {
 		// the first call also injects the in-app agent
@@ -61,6 +63,20 @@ func loadStateTimeout(params json.RawMessage) time.Duration {
 		return defaultTimeout
 	}
 	return max(time.Duration(p.Timeout)*time.Millisecond, defaultTimeout)
+}
+
+// scrollUntilTimeout is how long scrollUntil may swipe on the device: what the caller
+// asks for, else the default, never more than the limit, and one swipe of the longest
+// kind on top.
+func scrollUntilTimeout(params json.RawMessage) time.Duration {
+	const defaultTimeout = 60 * time.Second
+	const lastStep = 30 * time.Second
+	var p IoScrollUntilParams
+	// invalid params are for the handler to report
+	if err := json.Unmarshal(params, &p); err != nil || p.Timeout <= 0 {
+		return defaultTimeout + lastStep
+	}
+	return time.Duration(min(p.Timeout, commands.MaxScrollUntilTimeoutMs))*time.Millisecond + lastStep
 }
 
 // writeDeadlineMargin is for starting the daemon before a forwarded call, and for

@@ -435,6 +435,24 @@ type IoSwipeParams struct {
 	Duration int    `json:"duration"`
 }
 
+// IoScrollUntilParams are the params of device.io.scrollUntil. MaxScrolls and
+// Percent are pointers, so a missing one takes the default and 0 is turned away
+// or kept as given.
+type IoScrollUntilParams struct {
+	DeviceID   string                   `json:"deviceId"`
+	Strategy   string                   `json:"strategy"`
+	Value      string                   `json:"value"`
+	Index      int                      `json:"index"`
+	Direction  string                   `json:"direction"`
+	MaxScrolls *int                     `json:"maxScrolls"`
+	Percent    *float64                 `json:"percent"`
+	Duration   int                      `json:"duration"`
+	Hold       int                      `json:"hold"`
+	Area       *types.ScreenElementRect `json:"area"`
+	StopAtEnd  bool                     `json:"stopAtEnd"`
+	Timeout    int                      `json:"timeout"`
+}
+
 // IoDragPointParams is one end of a drag: a ref, or both x and y. The
 // coordinates are pointers so a missing one is named instead of read as 0.
 type IoDragPointParams struct {
@@ -572,6 +590,35 @@ func handleIoSwipe(params json.RawMessage) (any, error) {
 
 	response := commands.SwipeCommand(req)
 	return okResult(response)
+}
+
+func handleIoScrollUntil(params json.RawMessage) (any, error) {
+	if len(params) == 0 {
+		return nil, fmt.Errorf("'params' is required with fields: deviceId, strategy, value")
+	}
+
+	var p IoScrollUntilParams
+	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, fmt.Errorf("invalid parameters: %w. Expected fields: deviceId, strategy, value", err)
+	}
+	if p.DeviceID == "" {
+		return nil, fmt.Errorf("'deviceId' is required")
+	}
+
+	return commandResult(commands.ScrollUntilCommand(commands.ScrollUntilRequest{
+		DeviceID:   p.DeviceID,
+		Strategy:   p.Strategy,
+		Value:      p.Value,
+		Index:      p.Index,
+		Direction:  p.Direction,
+		MaxScrolls: p.MaxScrolls,
+		Percent:    p.Percent,
+		Duration:   p.Duration,
+		Hold:       p.Hold,
+		Area:       p.Area,
+		StopAtEnd:  p.StopAtEnd,
+		Timeout:    p.Timeout,
+	}))
 }
 
 // dragPoint checks that one end of a drag names a place on the screen.
