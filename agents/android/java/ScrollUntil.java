@@ -180,7 +180,8 @@ class ScrollUntil {
 		}
 	}
 
-	// the id of the top window under the point, or -1 when no window has it
+	// the id of the top window under the point, or -1 when no window has it: a
+	// swipe there, such as over the keyboard, moves no list of the dump
 	private static int windowAt(Look look, int x, int y) {
 		for (Object[] window : look.windows) {
 			if (((Rect) window[1]).contains(x, y)) return (int) window[0];
@@ -191,7 +192,7 @@ class ScrollUntil {
 	/**
 	 * The swipe of device.io.swipe, and a hold before the lift if asked for.
 	 * @param windowId the window under the finger; a scroll elsewhere does not
-	 *                 count. -1 counts a scroll in any window
+	 *                 count. With -1 no scroll counts
 	 * @return true when a scroll event shows it moved a list
 	 */
 	private static boolean swipe(UiAutomation automation, int[] line, int windowId, int durationMs, int holdMs)
@@ -209,7 +210,7 @@ class ScrollUntil {
 					failure[0] = e;
 				}
 			}, event -> event.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED
-					&& (windowId < 0 || event.getWindowId() == windowId), SCROLL_EVENT_TIMEOUT_MS);
+					&& windowId >= 0 && event.getWindowId() == windowId, SCROLL_EVENT_TIMEOUT_MS);
 		} catch (TimeoutException e) {
 			if (failure[0] != null) throw failure[0];
 			return false;
@@ -349,9 +350,14 @@ class ScrollUntil {
 
 	private static Rect toRect(JSONObject area) throws Exception {
 		if (area == null) return null;
-		int x = area.getInt("x");
-		int y = area.getInt("y");
-		return new Rect(x, y, x + area.getInt("width"), y + area.getInt("height"));
+		long x = area.getLong("x");
+		long y = area.getLong("y");
+		long right = x + area.getLong("width");
+		long bottom = y + area.getLong("height");
+		if (Math.min(x, y) < Integer.MIN_VALUE || Math.max(right, bottom) > Integer.MAX_VALUE) {
+			throw new RpcException(RpcException.INVALID_PARAMS, "area is outside the range of a screen");
+		}
+		return new Rect((int) x, (int) y, (int) right, (int) bottom);
 	}
 
 	private static String str(CharSequence cs) {

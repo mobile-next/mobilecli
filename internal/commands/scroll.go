@@ -98,8 +98,8 @@ func scrollUntilOptions(req ScrollUntilRequest) (devices.ScrollUntilOptions, err
 		return opts, fmt.Errorf("'duration' plus 'hold' must be at most %d ms", MaxScrollUntilGestureMs)
 	case opts.Area != nil && (opts.Area.Width <= 0 || opts.Area.Height <= 0):
 		return opts, fmt.Errorf("'area' must have a width and a height")
-	case opts.Area != nil && !fitsInt32(opts.Area.X, opts.Area.Y, opts.Area.Width, opts.Area.Height):
-		return opts, fmt.Errorf("'area' must be at most %d on every side", math.MaxInt32)
+	case opts.Area != nil && !fitsInt32(opts.Area.X, opts.Area.Y, opts.Area.X+opts.Area.Width, opts.Area.Y+opts.Area.Height):
+		return opts, fmt.Errorf("'area' must end at most at %d", math.MaxInt32)
 	}
 	return opts, nil
 }

@@ -66,6 +66,9 @@ func TestScrollUntilOptionsTurnAwayWhatTheDeviceCannotUse(t *testing.T) {
 		"area over int32": func(r *ScrollUntilRequest) {
 			r.Area = &types.ScreenElementRect{Width: 100, Height: math.MaxInt32 + 1}
 		},
+		"area that ends past int32": func(r *ScrollUntilRequest) {
+			r.Area = &types.ScreenElementRect{X: math.MaxInt32 - 10, Width: 100, Height: 100}
+		},
 		"swipe over 30 s":          func(r *ScrollUntilRequest) { r.Duration = 30_001 },
 		"default swipe and a hold": func(r *ScrollUntilRequest) { r.Hold = 29_500 },
 	} {
