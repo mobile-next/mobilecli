@@ -2,6 +2,7 @@ package com.mobilenext.mobilecli;
 
 import android.app.UiAutomation;
 import android.graphics.Rect;
+import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.accessibility.AccessibilityEvent;
@@ -10,6 +11,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeoutException;
 
@@ -23,8 +25,8 @@ import java.util.concurrent.TimeoutException;
  *
  * The loop runs here, so a caller does not need a dump.ui and a swipe for every
  * step. A dump first waits for 500ms without any accessibility event; a look here
- * comes once no event came for SETTLE_MS. A swipe that brings no scroll event did
- * not move the list: it is at its end.
+ * comes once no event came for SETTLE_MS. A swipe that brings no scroll event from
+ * the window under the finger did not move the list: it is at its end.
  *
  * Two limits end the loop, also on a list that never ends: maxScrolls, and
  * timeout, which is checked before every swipe. Above MAX_SCROLLS and
@@ -42,7 +44,8 @@ import java.util.concurrent.TimeoutException;
  *   duration    of a swipe in ms, 1000 by default, as device.io.swipe
  *   hold        ms the finger stands still before it lifts, 0 by default. With
  *               about 200 it lifts without speed: the list does not fling on
- *               and moves as far as the finger did
+ *               and moves as far as the finger did. duration plus hold is at
+ *               most the limit of a gesture
  *   area        {x, y, width, height} to swipe in; by default the first
  *               android.widget.ScrollView that a dump lists
  *   stopAtEnd   stop once a swipe did not move the list, false by default
@@ -94,10 +97,13 @@ class ScrollUntil {
 
 	/** What one look at the screen found. */
 	private static class Look {
+		// the match at the index, kept only when it is visible
 		AccessibilityNodeInfo element;
 		boolean visible;
 		int matches;
 		Rect scrollArea;
+		// the windows, top first, as {id, bounds}
+		final List<Object[]> windows = new ArrayList<>();
 	}
 
 	static JSONObject run(UiAutomation automation, JSONObject p) throws Exception {
@@ -119,6 +125,10 @@ class ScrollUntil {
 		int durationMs = p.optInt("duration", DEFAULT_DURATION_MS);
 		if (durationMs <= 0) durationMs = DEFAULT_DURATION_MS;
 		int holdMs = Math.max(0, p.optInt("hold", 0));
+		if ((long) durationMs + holdMs > Gestures.MAX_GESTURE_MS) {
+			throw new RpcException(RpcException.INVALID_PARAMS, "a swipe is " + ((long) durationMs + holdMs)
+					+ "ms with its hold, the limit is " + Gestures.MAX_GESTURE_MS + "ms");
+		}
 		boolean stopAtEnd = p.optBoolean("stopAtEnd", false);
 		long timeoutMs = p.optLong("timeout", DEFAULT_TIMEOUT_MS);
 		if (timeoutMs <= 0) timeoutMs = DEFAULT_TIMEOUT_MS;
@@ -152,7 +162,8 @@ class ScrollUntil {
 			if (swipeArea == null) {
 				return result(false, scrolls, endReached, matches, null).put("noScrollArea", true);
 			}
-			if (!swipe(automation, swipeLine(swipeArea, direction, percent), durationMs, holdMs)) {
+			int[] line = swipeLine(swipeArea, direction, percent);
+			if (!swipe(automation, line, windowAt(look, line[0], line[1]), durationMs, holdMs)) {
 				endReached = true;
 			}
 		}
@@ -169,11 +180,22 @@ class ScrollUntil {
 		}
 	}
 
+	// the id of the top window under the point, or -1 when no window has it
+	private static int windowAt(Look look, int x, int y) {
+		for (Object[] window : look.windows) {
+			if (((Rect) window[1]).contains(x, y)) return (int) window[0];
+		}
+		return -1;
+	}
+
 	/**
 	 * The swipe of device.io.swipe, and a hold before the lift if asked for.
+	 * @param windowId the window under the finger; a scroll elsewhere does not
+	 *                 count. -1 counts a scroll in any window
 	 * @return true when a scroll event shows it moved a list
 	 */
-	private static boolean swipe(UiAutomation automation, int[] line, int durationMs, int holdMs) throws Exception {
+	private static boolean swipe(UiAutomation automation, int[] line, int windowId, int durationMs, int holdMs)
+			throws Exception {
 		final JSONArray actions = new JSONArray()
 				.put(new JSONObject().put("type", "press").put("x", line[0]).put("y", line[1]).put("duration", 0))
 				.put(new JSONObject().put("type", "move").put("x", line[2]).put("y", line[3]).put("duration", durationMs / 1000.0))
@@ -186,7 +208,8 @@ class ScrollUntil {
 				} catch (Exception e) {
 					failure[0] = e;
 				}
-			}, event -> event.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED, SCROLL_EVENT_TIMEOUT_MS);
+			}, event -> event.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED
+					&& (windowId < 0 || event.getWindowId() == windowId), SCROLL_EVENT_TIMEOUT_MS);
 		} catch (TimeoutException e) {
 			if (failure[0] != null) throw failure[0];
 			return false;
@@ -231,6 +254,9 @@ class ScrollUntil {
 		List<AccessibilityNodeInfo> roots = UiTreeSerializer.collectRoots(automation, false);
 		try {
 			for (AccessibilityNodeInfo root : roots) {
+				Rect bounds = new Rect();
+				root.getBoundsInScreen(bounds);
+				look.windows.add(new Object[]{root.getWindowId(), bounds});
 				visit(root, strategy, value, index, look);
 			}
 		} finally {
@@ -251,8 +277,8 @@ class ScrollUntil {
 			}
 			if (matches(node, strategy, value)) {
 				if (look.matches == index) {
-					look.element = AccessibilityNodeInfo.obtain(node);
 					look.visible = node.isVisibleToUser();
+					if (look.visible) look.element = AccessibilityNodeInfo.obtain(node);
 				}
 				look.matches++;
 			}
@@ -274,8 +300,13 @@ class ScrollUntil {
 		if (bounds.width() <= 0 || bounds.height() <= 0) return false;
 		boolean labeled = !str(node.getText()).isEmpty() || !str(node.getContentDescription()).isEmpty()
 				|| !str(node.getHintText()).isEmpty() || node.getViewIdResourceName() != null
-				|| !str(node.getPaneTitle()).isEmpty() || node.getRangeInfo() != null;
+				|| !paneTitle(node).isEmpty() || UiTreeSerializer.hasPosition(node.getRangeInfo());
 		return labeled || node.isClickable() || node.isCheckable() || "android.webkit.WebView".equals(str(node.getClassName()));
+	}
+
+	// getPaneTitle() came with API 28
+	private static String paneTitle(AccessibilityNodeInfo node) {
+		return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? str(node.getPaneTitle()) : "";
 	}
 
 	private static boolean matches(AccessibilityNodeInfo node, String strategy, String value) {

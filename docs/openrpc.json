@@ -741,7 +741,7 @@
         },
         {
           "name": "hold",
-          "description": "Milliseconds the finger stands still before it lifts, default 0. With about 200 the list does not fling on, and moves as far as the finger did",
+          "description": "Milliseconds the finger stands still before it lifts, default 0. With about 200 the list does not fling on, and moves as far as the finger did. duration plus hold is at most 30000",
           "required": false,
           "schema": {
             "type": "integer"
