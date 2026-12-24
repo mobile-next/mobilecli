@@ -1333,7 +1333,7 @@ func parseForegroundComponent(output string) (string, string, error) {
 		if len(parts) < 3 {
 			continue
 		}
-		focusPart := strings.TrimSuffix(parts[2], "}")
+		focusPart := strings.TrimRight(parts[2], "},")
 		// split into package name (before the '/') and activity (after)
 		if idx := strings.Index(focusPart, "/"); idx != -1 {
 			return focusPart[:idx], focusPart[idx+1:], nil

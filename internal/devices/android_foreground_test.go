@@ -17,6 +17,12 @@ func Test_parseForegroundComponent(t *testing.T) { //nolint:funlen
 			wantActivity: "com.example.app.MainActivity",
 		},
 		{
+			name:         "trailing comma after the closing brace is not part of the activity",
+			input:        "mCurrentFocus=Window{123 u0 com.example.app/com.example.app.SearchActivity},",
+			wantPackage:  "com.example.app",
+			wantActivity: "com.example.app.SearchActivity",
+		},
+		{
 			name: "multi display with a null before the focused one",
 			input: "  mCurrentFocus=null\n" +
 				"  mCurrentFocus=Window{d0ebdc2 u0 com.example.app/com.example.app.MainActivity}",
