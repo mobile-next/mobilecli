@@ -29,6 +29,7 @@ func GetMethodRegistry() map[string]HandlerFunc {
 		"device.io.keyboard.hide":               handleIoKeyboardHide,
 		"device.io.button":                      handleIoButton,
 		"device.io.swipe":                       handleIoSwipe,
+		"device.io.scrollUntil":                 handleIoScrollUntil,
 		"device.io.drag":                        handleIoDrag,
 		"device.io.pinch":                       handleIoPinch,
 		"device.clipboard.get":                  handleClipboardGet,
