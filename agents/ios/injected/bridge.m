@@ -230,9 +230,11 @@ static id jsonSafe(id value) {
         NSString *markOldPage =
             @"const to = new URL(url);"
             @"const isJump = to.href.includes('#') && to.href !== location.href && to.href.split('#')[0] === location.href.split('#')[0];"
-            @"if (to.protocol !== 'javascript:' && !isJump) { window.__mobilecliOldPage = true; }";
+            @"if (to.protocol !== 'javascript:' && !isJump) { window.__mobilecliOldPage = true; }"
+            // a reload under way goes on after a jump and still replaces the page
+            @"else if (!isLoading) { delete window.__mobilecliOldPage; }";
         [(WKWebView *)webView callAsyncJavaScript:markOldPage
-                                        arguments:@{@"url": url.absoluteString ?: urlStr}
+                                        arguments:@{@"url": url.absoluteString ?: urlStr, @"isLoading": @([(WKWebView *)webView isLoading])}
                                           inFrame:nil
                                    inContentWorld:[NSClassFromString(@"WKContentWorld") pageWorld]
                                 completionHandler:nil];
