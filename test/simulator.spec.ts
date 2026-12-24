@@ -682,6 +682,38 @@ test.describe('iOS Simulator Tests', () => {
 					}
 				});
 
+				test('should wait for the new page after going to the same url again, when it has a #fragment', async () => {
+					// answers only while this test awaits something: mobilecli() blocks the process they share
+					const server = createServer((_, response) => response.setHeader('Content-Type', 'text/html').end('<title>Fragment</title>'));
+					await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+					const pageUrl = `http://localhost:${(server.address() as AddressInfo).port}/`;
+
+					try {
+						webViewGoto(simulatorId, webViewId, `${pageUrl}#a`);
+						await eventually(() => webViewUrl(simulatorId, webViewId), `webview never navigated to ${pageUrl}#a`, 30000)
+							.toBe(`${pageUrl}#a`);
+						webViewWait(simulatorId, webViewId, 'load');
+						webViewEval(simulatorId, webViewId, '(() => { window.__isPageBefore = true; return true; })()');
+
+						// 500 ms is shorter than the second that wait gives a page it takes for an old one
+						webViewGoto(simulatorId, webViewId, `${pageUrl}#b|c`);
+						mobilecli(['webview', 'wait', webViewId, '--timeout', '500', '--device', simulatorId]);
+						await expectWebViewUrlToBecome(() => webViewUrl(simulatorId, webViewId), `${pageUrl}#b%7Cc`);
+						expect(webViewEval(simulatorId, webViewId, 'String(window.__isPageBefore)')).toBe('true');
+
+						webViewGoto(simulatorId, webViewId, `${pageUrl}#b|c`);
+						expect(webViewCommandError(simulatorId, ['wait', webViewId, '--timeout', '2000'])).toContain('timed out');
+						await eventually(() => webViewEval(simulatorId, webViewId, 'String(window.__isPageBefore)'), 'the page was never reloaded', 30000)
+							.toBe('undefined');
+					} finally {
+						server.closeAllConnections();
+						server.close();
+					}
+
+					webViewGoto(simulatorId, webViewId, WEBVIEW_DONE_URL);
+					webViewWait(simulatorId, webViewId, 'load');
+				});
+
 				// last in the group: the agent runs inside the app, so a crash here would
 				// take the webview down with it and fail every test placed after this one
 				test('should evaluate values json cannot represent without crashing the app', () => {
