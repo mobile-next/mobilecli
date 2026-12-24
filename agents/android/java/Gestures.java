@@ -38,7 +38,7 @@ public class Gestures {
 	// JsonRpcSocketServer serves one request at a time, and replay sleeps for
 	// the whole gesture, so an over-long one would stall every other call
 	// (screenshots included) until it ends. Nothing legitimate takes this long.
-	private static final long MAX_GESTURE_MS = 30_000;
+	static final long MAX_GESTURE_MS = 30_000;
 
 	private static final String TYPE_PRESS = "press";
 	private static final String TYPE_MOVE = "move";

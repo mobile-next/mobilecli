@@ -193,7 +193,7 @@ class UiTreeSerializer {
 
 	// An indeterminate progress bar has no position, and JSONObject.put throws on
 	// NaN or infinity, which would abort the whole dump.
-	private static boolean hasPosition(AccessibilityNodeInfo.RangeInfo range) {
+	static boolean hasPosition(AccessibilityNodeInfo.RangeInfo range) {
 		if (range == null || range.getType() == RANGE_TYPE_INDETERMINATE) {
 			return false;
 		}

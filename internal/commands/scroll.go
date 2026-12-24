@@ -2,6 +2,7 @@ package commands
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/mobile-next/mobilecli/internal/devices"
 	"github.com/mobile-next/mobilecli/internal/types"
@@ -17,6 +18,12 @@ const (
 	// call would keep every other one waiting. The DeviceServer has the same limits.
 	MaxScrollUntilScrolls   = 100
 	MaxScrollUntilTimeoutMs = 300_000
+
+	// MaxScrollUntilGestureMs is the longest swipe, duration plus hold, as the
+	// DeviceServer's limit on a gesture. A duration of 0 swipes in
+	// defaultScrollUntilSwipeMs, as on the device.
+	MaxScrollUntilGestureMs   = 30_000
+	defaultScrollUntilSwipeMs = 1_000
 )
 
 // ScrollUntilRequest is device.io.scrollUntil: swipe until an element is on
@@ -85,10 +92,36 @@ func scrollUntilOptions(req ScrollUntilRequest) (devices.ScrollUntilOptions, err
 		return opts, fmt.Errorf("'percent' must be more than 0 and at most 1")
 	case opts.Duration < 0 || opts.Hold < 0 || opts.Timeout < 0:
 		return opts, fmt.Errorf("'duration', 'hold' and 'timeout' must not be negative")
+	case !fitsInt32(opts.Index, opts.Duration, opts.Hold):
+		return opts, fmt.Errorf("'index', 'duration' and 'hold' must be at most %d", math.MaxInt32)
+	case scrollUntilSwipeMs(opts.Duration)+opts.Hold > MaxScrollUntilGestureMs:
+		return opts, fmt.Errorf("'duration' plus 'hold' must be at most %d ms", MaxScrollUntilGestureMs)
 	case opts.Area != nil && (opts.Area.Width <= 0 || opts.Area.Height <= 0):
 		return opts, fmt.Errorf("'area' must have a width and a height")
+	case opts.Area != nil && !fitsInt32(opts.Area.X, opts.Area.Y, opts.Area.Width, opts.Area.Height):
+		return opts, fmt.Errorf("'area' must be at most %d on every side", math.MaxInt32)
 	}
 	return opts, nil
+}
+
+// scrollUntilSwipeMs is the time of one swipe on the device: a duration of 0
+// takes its default.
+func scrollUntilSwipeMs(duration int) int {
+	if duration == 0 {
+		return defaultScrollUntilSwipeMs
+	}
+	return duration
+}
+
+// fitsInt32 reports whether every value fits the device's int, which keeps
+// only the low 32 bits of a larger number.
+func fitsInt32(values ...int) bool {
+	for _, v := range values {
+		if v > math.MaxInt32 || v < math.MinInt32 {
+			return false
+		}
+	}
+	return true
 }
 
 // ScrollUntilCommand swipes until an element is on the screen, on a device

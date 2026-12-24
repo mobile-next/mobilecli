@@ -1271,7 +1271,7 @@ Looks for an element and swipes when it is not on the screen, at most maxScrolls
 | `maxScrolls` | `integer` |  | The most swipes, default 10, at most 100. The swipes end here or at timeout, whichever comes first, also on a list that never ends |
 | `percent` | `number` |  | The part of the area to swipe over, through its middle, more than 0 and at most 1, default 0.95 |
 | `duration` | `integer` |  | Duration of a swipe in milliseconds, omitted applies the platform default |
-| `hold` | `integer` |  | Milliseconds the finger stands still before it lifts, default 0. With about 200 the list does not fling on, and moves as far as the finger did |
+| `hold` | `integer` |  | Milliseconds the finger stands still before it lifts, default 0. With about 200 the list does not fling on, and moves as far as the finger did. duration plus hold is at most 30000 |
 | `area` | [`Rect`](#rect) |  | Where to swipe, default the first android.widget.ScrollView on the screen |
 | `stopAtEnd` | `boolean` |  | Stop once a swipe did not move the list, default false |
 | `timeout` | `integer` |  | Milliseconds the swipes may take together, default 60000, at most 300000. Checked before every swipe |
