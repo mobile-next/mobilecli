@@ -85,6 +85,7 @@ function waitForServerHealthy(): void {
 function globalSetup(): void {
   const udid = findBootedSimulatorUdid();
   console.log(`[global-setup] using simulator ${udid}`);
+  process.env.DEVICEKIT_SIMULATOR_UDID = udid;
 
   killRunnerOnSimulator(udid);
   console.log(`[global-setup] launching ${RUNNER_BUNDLE_ID} on port ${PORT}`);
