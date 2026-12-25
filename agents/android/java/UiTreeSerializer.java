@@ -215,6 +215,25 @@ class UiTreeSerializer {
 
 	@SuppressWarnings("deprecation")
 	private static JSONObject nodeToJson(AccessibilityNodeInfo node, int index) throws Exception {
+		JSONObject obj = attributesToJson(node, index);
+		JSONArray children = new JSONArray();
+		for (int i = 0; i < node.getChildCount(); i++) {
+			AccessibilityNodeInfo child = canChoosePrefetch() ? node.getChild(i, PREFETCH_STRATEGY) : node.getChild(i);
+			if (child == null) continue;
+			try {
+				children.put(nodeToJson(child, i));
+			} finally {
+				child.recycle();
+			}
+		}
+		if (children.length() > 0) {
+			obj.put("children", children);
+		}
+		return obj;
+	}
+
+	// attributesToJson is one node as the dump lists it, without its children.
+	static JSONObject attributesToJson(AccessibilityNodeInfo node, int index) throws Exception {
 		Rect bounds = new Rect();
 		node.getBoundsInScreen(bounds);
 
@@ -263,20 +282,6 @@ class UiTreeSerializer {
 					.put("min", exact(range.getMin()))
 					.put("max", exact(range.getMax()))
 					.put("current", exact(range.getCurrent())));
-		}
-
-		JSONArray children = new JSONArray();
-		for (int i = 0; i < node.getChildCount(); i++) {
-			AccessibilityNodeInfo child = canChoosePrefetch() ? node.getChild(i, PREFETCH_STRATEGY) : node.getChild(i);
-			if (child == null) continue;
-			try {
-				children.put(nodeToJson(child, i));
-			} finally {
-				child.recycle();
-			}
-		}
-		if (children.length() > 0) {
-			obj.put("children", children);
 		}
 		return obj;
 	}

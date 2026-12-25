@@ -44,7 +44,7 @@ func (d *AndroidDevice) ScrollUntil(opts ScrollUntilOptions) (*ScrollUntilResult
 	timeout := time.Duration(opts.Timeout)*time.Millisecond +
 		time.Duration(max(opts.Duration, defaultSwipeDurationMs)+opts.Hold)*time.Millisecond +
 		scrollUntilStepMargin
-	raw, err := d.serverRequestWithTimeout("device.io.scrollUntil", scrollUntilParamsFrom(opts), timeout)
+	raw, err := d.serverRequestNotRepeated("device.io.scrollUntil", scrollUntilParamsFrom(opts), timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -84,18 +84,7 @@ func parseScrollUntilResponse(raw json.RawMessage) (*ScrollUntilResult, error) {
 		TimedOut:     response.TimedOut,
 	}
 	if node := response.Element; node != nil {
-		element := androidNodeAttrs{
-			class:       node.Class,
-			text:        node.Text,
-			contentDesc: node.ContentDesc,
-			resourceID:  node.ResourceID,
-			rect: types.ScreenElementRect{
-				X:      node.Rect.X,
-				Y:      node.Rect.Y,
-				Width:  node.Rect.Width,
-				Height: node.Rect.Height,
-			},
-		}.toScreenElement(nil)
+		element := uiNodeAttrs(*node).toScreenElement(nil)
 		result.Element = &element
 	}
 	return result, nil

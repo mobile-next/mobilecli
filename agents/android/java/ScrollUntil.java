@@ -335,16 +335,8 @@ class ScrollUntil {
 				.put("endReached", endReached)
 				.put("matches", matches);
 		if (element != null) {
-			Rect bounds = new Rect();
-			element.getBoundsInScreen(bounds);
-			result.put("element", new JSONObject()
-					.put("class", str(element.getClassName()))
-					.put("text", element.isShowingHintText() ? "" : str(element.getText()))
-					.put("content-desc", str(element.getContentDescription()))
-					.put("resource-id", element.getViewIdResourceName() == null ? "" : element.getViewIdResourceName())
-					.put("rect", new JSONObject()
-							.put("x", bounds.left).put("y", bounds.top)
-							.put("width", bounds.width()).put("height", bounds.height())));
+			// with the attributes the dump gives it, so the element reads the same
+			result.put("element", UiTreeSerializer.attributesToJson(element, 0));
 			element.recycle();
 		}
 		return result;

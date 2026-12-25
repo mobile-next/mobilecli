@@ -2,6 +2,11 @@ package devices
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mobile-next/mobilecli/internal/types"
@@ -32,7 +37,7 @@ func TestScrollUntilSendsZeroSwipesRatherThanTheDefault(t *testing.T) {
 func TestScrollUntilResponseGivesTheElementAsDumpUiListsIt(t *testing.T) {
 	result, err := parseScrollUntilResponse(json.RawMessage(`{"found":true,"scrolls":2,"endReached":false,"matches":1,
 		"element":{"class":"android.widget.TextView","text":"Tips & support","content-desc":"","resource-id":"android:id/title",
-		"rect":{"x":221,"y":2206,"width":274,"height":57}}}`))
+		"enabled":true,"rect":{"x":221,"y":2206,"width":274,"height":57}}}`))
 
 	require.NoError(t, err)
 	assert.True(t, result.Found)
@@ -48,6 +53,24 @@ func TestScrollUntilResponseGivesTheElementAsDumpUiListsIt(t *testing.T) {
 	assert.Equal(t, types.ScreenElementRect{X: 221, Y: 2206, Width: 274, Height: 57}, result.Element.Rect)
 }
 
+func TestScrollUntilResponseKeepsEveryAttributeTheDumpGivesTheElement(t *testing.T) {
+	node := `{"class":"android.widget.CheckBox","text":"Remember me","hint":"","content-desc":"","resource-id":"com.app:id/remember",
+		"checkable":true,"checked":true,"clickable":true,"enabled":false,"focused":true,"selected":true,"visible":true,
+		"pane-title":"Dialog","rect":{"x":40,"y":900,"width":600,"height":120}}`
+	var dumped uiNode
+	require.NoError(t, json.Unmarshal([]byte(node), &dumped))
+	inDump := collectUiNodeElements([]uiNode{dumped})
+	require.Len(t, inDump, 1)
+
+	result, err := parseScrollUntilResponse(json.RawMessage(`{"found":true,"scrolls":1,"endReached":false,"matches":1,"element":` + node + `}`))
+
+	require.NoError(t, err)
+	require.NotNil(t, result.Element)
+	assert.Equal(t, inDump[0], *result.Element)
+	require.NotNil(t, result.Element.Checked)
+	assert.True(t, *result.Element.Checked)
+}
+
 func TestScrollUntilResponseWithoutTheElement(t *testing.T) {
 	result, err := parseScrollUntilResponse(json.RawMessage(`{"found":false,"scrolls":0,"endReached":false,"matches":0,"noScrollArea":true}`))
 
@@ -59,4 +82,27 @@ func TestScrollUntilResponseWithoutTheElement(t *testing.T) {
 	payload, err := json.Marshal(result)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"found":false,"scrolls":0,"endReached":false,"matches":0,"noScrollArea":true}`, string(payload))
+}
+
+func TestScrollUntilIsNotSentAgainWhenTheConnectionBreaksWhileTheServerStillAnswers(t *testing.T) {
+	var scrollCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(body), "device.io.scrollUntil") {
+			return
+		}
+		scrollCalls.Add(1)
+		// the server swiped, then the connection broke before the answer
+		conn, _, err := w.(http.Hijacker).Hijack()
+		require.NoError(t, err)
+		_ = conn.Close()
+	}))
+	defer server.Close()
+	device := &AndroidDevice{id: "test", serverPort: tcpPort(t, server.Listener.Addr())}
+
+	_, err := device.ScrollUntil(ScrollUntilOptions{Strategy: "id", Value: "missing", MaxScrolls: 1, Timeout: 1000})
+
+	require.ErrorIs(t, err, errAgentUnreachable)
+	assert.Contains(t, err.Error(), "not sent again")
+	assert.Equal(t, int32(1), scrollCalls.Load())
 }
