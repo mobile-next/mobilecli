@@ -12,6 +12,8 @@ import (
 // rpc.RPCTimeout (30s) so a fleet caller sees this error, not its own read timeout.
 const voiceOverSetTimeout = 25 * time.Second
 
+const voiceOverFeature = "VoiceOver"
+
 type voiceOverState struct {
 	Enabled bool `json:"enabled"`
 }
@@ -24,7 +26,7 @@ type voiceOverOutput struct {
 func (c *DeviceKitClient) GetVoiceOver() (bool, error) {
 	result, err := c.CallRPC("device.voiceover.get", nil)
 	if err != nil {
-		return false, err
+		return false, explainOldAgent(err, voiceOverFeature)
 	}
 
 	var state voiceOverState
@@ -39,7 +41,7 @@ func (c *DeviceKitClient) GetVoiceOver() (bool, error) {
 // state after the agent exits.
 func (c *DeviceKitClient) SetVoiceOver(enabled bool) error {
 	_, err := c.CallRPCWithTimeout("device.voiceover.set", map[string]bool{"enabled": enabled}, voiceOverSetTimeout)
-	return err
+	return explainOldAgent(err, voiceOverFeature)
 }
 
 // VoiceOverSpeech returns what VoiceOver speaks for the element it is focused on
@@ -56,7 +58,7 @@ func (c *DeviceKitClient) MoveVoiceOver(direction string) (string, error) {
 func (c *DeviceKitClient) voiceOverUtterance(method string, params any) (string, error) {
 	result, err := c.CallRPC(method, params)
 	if err != nil {
-		return "", err
+		return "", explainOldAgent(err, voiceOverFeature)
 	}
 
 	var output voiceOverOutput
