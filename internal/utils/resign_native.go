@@ -69,10 +69,10 @@ func checkResignOptions(profilePath, identityOverride string, opts ResignOptions
 		return errors.New("--signing-identity only works on macOS, use --p12 to choose the signing certificate")
 	}
 	if opts.P12Path == "" {
-		return fmt.Errorf("--p12 is required to re-sign on this platform: pass a .p12 file with your Apple Development certificate and its private key, and set its password in %s", P12PasswordEnv)
+		return fmt.Errorf("--p12 is required to re-sign on this platform (p12 in a server request): pass a .p12 file with your Apple Development certificate and its private key, and set its password in %s on the command line, or in p12Password in a server request", P12PasswordEnv)
 	}
 	if profilePath == "" {
-		return errors.New("--provisioning-profile is required to re-sign on this platform")
+		return errors.New("--provisioning-profile is required to re-sign on this platform (provisioningProfile in a server request)")
 	}
 	return nil
 }
