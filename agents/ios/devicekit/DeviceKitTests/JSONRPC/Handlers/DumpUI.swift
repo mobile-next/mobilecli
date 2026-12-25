@@ -50,6 +50,8 @@ struct DumpUIMethodHandler: RPCMethodHandler {
         bundleIdentifier: "com.apple.springboard"
     )
     private let snapshotMaxDepth = 60
+    // UIScreen alone is not enough: without a launch screen, iOS 18.5 and 26.5 give this runner a compatibility size
+    private static var framesFillingScreen: Set<AXFrame> = []
 
     private let logger = Logger(
         subsystem: Bundle.main.bundleIdentifier!,
@@ -156,10 +158,11 @@ struct DumpUIMethodHandler: RPCMethodHandler {
         let appFrame = appHierarchy.frame
 
         // springboard's frame is the whole screen, turned whichever way springboard
-        // is. An app that fills the screen has nothing to shift, so without a
-        // springboard snapshot its frame isn't asked for
-        guard let deviceFrame = springboard?.frame
-            ?? (isOnSecondaryDisplay || fillsMainScreen(appFrame) ? nil : springboardApplication.frame) else {
+        // is. An app that fills the screen or has no size has nothing to shift, so
+        // without a springboard snapshot its frame isn't asked for
+        let hasSize = (appFrame["Width"] ?? 0) > 0 && (appFrame["Height"] ?? 0) > 0
+        let hasNothingToShift = isOnSecondaryDisplay || !hasSize || fillsMainScreen(appFrame)
+        guard let deviceFrame = springboard?.frame ?? (hasNothingToShift ? nil : springboardApplication.frame) else {
             return buildRootElement(app: appHierarchy, statusBars: statusBars, safari: safariWebViewHierarchy)
         }
         let deviceAxFrame: AXFrame = [
@@ -172,6 +175,9 @@ struct DumpUIMethodHandler: RPCMethodHandler {
         // in landscape springboard stays portrait while the app is rotated;
         // the app frames are already in screen coordinates, don't shift them
         let isRotatedDeviceFrame = deviceAxFrame["Width"] == appFrame["Height"] && deviceAxFrame["Height"] == appFrame["Width"]
+        if deviceAxFrame == appFrame || isRotatedDeviceFrame {
+            Self.framesFillingScreen.insert(appFrame)
+        }
 
         if deviceAxFrame != appFrame, !isRotatedDeviceFrame, !isOnSecondaryDisplay,
            let deviceWidth = deviceAxFrame["Width"], deviceWidth > 0,
@@ -187,6 +193,9 @@ struct DumpUIMethodHandler: RPCMethodHandler {
     }
 
     private func fillsMainScreen(_ frame: AXFrame) -> Bool {
+        if Self.framesFillingScreen.contains(frame) {
+            return true
+        }
         let screen = UIScreen.main.bounds.size
         guard frame["X"] == 0, frame["Y"] == 0,
               let width = frame["Width"], let height = frame["Height"] else {
