@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -189,4 +190,54 @@ func recordingHasExited(t *testing.T, id string) bool {
 	defer recorder.mu.Unlock()
 	s, ok := recorder.sessions[id]
 	return ok && s.exited
+}
+
+// finishedRecording is a recording whose recorder already returned response,
+// after signaling each of ready, before its start got to wait for it.
+func finishedRecording(t *testing.T, response *commands.CommandResponse, ready ...error) (*recordingManager, *RecordingSession) {
+	t.Helper()
+	rm := newRecordingManager(nil, nil)
+	session, err := rm.register("finished", fakeDeviceID, "/tmp/finished.mp4")
+	require.NoError(t, err)
+	for _, readyErr := range ready {
+		session.Ready <- readyErr
+	}
+	session.finish(response)
+	rm.recorderExited(session)
+	return rm, session
+}
+
+// select picks between two ready channels at random, so one call proves nothing.
+const enoughToHitBothOrders = 100
+
+func TestAStartReportsARecordingThatWentLiveAndAlreadyEnded(t *testing.T) {
+	for range enoughToHitBothOrders {
+		rm, session := finishedRecording(t, commands.NewSuccessResponse(commands.ScreenRecordResponse{EndReason: "size_limit"}), nil)
+
+		require.NoError(t, rm.awaitStart(session))
+
+		result, err := rm.stopOne("finished", "")
+		require.NoError(t, err, "the result is kept for a stop")
+		require.Equal(t, "size_limit", result.EndReason)
+	}
+}
+
+func TestAStartThatFailedAlwaysReportsTheErrorItSignaled(t *testing.T) {
+	for range enoughToHitBothOrders {
+		response := commands.NewErrorResponse(errors.New("error starting agent: no agent"))
+		rm, session := finishedRecording(t, response, errors.New("no agent"))
+
+		require.EqualError(t, rm.awaitStart(session), "failed to start recording: no agent")
+		require.False(t, rm.active(), "a failed recording is forgotten")
+	}
+}
+
+func TestAStartReportsARecordingThatEndedWithoutGoingLive(t *testing.T) {
+	rm, session := finishedRecording(t, commands.NewSuccessResponse(commands.ScreenRecordResponse{}))
+	assert.EqualError(t, rm.awaitStart(session), "recording ended before it was confirmed started")
+	assert.False(t, rm.active(), "the recording is forgotten")
+
+	rm, session = finishedRecording(t, commands.NewErrorResponse(errors.New("stream closed")))
+	assert.EqualError(t, rm.awaitStart(session), "stream closed")
+	assert.False(t, rm.active(), "the recording is forgotten")
 }
