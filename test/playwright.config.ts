@@ -15,5 +15,8 @@ export default defineConfig<{}, DeviceTypeOptions>({
 		{name: 'simulator', testMatch: /(simulator|flutter)\.spec\.ts/, use: {deviceType: 'simulator'}},
 		{name: 'emulator', testMatch: /(android|flutter)\.spec\.ts/, use: {deviceType: 'emulator'}},
 		{name: 'android', testMatch: /(android|flutter)\.spec\.ts/, use: {deviceType: 'real'}},
+		{name: 'network-simulator', testMatch: /network\.spec\.ts/, use: {deviceType: 'simulator'}},
+		{name: 'network-emulator', testMatch: /network\.spec\.ts/, use: {deviceType: 'emulator'}},
+		{name: 'network-real', testMatch: /network\.spec\.ts/, use: {deviceType: 'real'}},
 	],
 });
