@@ -204,9 +204,9 @@ Known limits on iOS:
 | Device | Status |
 |---|---|
 | Android emulator | Tested. |
-| Android real device | Implemented, same code path as the emulator. Less tested. |
+| Android real device | Tested. |
 | iOS simulator | Tested. |
-| iOS real device | Implemented. The agent is loaded over the debugger connection with no re-signing. Less tested than the simulator. |
+| iOS real device | Tested. The agent is loaded over the debugger connection with no re-signing. |
 
 Attaching to an iOS app pauses it for a few seconds the first time. After that
 the agent stays loaded until the app exits. On a simulator the agent is found
