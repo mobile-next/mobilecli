@@ -15,13 +15,15 @@ const (
 
 	// MaxScrollUntilScrolls and MaxScrollUntilTimeoutMs bound one call, also on a
 	// list that never ends: the device serves one request at a time, so a longer
-	// call would keep every other one waiting. The DeviceServer has the same limits.
+	// call would keep every other one waiting. The Android DeviceServer and the iOS
+	// agent have the same limits.
 	MaxScrollUntilScrolls   = 100
 	MaxScrollUntilTimeoutMs = 300_000
 
 	// MaxScrollUntilGestureMs is the longest swipe, duration plus hold, as the
-	// DeviceServer's limit on a gesture. A duration of 0 swipes in
-	// defaultScrollUntilSwipeMs, as on the device.
+	// devices' limit on a gesture. A duration of 0 counts as
+	// defaultScrollUntilSwipeMs, the longest default: 1000 ms on Android, 100 ms
+	// on iOS.
 	MaxScrollUntilGestureMs   = 30_000
 	defaultScrollUntilSwipeMs = 1_000
 )

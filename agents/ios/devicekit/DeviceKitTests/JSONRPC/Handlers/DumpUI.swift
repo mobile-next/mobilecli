@@ -66,27 +66,7 @@ struct DumpUIMethodHandler: RPCMethodHandler {
             let foregroundApp = await RunningApp.foregroundAppAfterAnimations(
                 timeout: request.animationTimeout.map { $0 / 1000 } ?? RunningApp.defaultAnimationTimeout
             )
-            guard let foregroundApp = foregroundApp else {
-                logger.warning("No foreground app found, returning springboard app hierarchy")
-                let springboardHierarchy = springboardAppInInterfaceSpace(
-                    try elementHierarchy(xcuiElement: springboardApplication),
-                    OrientationGeometry.springboardToInterface()
-                )
-                return try formatResponse(axElement: springboardHierarchy, format: format)
-            }
-
-            logger.info("[Start] View hierarchy snapshot for \(foregroundApp)")
-            let appViewHierarchy = try logger.measure(
-                message: "View hierarchy snapshot for \(foregroundApp)"
-            ) {
-                try getAppViewHierarchy(
-                    foregroundApp: foregroundApp,
-                    excludeKeyboardElements: false,
-                    includeStatusBar: request.statusBar ?? true
-                )
-            }
-
-            logger.info("[Done] View hierarchy snapshot for \(foregroundApp)")
+            let appViewHierarchy = try hierarchy(of: foregroundApp, includeStatusBar: request.statusBar ?? true)
             return try formatResponse(axElement: appViewHierarchy, format: format)
         } catch let error as RPCMethodError {
             throw error
@@ -103,6 +83,32 @@ struct DumpUIMethodHandler: RPCMethodHandler {
                 throw RPCMethodError.internalError("Snapshot failure: \(error.localizedDescription)")
             }
         }
+    }
+
+    /// The tree of a dump: of the app in front, or of springboard when no app is in front.
+    /// The caller waits for the animations to end first. Handlers that look at the screen
+    /// themselves read the same tree with it.
+    func hierarchy(of foregroundApp: XCUIApplication?, includeStatusBar: Bool) throws -> AXElement {
+        guard let foregroundApp = foregroundApp else {
+            logger.warning("No foreground app found, returning springboard app hierarchy")
+            return springboardAppInInterfaceSpace(
+                try elementHierarchy(xcuiElement: springboardApplication),
+                OrientationGeometry.springboardToInterface()
+            )
+        }
+
+        logger.info("[Start] View hierarchy snapshot for \(foregroundApp)")
+        let appViewHierarchy = try logger.measure(
+            message: "View hierarchy snapshot for \(foregroundApp)"
+        ) {
+            try getAppViewHierarchy(
+                foregroundApp: foregroundApp,
+                excludeKeyboardElements: false,
+                includeStatusBar: includeStatusBar
+            )
+        }
+        logger.info("[Done] View hierarchy snapshot for \(foregroundApp)")
+        return appViewHierarchy
     }
 
     private func formatResponse(axElement: AXElement, format: DumpUIFormat) throws -> JSONValue {

@@ -9,10 +9,18 @@ import (
 )
 
 // scrollUntilStepMargin is the time on top of the timeout for the step that
-// runs over it: the DeviceServer checks the timeout before a swipe, so a call
-// can end one swipe, one wait for a still screen and one look after it. The
-// DeviceServer then still answers, rather than the request timing out.
+// runs over it: the device checks the timeout before a swipe, so a call can
+// end one swipe, one wait for a still screen and one look after it. The
+// device then still answers, rather than the request timing out.
 const scrollUntilStepMargin = 15 * time.Second
+
+// scrollUntilTimeout is how long the call to the device may take: the timeout
+// of the swipes, plus the last swipe and the step that may run past it.
+func scrollUntilTimeout(opts ScrollUntilOptions) time.Duration {
+	return time.Duration(opts.Timeout)*time.Millisecond +
+		time.Duration(max(opts.Duration, defaultSwipeDurationMs)+opts.Hold)*time.Millisecond +
+		scrollUntilStepMargin
+}
 
 type scrollUntilParams struct {
 	Strategy   string                   `json:"strategy"`
@@ -41,10 +49,7 @@ type scrollUntilResponse struct {
 // ScrollUntil swipes until the element is on the screen, in one DeviceServer
 // call: it looks at the screen and swipes on the device.
 func (d *AndroidDevice) ScrollUntil(opts ScrollUntilOptions) (*ScrollUntilResult, error) {
-	timeout := time.Duration(opts.Timeout)*time.Millisecond +
-		time.Duration(max(opts.Duration, defaultSwipeDurationMs)+opts.Hold)*time.Millisecond +
-		scrollUntilStepMargin
-	raw, err := d.serverRequestNotRepeated("device.io.scrollUntil", scrollUntilParamsFrom(opts), timeout)
+	raw, err := d.serverRequestNotRepeated("device.io.scrollUntil", scrollUntilParamsFrom(opts), scrollUntilTimeout(opts))
 	if err != nil {
 		return nil, err
 	}
