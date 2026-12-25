@@ -11,9 +11,6 @@ final class EventRecord: NSObject {
 
     static let defaultTapDuration = 0.1
 
-    static let swipeSampleRate: TimeInterval = 60
-    static let maxSwipeSamples = 240
-
     enum Style: String {
         case singleFinger = "Single-Finger Touch Action"
         case multiFinger = "Multi-Finger Touch Action"
@@ -49,26 +46,11 @@ final class EventRecord: NSObject {
 
     func addSwipeEvent(start: CGPoint, end: CGPoint, duration: TimeInterval) -> Self {
         var path = PointerEventPath.pathForTouch(at: start)
-        path.offset += Self.defaultTapDuration
-
-        let sampleCount = Self.swipeSampleCount(for: duration)
-        let step = duration / TimeInterval(sampleCount)
-        for sample in 1...sampleCount {
-            let progress = CGFloat(sample) / CGFloat(sampleCount)
-            path.offset += step
-            path.moveTo(point: CGPoint(
-                x: start.x + (end.x - start.x) * progress,
-                y: start.y + (end.y - start.y) * progress
-            ))
-        }
-
+        path.offset += Self.defaultTapDuration + duration
+        // XCTest fills in the touches along the way. Given one per frame, it skips to the end and lifts early.
+        path.moveTo(point: end)
         path.liftUp()
         return add(path)
-    }
-
-    private static func swipeSampleCount(for duration: TimeInterval) -> Int {
-        let sampled = Int((duration * Self.swipeSampleRate).rounded())
-        return min(max(sampled, 1), Self.maxSwipeSamples)
     }
 
     func add(_ path: PointerEventPath) -> Self {
