@@ -109,3 +109,19 @@ func TestScrollUntilPassesOtherAgentErrors(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unknown strategy 'xpath'")
 }
+
+func TestScrollUntilMayTakeLongerThanTheTimeoutOfTheHttpClient(t *testing.T) {
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(150 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"found":false,"scrolls":3,"endReached":true,"matches":0}}`))
+	}))
+	t.Cleanup(agent.Close)
+	client := NewDeviceKitClient(agent.URL)
+	client.httpClient.Timeout = 50 * time.Millisecond
+
+	result, err := client.ScrollUntil(ScrollUntilParams{Strategy: "id", Value: "missing", MaxScrolls: 3, Timeout: 1000}, time.Second)
+
+	require.NoError(t, err)
+	assert.Equal(t, 3, result.Scrolls)
+	assert.Equal(t, 50*time.Millisecond, client.httpClient.Timeout, "other calls keep the timeout of the client")
+}

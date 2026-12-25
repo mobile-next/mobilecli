@@ -119,10 +119,7 @@ struct IOScrollUntilMethodHandler: RPCMethodHandler {
             throw RPCMethodError.invalidParams("timeout is \(timeoutMs)ms, the limit is \(Constants.maxTimeoutMs)ms")
         }
 
-        let screen = DeviceInfoMethodHandler().screenSize()
-        let geometry = OrientationGeometry.current()
-        let area = request.area.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
-            ?? CGRect(origin: .zero, size: screen)
+        let requestedArea = request.area.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
 
         let start = ProcessInfo.processInfo.systemUptime
         var endReached = false
@@ -147,7 +144,7 @@ struct IOScrollUntilMethodHandler: RPCMethodHandler {
             return .object(fields)
         }
 
-        func takeLook(_ app: XCUIApplication?) throws -> ScrollUntilLook {
+        func takeLook(_ app: XCUIApplication?, screen: CGSize) throws -> ScrollUntilLook {
             do {
                 let tree = try DumpUIMethodHandler().hierarchy(of: app, includeStatusBar: false)
                 return ScrollUntilLook(tree: tree, match: match, index: index, screen: screen)
@@ -158,7 +155,10 @@ struct IOScrollUntilMethodHandler: RPCMethodHandler {
 
         while scrolls < maxScrolls {
             let app = await RunningApp.foregroundAppAfterAnimations()
-            let look = try takeLook(app)
+            // the screen and the geometry are read again for every step: the device
+            // may have turned since the last one
+            let screen = DeviceInfoMethodHandler().screenSize()
+            let look = try takeLook(app, screen: screen)
             matches = look.matches
             if let previousLayout, previousLayout == look.layout {
                 endReached = true
@@ -176,6 +176,8 @@ struct IOScrollUntilMethodHandler: RPCMethodHandler {
             }
 
             let way = look.directionToReveal ?? ScrollDirection(rawValue: direction)!
+            let geometry = OrientationGeometry.current()
+            let area = requestedArea ?? CGRect(origin: .zero, size: screen)
             let (from, to) = swipeLine(in: area, direction: way, percent: percent)
             let record = EventRecord(orientation: .portrait, displayID: geometry.displayID)
             _ = record.addSwipeEvent(
@@ -277,32 +279,63 @@ struct ScrollUntilLook {
     /// the name and place of every listed element, to see whether a swipe moved the list
     private(set) var layout = ""
 
+    /// An element that a dump lists, with the listed elements below it
+    private struct Listed {
+        let node: AXElement
+        let type: String
+        let rect: SourceTreeRect
+        var children: [Listed]
+    }
+
     init(tree: AXElement, match: ScrollUntilMatch, index: Int, screen: CGSize) {
         var rects: [String] = []
-        visit(tree, match: match, index: index, screen: screen, rects: &rects)
+        for listed in Self.listed(tree) {
+            visit(listed, match: match, index: index, screen: screen, rects: &rects)
+        }
         layout = rects.joined(separator: " ")
     }
 
     // depth first, the order of a dump, so the index of a match is the same as in a dump
-    private mutating func visit(_ node: AXElement, match: ScrollUntilMatch, index: Int, screen: CGSize, rects: inout [String]) {
-        let rect = SourceTreeRect(frame: node.frame)
-        let type = Self.typeName(node.elementType)
-        if Self.isListed(node, type: type, rect: rect) {
-            rects.append("\(node.identifier)|\(node.label)|\(rect.x),\(rect.y),\(rect.width),\(rect.height)")
-            if match.matches(node, type: type) {
-                if matches == index {
-                    element = node
-                    onScreen = Self.isOnScreen(rect, screen: screen)
-                    if !onScreen {
-                        directionToReveal = Self.direction(toward: rect, screen: screen)
-                    }
+    private mutating func visit(_ listed: Listed, match: ScrollUntilMatch, index: Int, screen: CGSize, rects: inout [String]) {
+        let rect = listed.rect
+        rects.append("\(listed.node.identifier)|\(listed.node.label)|\(rect.x),\(rect.y),\(rect.width),\(rect.height)")
+        if match.matches(listed.node, type: listed.type) {
+            if matches == index {
+                element = listed.node
+                onScreen = Self.isOnScreen(rect, screen: screen)
+                if !onScreen {
+                    directionToReveal = Self.direction(toward: rect, screen: screen)
                 }
-                matches += 1
             }
+            matches += 1
         }
-        for child in node.children ?? [] {
+        for child in listed.children {
             visit(child, match: match, index: index, screen: screen, rects: &rects)
         }
+    }
+
+    // the elements a dump lists, see filterSourceElements of the host: the listed
+    // elements below one that is not listed move up to the nearest listed one
+    private static func listed(_ node: AXElement) -> [Listed] {
+        let children = (node.children ?? []).flatMap { listed($0) }
+        let rect = SourceTreeRect(frame: node.frame)
+        let type = typeName(node.elementType)
+        guard isListed(node, type: type, rect: rect) else {
+            return children
+        }
+        var element = Listed(node: node, type: type, rect: rect, children: children)
+        // a WKWebView is several nested WebViews of the same rect, which a dump
+        // lists as one; the children are already merged, so one merge a level does it
+        if type == "WebView", children.count == 1, children[0].type == "WebView",
+           sameRect(children[0].rect, rect) {
+            element.children = children[0].children
+        }
+        return [element]
+    }
+
+    // the rects as the host compares them, in whole points
+    private static func sameRect(_ a: SourceTreeRect, _ b: SourceTreeRect) -> Bool {
+        Int(a.x) == Int(b.x) && Int(a.y) == Int(b.y) && Int(a.width) == Int(b.width) && Int(a.height) == Int(b.height)
     }
 
     // the type as the host lists it, without XCUIElementType
