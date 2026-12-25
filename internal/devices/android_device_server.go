@@ -341,10 +341,10 @@ func (d *AndroidDevice) serverRequest(method string, params any) (json.RawMessag
 
 // serverRequestNotRepeated is serverRequest for a method that may take longer
 // than the default timeout, and that must not run twice, such as one that
-// swipes. A connection that breaks while the DeviceServer still answers may
-// have broken after the server ran the request, so that error is returned
-// rather than the request sent again. A server that no longer answers is set
-// up again and the request sent once more, as serverRequest does.
+// swipes. A request that may have reached the DeviceServer is never sent again:
+// a connection can break, or the server exit, after it ran the request, and
+// nothing tells that apart from a server that was gone before. The server is
+// forgotten instead, so the next call sets it up again.
 func (d *AndroidDevice) serverRequestNotRepeated(method string, params any, timeout time.Duration) (json.RawMessage, error) {
 	port, err := d.ensureDeviceServerReady()
 	if err != nil {
@@ -352,20 +352,11 @@ func (d *AndroidDevice) serverRequestNotRepeated(method string, params any, time
 	}
 
 	raw, err := agentRequestWithTimeout(port, method, params, timeout)
-	if !errors.Is(err, errAgentUnreachable) {
-		return raw, err
-	}
-	if isAgentReady(port) {
+	if errors.Is(err, errAgentUnreachable) {
+		d.forgetDeviceServer()
 		return nil, fmt.Errorf("%w; not sent again, the device may have run it", err)
 	}
-
-	utils.Verbose("device server on port %d is gone, starting it again", port)
-	d.forgetDeviceServer()
-	port, startErr := d.ensureDeviceServerReady()
-	if startErr != nil {
-		return nil, fmt.Errorf("%w (restart failed: %v)", err, startErr)
-	}
-	return agentRequestWithTimeout(port, method, params, timeout)
+	return raw, err
 }
 
 // foregroundPackage is the app in front, as the DeviceServer sees it.
