@@ -60,6 +60,21 @@ var alwaysIncludedSourceTypes = []string{
 	"TextField", "TextView", "SecureTextField", "Button", "Switch", "SearchField", elementTypeWebView, "Slider", "Picker", "PickerWheel",
 }
 
+const elementTypeOther = "Other"
+
+// isScrollBar recognises a scroll bar by its shape, since iOS localizes its
+// label and its percentage ("50%", "%50", "٥٠٪").
+func isScrollBar(source sourceTreeElement) bool {
+	if source.Value == nil || !strings.ContainsAny(*source.Value, "%٪") || len(source.Children) != 1 {
+		return false
+	}
+
+	thumb := source.Children[0]
+	return strings.TrimPrefix(thumb.Type, "XCUIElementType") == elementTypeOther &&
+		!hasText(thumb.Label) && !hasText(thumb.Value) && !hasText(thumb.RawIdentifier) &&
+		len(thumb.Children) == 0
+}
+
 // filterSourceElements converts the agent's source tree into ScreenElements,
 // preserving hierarchy: filtered descendants of an accepted element become its
 // Children, while descendants of rejected elements are hoisted to the nearest
@@ -73,15 +88,18 @@ func filterSourceElements(source sourceTreeElement) []types.ScreenElement {
 	// strip XCUIElementType prefix if present
 	elementType := strings.TrimPrefix(source.Type, "XCUIElementType")
 
+	isTextLeaf := elementType == elementTypeOther && (hasText(source.Label) || hasText(source.Value)) &&
+		len(childElements) == 0 && !isScrollBar(source)
+
 	// elements explicitly tagged with accessibilityIdentifier are always
 	// included, regardless of type, see https://github.com/mobile-next/mobilecli/issues/341
-	typeAccepted := slices.Contains(acceptedSourceTypes, elementType) || hasText(source.RawIdentifier)
+	typeAccepted := slices.Contains(acceptedSourceTypes, elementType) || hasText(source.RawIdentifier) || isTextLeaf
 
 	if !typeAccepted || !isVisible(source.Rect) {
 		return childElements
 	}
 
-	hasIdentifier := hasText(source.Label) || hasText(source.Name) || hasText(source.RawIdentifier) || hasText(source.PlaceholderValue)
+	hasIdentifier := hasText(source.Label) || hasText(source.Name) || hasText(source.RawIdentifier) || hasText(source.PlaceholderValue) || hasText(source.Value)
 	alwaysInclude := slices.Contains(alwaysIncludedSourceTypes, elementType)
 	if !hasIdentifier && !alwaysInclude {
 		return childElements
