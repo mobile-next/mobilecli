@@ -682,6 +682,84 @@ test.describe('iOS Simulator Tests', () => {
 					}
 				});
 
+				test('should wait for the new page after going to the same url again, when it has a #fragment', async () => {
+					// answers only while this test awaits something: mobilecli() blocks the process they share
+					const server = createServer((_, response) => response.setHeader('Content-Type', 'text/html').end('<title>Fragment</title>'));
+					await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+					const pageUrl = `http://localhost:${(server.address() as AddressInfo).port}/`;
+
+					try {
+						webViewGoto(simulatorId, webViewId, `${pageUrl}#a`);
+						await eventually(() => webViewUrl(simulatorId, webViewId), `webview never navigated to ${pageUrl}#a`, 30000)
+							.toBe(`${pageUrl}#a`);
+						webViewWait(simulatorId, webViewId, 'load');
+						webViewEval(simulatorId, webViewId, '(() => { window.__isPageBefore = true; return true; })()');
+
+						// 500 ms is shorter than the second that wait gives a page it takes for an old one
+						webViewGoto(simulatorId, webViewId, `${pageUrl}#b|c`);
+						mobilecli(['webview', 'wait', webViewId, '--timeout', '500', '--device', simulatorId]);
+						await expectWebViewUrlToBecome(() => webViewUrl(simulatorId, webViewId), `${pageUrl}#b%7Cc`);
+						expect(webViewEval(simulatorId, webViewId, 'String(window.__isPageBefore)')).toBe('true');
+
+						webViewGoto(simulatorId, webViewId, `${pageUrl}#b|c`);
+						expect(webViewCommandError(simulatorId, ['wait', webViewId, '--timeout', '2000'])).toContain('timed out');
+						await eventually(() => webViewEval(simulatorId, webViewId, 'String(window.__isPageBefore)'), 'the page was never reloaded', 30000)
+							.toBe('undefined');
+					} finally {
+						server.closeAllConnections();
+						server.close();
+					}
+
+					webViewGoto(simulatorId, webViewId, WEBVIEW_DONE_URL);
+					webViewWait(simulatorId, webViewId, 'load');
+				});
+
+				test('should wait for a new page after a goto that stays on the page only while a load is pending', async () => {
+					let status = 200;
+					// answers only while this test awaits something: mobilecli() blocks the process they share
+					const server = createServer((_, response) => response.writeHead(status, {'Content-Type': 'text/html'}).end());
+					await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+					const pageUrl = `http://localhost:${(server.address() as AddressInfo).port}/`;
+
+					try {
+						webViewGoto(simulatorId, webViewId, `${pageUrl}#a`);
+						await eventually(() => webViewUrl(simulatorId, webViewId), `webview never navigated to ${pageUrl}#a`, 30000)
+							.toBe(`${pageUrl}#a`);
+						webViewWait(simulatorId, webViewId, 'load');
+						webViewEval(simulatorId, webViewId, '(() => { window.__isPageBefore = true; return true; })()');
+
+						status = 204;
+						webViewGoto(simulatorId, webViewId, `${pageUrl}#a`);
+						webViewGoto(simulatorId, webViewId, `${pageUrl}#b`);
+						expect(webViewCommandError(simulatorId, ['wait', webViewId, '--timeout', '500'])).toContain('timed out');
+
+						// no wait of 500 ms gets past an old page, so only the jump can end this
+						let jumps = 0;
+						await eventually(() => {
+							webViewGoto(simulatorId, webViewId, `${pageUrl}#c${++jumps}`);
+							return mobilecli(['webview', 'wait', webViewId, '--timeout', '500', '--device', simulatorId]).status;
+						}, 'the wait after a jump still took the page for an old one', 30000).toBe('ok');
+
+						// webkit calls a webview loading after a script, so every script comes after a load that is over
+						let tries = 0;
+						await eventually(() => {
+							if (++tries % 2 === 1) {
+								webViewGoto(simulatorId, webViewId, `${pageUrl}#c${jumps}`);
+								return 'no script yet';
+							}
+							webViewGoto(simulatorId, webViewId, 'javascript:void(0)');
+							return mobilecli(['webview', 'wait', webViewId, '--timeout', '500', '--device', simulatorId]).status;
+						}, 'the wait after a script still took the page for an old one', 30000).toBe('ok');
+						expect(webViewEval(simulatorId, webViewId, 'String(window.__isPageBefore)')).toBe('true');
+					} finally {
+						server.closeAllConnections();
+						server.close();
+					}
+
+					webViewGoto(simulatorId, webViewId, WEBVIEW_DONE_URL);
+					webViewWait(simulatorId, webViewId, 'load');
+				});
+
 				// last in the group: the agent runs inside the app, so a crash here would
 				// take the webview down with it and fail every test placed after this one
 				test('should evaluate values json cannot represent without crashing the app', () => {
