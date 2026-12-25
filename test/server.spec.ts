@@ -313,6 +313,8 @@ test.describe('rpc method validation', () => {
 		{name: 'device.fs.push without content', method: 'device.fs.push', params: {remotePath: '/tmp/x'}, mentions: 'content'},
 		{name: 'device.fs.mkdir without remotePath', method: 'device.fs.mkdir', params: {}, mentions: 'remotePath'},
 		{name: 'device.fs.rm without remotePath', method: 'device.fs.rm', params: {}, mentions: 'remotePath'},
+		{name: 'device.io.tap without y', method: 'device.io.tap', params: {x: 100}, mentions: "'y'"},
+		{name: 'device.io.longpress without y', method: 'device.io.longpress', params: {x: 100}, mentions: "'y'"},
 		{name: 'device.io.doubletap without y', method: 'device.io.doubletap', params: {x: 100}, mentions: "'y'"},
 		{name: 'device.io.swipe without x2', method: 'device.io.swipe', params: {x1: 1, y1: 2, y2: 4}, mentions: 'x2'},
 		{name: 'device.io.drag without to', method: 'device.io.drag', params: {from: {x: 10, y: 10}}, mentions: "'to'"},
@@ -381,7 +383,13 @@ test.describe('rpc methods against a live device', () => {
 		test.skip(!device, 'no device found');
 
 		const result = await rpcExpectResult('device.screenshot', {deviceId: device!.id, format: 'png'});
-		expect(Buffer.from(result.data, 'base64').length).toBeGreaterThan(64 * 1024);
+		// data is a data url; a png's size depends on what is on screen (a plain
+		// screen compresses to well under 64k), so check it is a real png instead
+		expect(result.data).toMatch(/^data:image\/png;base64,/);
+		const png = Buffer.from(result.data.slice(result.data.indexOf(',') + 1), 'base64');
+		expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+		expect(png.readUInt32BE(16), 'png width').toBeGreaterThan(100);
+		expect(png.readUInt32BE(20), 'png height').toBeGreaterThan(100);
 	});
 
 	test('device.apps.list should return installed packages', async () => {

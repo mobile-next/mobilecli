@@ -1,0 +1,251 @@
+# Network interception
+
+`mobilecli network` lets you pause the HTTP requests an app makes and decide what
+happens to each one: let it through, change it, answer it with a fake response,
+or make it fail. It is the mobile equivalent of Playwright's `route()`.
+
+Typical uses: return a fixed API response so a test does not depend on a backend,
+simulate a server error or a dropped connection, or rewrite a request to point at
+a staging server.
+
+## Requirements
+
+- A **debuggable app you own**: an Android build with `android:debuggable="true"`,
+  or an iOS build with the `get-task-allow` entitlement (any Debug build). App
+  Store and release builds cannot be attached to.
+- The app must be in the **foreground** when `network listen` starts. mobilecli
+  attaches to whichever app is in front.
+- The app must use a [supported network stack](#what-is-intercepted). Requests
+  sent through anything else are not seen at all.
+
+No proxy, no certificate, and no change to the app are needed. mobilecli loads a
+small agent into the running app, and the agent hooks the app's HTTP client from
+the inside, so HTTPS requests are seen in clear text.
+
+## Quick start
+
+Open the app, then start a listener. Each `--pause` is a URL pattern; only
+requests that match one are paused.
+
+```
+mobilecli network listen --device <id> --pause '**/api/**'
+```
+
+The listener prints one JSON object per line for every paused request, and keeps
+running until you press Ctrl+C:
+
+```json
+{"type":"paused","requestId":"12","method":"GET","url":"https://api.example.com/api/user","headers":{"accept":"*/*"},"body":null,"stack":"okhttp"}
+```
+
+The app is now waiting. From another terminal, answer with the `requestId`:
+
+```
+# fake the response
+mobilecli network fulfill --device <id> --id 12 --status 200 \
+    --header content-type=application/json --body '{"name":"Test User"}'
+```
+
+Every paused request takes exactly one answer: `continue`, `fulfill` or `abort`.
+
+## Commands
+
+### `network listen`
+
+```
+mobilecli network listen --device <id> [--pause <pattern>]...
+```
+
+Turns interception on and streams paused requests as newline-delimited JSON on
+stdout. Stopping it (Ctrl+C) turns interception off and releases anything still
+paused.
+
+`--pause` takes a glob that is matched against the **whole URL**, scheme and query
+string included:
+
+| Pattern | Matches |
+|---|---|
+| `*` | any run of characters except `/` |
+| `**` | any run of characters, `/` included |
+| `?` | exactly one character |
+
+Prefix the pattern with an HTTP method to restrict it: `--pause 'POST **/login'`.
+Repeat `--pause` for several routes. With no `--pause` at all, every request is
+paused.
+
+Only one listener can run per device. A second `network listen` on the same
+device is refused, even for a different app.
+
+### `network continue`
+
+```
+mobilecli network continue --device <id> --id <requestId>
+    [--url <url>] [--method <method>] [--header key=value]... [--body <text|@file>]
+```
+
+Lets the request go to the real server. With no other flags the request is sent
+unchanged. Each flag overrides one part of it:
+
+- `--header` replaces a header of the same name (case-insensitive) or adds a new
+  one. Headers you do not mention are kept.
+- `--body` takes literal text, or `@path` to read the body from a file.
+
+### `network fulfill`
+
+```
+mobilecli network fulfill --device <id> --id <requestId>
+    [--status <code>] [--header key=value]... [--body <text|@file>]
+```
+
+Answers the request with a response you supply. The request never reaches the
+server. `--status` defaults to 200.
+
+### `network abort`
+
+```
+mobilecli network abort --device <id> --id <requestId> [--error <code>]
+```
+
+Makes the request fail in the app as a network error. `--error` is a hint for the
+kind of failure:
+
+| `--error` | iOS error the app sees | Android error the app sees |
+|---|---|---|
+| `timedout` | `NSURLErrorTimedOut` | `IOException` with the code in its message |
+| `connectionrefused` | `NSURLErrorCannotConnectToHost` | `IOException` with the code in its message |
+| anything else, or omitted | `NSURLErrorNetworkConnectionLost` | `IOException` with the code in its message |
+
+On Android every abort is a plain `IOException`; the code only appears in the
+message (`mobilecli network abort: timedout`).
+
+## The paused event
+
+| Field | Meaning |
+|---|---|
+| `type` | Always `paused` for now. |
+| `requestId` | Use this as `--id`. Unique while the app process lives. |
+| `method`, `url`, `headers` | The request as the app built it. |
+| `body` | The request body, **base64-encoded**, or `null` when there is none. |
+| `bodyTruncated` | Present and `true` when the body is larger than 256 KiB. Only the event is cut short; the app still sends the full body. |
+| `stack` | Which hook caught the request: `okhttp` on Android, `urlsession` on iOS. |
+
+## Scripting it
+
+The listener and the answers are separate commands, so a script reads the stream
+and answers each event. This one fakes every matching response:
+
+```bash
+mobilecli network listen --device "$DEVICE" --pause '**/api/user' |
+while read -r line; do
+    id=$(echo "$line" | jq -r 'select(.type == "paused") | .requestId')
+    [ -n "$id" ] || continue
+    mobilecli network fulfill --device "$DEVICE" --id "$id" --status 200 \
+        --header content-type=application/json --body '{"name":"Test User"}'
+done
+```
+
+## It never leaves the app stuck
+
+A paused request continues **unchanged** whenever no answer can arrive:
+
+- the listener stops or crashes,
+- no answer comes within about 60 seconds,
+- more than 256 requests are already paused in the app (extra matching requests
+  are not paused at all).
+
+So a test that dies halfway does not leave the app hanging on its network calls.
+
+## What is intercepted
+
+This is the honest list. "Tested" means the mobilecli end-to-end suite exercises
+it against the playground app. "Expected" means it sits on top of a tested stack
+and should work, but nobody has checked.
+
+### Android
+
+| Network stack | Status |
+|---|---|
+| OkHttp (`okhttp3`) | **Supported, tested.** |
+| Libraries built on OkHttp: Retrofit, Coil, Apollo, Glide's OkHttp integration, React Native `fetch` | Expected to work, not tested. |
+| `HttpURLConnection` (and Volley, which uses it by default) | **Not intercepted.** Requests pass through untouched. |
+| Cronet | Not intercepted. |
+| Ktor with the CIO engine | Not intercepted. Ktor with the OkHttp engine is expected to work. |
+| Flutter (`dart:io`, `http`, `dio`) | Not intercepted. Dart does its own networking, outside Java. |
+| WebView page traffic | Not intercepted. |
+
+The hook looks for the class `okhttp3.OkHttpClient` by name. A build whose
+minifier has renamed OkHttp's classes is not intercepted. Debug builds are
+normally not minified.
+
+### iOS
+
+| Network stack | Status |
+|---|---|
+| `URLSession.shared` data tasks | **Supported, tested.** |
+| Data tasks on your own `URLSession` (default or ephemeral configuration) | **Supported, tested.** |
+| Alamofire | **Supported, tested**, HTTP and HTTPS. |
+| Other libraries built on `URLSession` data tasks, React Native `fetch` | Expected to work, not tested. |
+| Upload tasks, download tasks, background sessions | Not intercepted. |
+| WebSockets | Not intercepted. |
+| `WKWebView` page traffic | Not intercepted. It runs in a separate process. |
+| Flutter (`dart:io`, `http`, `dio`) | Not intercepted. |
+| Network.framework, gRPC and other non-`URLSession` clients | Not intercepted. |
+
+Known limits on iOS:
+
+- A request you `continue` is re-sent by a session the agent owns. It uses the
+  app's shared cookie store and credentials. If the app's session has a private
+  cookie store, or handles authentication or certificate pinning in delegate
+  callbacks, those do not apply to the re-sent request.
+- Only `http` and `https` URLs are considered.
+
+### Devices
+
+| Device | Status |
+|---|---|
+| Android emulator | Tested. |
+| Android real device | Tested. |
+| iOS simulator | Tested. |
+| iOS real device | Tested. The agent is loaded over the debugger connection with no re-signing. |
+
+Attaching to an iOS app pauses it for a few seconds the first time. After that
+the agent stays loaded until the app exits. On a simulator the agent is found
+again after the mobilecli daemon restarts; on a real device, restart the app
+after restarting the daemon.
+
+## What is coming later
+
+None of this exists yet:
+
+- **Capture without pausing**: `request`, `response`, `finished` and `failed`
+  events for every request, so you can log traffic without answering it.
+- **HAR recording**, built on those events.
+- **Response-stage interception**: pause after the server has answered, and
+  change the response before the app sees it.
+- **`HttpURLConnection`** on Android.
+- **WebView traffic**, through the Chrome DevTools `Fetch` domain on Android.
+- Under consideration: Cronet, Ktor CIO, and Flutter's `dart:io`.
+
+## Protocol reference
+
+The CLI commands are thin wrappers. The host talks to the in-app agent over the
+same forwarded RPC socket that drives webviews, with these methods:
+
+| Method | Params | Returns |
+|---|---|---|
+| `network.enable` | `{routes: [{url, method?}]}` | `{status:"ok"}` |
+| `network.poll` | `{}`, long-polls up to about 30 s | `{events: [...]}` |
+| `network.continue` | `{requestId, url?, method?, headers?, body?}` | `{status:"ok"}` |
+| `network.fulfill` | `{requestId, status, headers?, body?}` | `{status:"ok"}` |
+| `network.abort` | `{requestId, errorCode?}` | `{status:"ok"}` |
+| `network.disable` | `{}` | `{status:"ok"}` |
+
+Bodies are base64 in both directions at this level; the CLI encodes `--body` for
+you. The model follows the Chrome DevTools `Fetch` domain, which is what
+Playwright's `route()` is built on.
+
+The daemon runs one poll loop per `network listen` and relays each event to the
+CLI. The in-app hooks live in `agents/android/java/` (`Network.java`,
+`OkHttpHook.java`) and `agents/ios/injected/network.m`. The host side lives in
+`internal/devices/network.go`, `internal/commands/network.go` and
+`internal/cli/network.go`.

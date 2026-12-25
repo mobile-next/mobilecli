@@ -135,7 +135,8 @@ All commands support the global `--device <id>` flag to specify the target devic
   ```
 * **Hardware Buttons**:
   ```bash
-  # All platforms: HOME, POWER (alias LOCK), VOLUME_UP, VOLUME_DOWN, ENTER
+  # All platforms: HOME, POWER (alias LOCK), ENTER
+  # All except iOS simulators: VOLUME_UP, VOLUME_DOWN
   # Android only: BACK, BACKSPACE, APP_SWITCH,
   #               DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT, DPAD_CENTER
   mobilecli io button --device <device-id> HOME

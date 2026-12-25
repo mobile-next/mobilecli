@@ -407,8 +407,8 @@ func handleScreenshot(params json.RawMessage) (any, error) {
 
 type IoTapParams struct {
 	DeviceID string `json:"deviceId"`
-	X        int    `json:"x"`
-	Y        int    `json:"y"`
+	X        *int   `json:"x"`
+	Y        *int   `json:"y"`
 }
 
 // IoDoubleTapParams keeps x and y as pointers so a missing coordinate is
@@ -421,8 +421,8 @@ type IoDoubleTapParams struct {
 
 type IoLongPressParams struct {
 	DeviceID string `json:"deviceId"`
-	X        int    `json:"x"`
-	Y        int    `json:"y"`
+	X        *int   `json:"x"`
+	Y        *int   `json:"y"`
 	Duration int    `json:"duration"`
 }
 
@@ -460,6 +460,16 @@ type IoPinchParams struct {
 	Duration  int    `json:"duration"`
 }
 
+func requireXY(x, y *int) error {
+	if x == nil {
+		return fmt.Errorf("'x' is required")
+	}
+	if y == nil {
+		return fmt.Errorf("'y' is required")
+	}
+	return nil
+}
+
 func handleIoTap(params json.RawMessage) (any, error) {
 	if len(params) == 0 {
 		return nil, fmt.Errorf("'params' is required with fields: deviceId, x, y")
@@ -470,10 +480,14 @@ func handleIoTap(params json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("invalid parameters: %w. Expected fields: deviceId, x, y", err)
 	}
 
+	if err := requireXY(ioTapParams.X, ioTapParams.Y); err != nil {
+		return nil, err
+	}
+
 	req := commands.TapRequest{
 		DeviceID: ioTapParams.DeviceID,
-		X:        ioTapParams.X,
-		Y:        ioTapParams.Y,
+		X:        *ioTapParams.X,
+		Y:        *ioTapParams.Y,
 	}
 
 	response := commands.TapCommand(req)
@@ -517,6 +531,10 @@ func handleIoLongPress(params json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("invalid parameters: %w. Expected fields: deviceId, x, y", err)
 	}
 
+	if err := requireXY(ioLongPressParams.X, ioLongPressParams.Y); err != nil {
+		return nil, err
+	}
+
 	// default duration to 500ms if not provided
 	duration := ioLongPressParams.Duration
 	if duration == 0 {
@@ -525,8 +543,8 @@ func handleIoLongPress(params json.RawMessage) (any, error) {
 
 	req := commands.LongPressRequest{
 		DeviceID: ioLongPressParams.DeviceID,
-		X:        ioLongPressParams.X,
-		Y:        ioLongPressParams.Y,
+		X:        *ioLongPressParams.X,
+		Y:        *ioLongPressParams.Y,
 		Duration: duration,
 	}
 

@@ -166,7 +166,7 @@ All methods follow the [JSON-RPC 2.0](https://www.jsonrpc.org/specification) spe
 | `device.io.keyboard.status` | Get whether the on-screen keyboard is visible |
 | `device.io.keys` | Press `keys` in order, each a `key` and a list of `modifiers` (`command`, `control`, `option`, `shift`, `fn`, or `[]` for none) |
 | `device.io.text` | Type text into the focused field |
-| `device.io.button` | Press a hardware button (`home`, `lock`, `volumeUp`, `volumeDown`) |
+| `device.io.button` | Press a hardware button (`home`, `lock`, `volumeUp`, `volumeDown`). The volume buttons return an error on simulators |
 
 #### Device
 

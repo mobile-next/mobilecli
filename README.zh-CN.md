@@ -184,7 +184,7 @@ mobilecli device location clear --device <device-id>
 
 - `HOME` - Home 键
 - `POWER` - 电源（侧边）键，`LOCK` 是它的别名
-- `VOLUME_UP`, `VOLUME_DOWN` - 音量加 / 减
+- `VOLUME_UP`, `VOLUME_DOWN` - 音量加 / 减（iOS 模拟器不支持）
 - `ENTER` - 回车键
 - `BACK` - 返回键（仅 Android）
 - `APP_SWITCH` - 最近任务（仅 Android）

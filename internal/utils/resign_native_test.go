@@ -322,6 +322,7 @@ func TestNativeResignRefusesInputsTheDeviceWouldReject(t *testing.T) {
 		{"certificate not in profile", testUDID, other.writeP12(t), testP12Password, valid, "does not include signing certificate"},
 		{"expired certificate", testUDID, expiredSigner.writeP12(t), testP12Password, testProfile(expiredSigner, "*"), "expired on"},
 		{"wrong password", testUDID, signer.writeP12(t), "wrong", valid, P12PasswordEnv},
+		{"no password", testUDID, signer.writeP12(t), "", valid, "p12Password"},
 		{"EC key", testUDID, ecSigner.writeP12(t), testP12Password, testProfile(ecSigner, "*"), "only RSA keys"},
 		{"PEM file", testUDID, writeTestFile(t, "key.pem", []byte("-----BEGIN PRIVATE KEY-----")), "", valid, "is a PEM file"},
 		{"missing p12 file", testUDID, filepath.Join(t.TempDir(), "none.p12"), "", valid, "failed to read signing certificate"},
