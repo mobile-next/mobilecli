@@ -9,7 +9,7 @@ func TestSetPickerValueOnAnOldAgentSaysToReinstallIt(t *testing.T) {
 	client := agentAnswering(t, `{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}`)
 
 	err := client.SetPickerValue(10, 10, "a")
-	if err == nil || !strings.Contains(err.Error(), "does not support picker wheels, run `mobilecli agent install --force`") {
+	if err == nil || !strings.Contains(err.Error(), "does not support picker wheels, run `mobilecli agent install --force` (real devices also need `--provisioning-profile`)") {
 		t.Errorf("error = %v, want one that says to run agent install", err)
 	}
 }

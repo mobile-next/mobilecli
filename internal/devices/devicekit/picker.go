@@ -19,7 +19,7 @@ func (c *DeviceKitClient) SetPickerValue(x, y int, value string) error {
 	_, err := c.CallRPCWithTimeout("device.io.picker.set", params, pickerTimeout)
 	var rpcErr *RPCError
 	if errors.As(err, &rpcErr) && rpcErr.Code == rpcMethodNotFound {
-		return errors.New("the agent on this device does not support picker wheels, run `mobilecli agent install --force`")
+		return errors.New("the agent on this device does not support picker wheels, run `mobilecli agent install --force` (real devices also need `--provisioning-profile`)")
 	}
 	return err
 }
