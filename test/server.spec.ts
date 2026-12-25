@@ -313,6 +313,8 @@ test.describe('rpc method validation', () => {
 		{name: 'device.fs.push without content', method: 'device.fs.push', params: {remotePath: '/tmp/x'}, mentions: 'content'},
 		{name: 'device.fs.mkdir without remotePath', method: 'device.fs.mkdir', params: {}, mentions: 'remotePath'},
 		{name: 'device.fs.rm without remotePath', method: 'device.fs.rm', params: {}, mentions: 'remotePath'},
+		{name: 'device.io.tap without y', method: 'device.io.tap', params: {x: 100}, mentions: "'y'"},
+		{name: 'device.io.longpress without y', method: 'device.io.longpress', params: {x: 100}, mentions: "'y'"},
 		{name: 'device.io.doubletap without y', method: 'device.io.doubletap', params: {x: 100}, mentions: "'y'"},
 		{name: 'device.io.swipe without x2', method: 'device.io.swipe', params: {x1: 1, y1: 2, y2: 4}, mentions: 'x2'},
 		{name: 'device.io.drag without to', method: 'device.io.drag', params: {from: {x: 10, y: 10}}, mentions: "'to'"},
