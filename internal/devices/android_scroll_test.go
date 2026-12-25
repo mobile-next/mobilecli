@@ -84,25 +84,38 @@ func TestScrollUntilResponseWithoutTheElement(t *testing.T) {
 	assert.JSONEq(t, `{"found":false,"scrolls":0,"endReached":false,"matches":0,"noScrollArea":true}`, string(payload))
 }
 
-func TestScrollUntilIsNotSentAgainWhenTheConnectionBreaksWhileTheServerStillAnswers(t *testing.T) {
-	var scrollCalls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		if !strings.Contains(string(body), "device.io.scrollUntil") {
-			return
+func TestScrollUntilIsNeverSentAgainOnceItMayHaveReachedTheServer(t *testing.T) {
+	for _, serverExits := range []bool{false, true} {
+		name := "the connection breaks while the server still answers"
+		if serverExits {
+			name = "the server exits after the swipe"
 		}
-		scrollCalls.Add(1)
-		// the server swiped, then the connection broke before the answer
-		conn, _, err := w.(http.Hijacker).Hijack()
-		require.NoError(t, err)
-		_ = conn.Close()
-	}))
-	defer server.Close()
-	device := &AndroidDevice{id: "test", serverPort: tcpPort(t, server.Listener.Addr())}
+		t.Run(name, func(t *testing.T) {
+			var scrollCalls atomic.Int32
+			server := httptest.NewServer(nil)
+			server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				if !strings.Contains(string(body), "device.io.scrollUntil") {
+					return
+				}
+				scrollCalls.Add(1)
+				// the server swiped, then the connection broke before the answer
+				conn, _, err := w.(http.Hijacker).Hijack()
+				require.NoError(t, err)
+				_ = conn.Close()
+				if serverExits {
+					server.Listener.Close()
+				}
+			})
+			defer server.Close()
+			device := &AndroidDevice{id: "test", serverPort: tcpPort(t, server.Listener.Addr())}
 
-	_, err := device.ScrollUntil(ScrollUntilOptions{Strategy: "id", Value: "missing", MaxScrolls: 1, Timeout: 1000})
+			_, err := device.ScrollUntil(ScrollUntilOptions{Strategy: "id", Value: "missing", MaxScrolls: 1, Timeout: 1000})
 
-	require.ErrorIs(t, err, errAgentUnreachable)
-	assert.Contains(t, err.Error(), "not sent again")
-	assert.Equal(t, int32(1), scrollCalls.Load())
+			require.ErrorIs(t, err, errAgentUnreachable)
+			assert.Contains(t, err.Error(), "not sent again")
+			assert.Equal(t, int32(1), scrollCalls.Load())
+			assert.Zero(t, device.serverPort, "the next call sets the server up again")
+		})
+	}
 }
