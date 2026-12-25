@@ -356,13 +356,19 @@ class ScrollUntil {
 		long y = area.getLong("y");
 		long width = area.getLong("width");
 		long height = area.getLong("height");
-		long right = x + width;
-		long bottom = y + height;
+		// every value fits in an int first, so the sums cannot wrap in a long;
 		// Rect.width() and height() subtract in int, so the size has to fit too
-		if (Math.min(x, y) < Integer.MIN_VALUE || Math.max(Math.max(right, bottom), Math.max(width, height)) > Integer.MAX_VALUE) {
+		if (!fitsInt(x, y, width, height) || !fitsInt(x + width, y + height)) {
 			throw new RpcException(RpcException.INVALID_PARAMS, "area is outside the range of a screen");
 		}
-		return new Rect((int) x, (int) y, (int) right, (int) bottom);
+		return new Rect((int) x, (int) y, (int) (x + width), (int) (y + height));
+	}
+
+	private static boolean fitsInt(long... values) {
+		for (long value : values) {
+			if (value < Integer.MIN_VALUE || value > Integer.MAX_VALUE) return false;
+		}
+		return true;
 	}
 
 	private static String str(CharSequence cs) {
