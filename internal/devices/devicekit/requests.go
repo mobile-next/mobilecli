@@ -90,7 +90,7 @@ func (c *DeviceKitClient) CallRPCWithTimeout(method string, params any, timeout 
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.clientFor(timeout).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("RPC call %s failed: %w", method, err)
 	}
@@ -111,6 +111,17 @@ func (c *DeviceKitClient) CallRPCWithTimeout(method string, params any, timeout 
 	}
 
 	return rpcResp.Result, nil
+}
+
+// clientFor is the http client for a call of this timeout: the client's own
+// timeout would cut off a call that may take longer, such as scroll until.
+func (c *DeviceKitClient) clientFor(timeout time.Duration) *http.Client {
+	if c.httpClient.Timeout == 0 || timeout <= c.httpClient.Timeout {
+		return c.httpClient
+	}
+	longer := *c.httpClient
+	longer.Timeout = timeout
+	return &longer
 }
 
 func (c *DeviceKitClient) WaitForAgent() error {
