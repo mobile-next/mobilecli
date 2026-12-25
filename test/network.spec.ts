@@ -289,11 +289,9 @@ for (const platform of ['android', 'ios'] as const) {
 	test.describe(`network (${platform})`, () => {
 		let device: Device | null;
 		let skipReason = `no ${platform} device`;
-		let isSimulator = false;
 
 		test.beforeAll(async ({deviceType}) => {
 			device = firstDevice(platform, deviceType);
-			isSimulator = deviceType === 'simulator';
 			if (!device) {
 				return;
 			}
@@ -409,61 +407,62 @@ for (const platform of ['android', 'ios'] as const) {
 				});
 			});
 
-			test('Android HttpURLConnection is not intercepted yet and passes through', async () => {
-				const id = deviceOrSkip();
-				test.skip(platform !== 'android', 'android only');
-				await showNetworkScreen(id, 'HttpURLConnection GET');
-				await withListener(id, [TODOS], async listener => {
-					tapButton(id, 'HttpURLConnection GET');
-					await expectResultToContain(id, 'urlconnection GET 200');
-					expect(listener.events).toHaveLength(0);
+			if (platform === 'android') {
+				test('Android HttpURLConnection is not intercepted yet and passes through', async () => {
+					const id = deviceOrSkip();
+					await showNetworkScreen(id, 'HttpURLConnection GET');
+					await withListener(id, [TODOS], async listener => {
+						tapButton(id, 'HttpURLConnection GET');
+						await expectResultToContain(id, 'urlconnection GET 200');
+						expect(listener.events).toHaveLength(0);
+					});
 				});
-			});
+			}
 
-			test('iOS URLSession and Alamofire HTTP and HTTPS requests can be fulfilled', async () => {
-				const id = deviceOrSkip();
-				test.skip(platform !== 'ios', 'ios only');
-				await showNetworkScreen(id, 'Alamofire HTTP GET');
-				await withListener(id, [TODOS], async listener => {
-					const iosButtons = [
-						'URLSession.shared GET',
-						'URLSession HTTP GET',
-						'Custom session GET',
-						'Alamofire HTTPS GET',
-						'Alamofire HTTP GET',
-					];
-					for (const [index, button] of iosButtons.entries()) {
-						const marker = `mock-${index}`;
-						const event = await pauseByTapping(id, button, listener);
-						const response = runMobilecliJson(['network', 'fulfill', '--device', id,
-							'--id', event.requestId, '--status', '200', '--body', marker]);
-						expect(response.status).toBe('ok');
-						await expectResultToContain(id, marker);
-					}
-				});
-			});
-
-			test('iOS simulator agent is reused after the daemon restarts', async () => {
-				const id = deviceOrSkip();
-				test.skip(platform !== 'ios' || !isSimulator, 'reads the simulator app pid');
-				await showNetworkScreen(id, buttons.get);
-				const appPID = simulatorPlaygroundPID(id);
-				expect(appPID).toBeTruthy();
-
-				await withListener(id, [TODOS], async listener => {
-					fulfill(id, await pauseByTapping(id, buttons.get, listener), 'before-restart');
-					await expectResultToContain(id, 'before-restart');
+			if (platform === 'ios') {
+				test('iOS URLSession and Alamofire HTTP and HTTPS requests can be fulfilled', async () => {
+					const id = deviceOrSkip();
+					await showNetworkScreen(id, 'Alamofire HTTP GET');
+					await withListener(id, [TODOS], async listener => {
+						const iosButtons = [
+							'URLSession.shared GET',
+							'URLSession HTTP GET',
+							'Custom session GET',
+							'Alamofire HTTPS GET',
+							'Alamofire HTTP GET',
+						];
+						for (const [index, button] of iosButtons.entries()) {
+							const marker = `mock-${index}`;
+							const event = await pauseByTapping(id, button, listener);
+							const response = runMobilecliJson(['network', 'fulfill', '--device', id,
+								'--id', event.requestId, '--status', '200', '--body', marker]);
+							expect(response.status).toBe('ok');
+							await expectResultToContain(id, marker);
+						}
+					});
 				});
 
-				expect(runMobilecliJson(['daemon', 'stop']).status).toBe('ok');
-				expect(simulatorPlaygroundPID(id)).toBe(appPID);
+				test('iOS simulator agent is reused after the daemon restarts', {tag: '@simulator-only'}, async () => {
+					const id = deviceOrSkip();
+					await showNetworkScreen(id, buttons.get);
+					const appPID = simulatorPlaygroundPID(id);
+					expect(appPID).toBeTruthy();
 
-				await withListener(id, [TODOS], async listener => {
-					fulfill(id, await pauseByTapping(id, buttons.get, listener), 'after-restart');
-					await expectResultToContain(id, 'after-restart');
+					await withListener(id, [TODOS], async listener => {
+						fulfill(id, await pauseByTapping(id, buttons.get, listener), 'before-restart');
+						await expectResultToContain(id, 'before-restart');
+					});
+
+					expect(runMobilecliJson(['daemon', 'stop']).status).toBe('ok');
 					expect(simulatorPlaygroundPID(id)).toBe(appPID);
+
+					await withListener(id, [TODOS], async listener => {
+						fulfill(id, await pauseByTapping(id, buttons.get, listener), 'after-restart');
+						await expectResultToContain(id, 'after-restart');
+						expect(simulatorPlaygroundPID(id)).toBe(appPID);
+					});
 				});
-			});
+			}
 		});
 	});
 }
