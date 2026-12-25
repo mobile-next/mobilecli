@@ -3,6 +3,7 @@ package devices
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -113,6 +114,7 @@ type textParams struct {
 
 type AndroidDevice struct {
 	id          string
+	nameMu      sync.RWMutex // guards name, which is empty when it could not be read
 	name        string
 	version     string
 	state       string // "online" or "offline"
@@ -137,7 +139,9 @@ func (d *AndroidDevice) ID() string {
 }
 
 func (d *AndroidDevice) Name() string {
-	return d.name
+	d.nameMu.RLock()
+	defer d.nameMu.RUnlock()
+	return cmp.Or(d.name, d.model, d.id)
 }
 
 func (d *AndroidDevice) Version() string {
@@ -793,25 +797,45 @@ func getAndroidDeviceName(deviceID, avdName, model string) string {
 	}
 
 	// for real devices, try getting device name from settings
-	ctx, cancel := context.WithTimeout(context.Background(), androidDiscoveryGetpropTimeout)
+	return readAndroidDeviceName(deviceID, model, androidDiscoveryGetpropTimeout)
+}
+
+// readAndroidDeviceName returns the model when no name is set, and "" when the name cannot be read.
+func readAndroidDeviceName(deviceID, model string, timeout time.Duration) string {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	nameCmd := exec.CommandContext(ctx, getAdbPath(), "-s", deviceID, "shell", "settings", "get", "global", "device_name")
-	nameOutput, err := nameCmd.CombinedOutput()
-	if err == nil && len(nameOutput) > 0 {
-		name := strings.TrimSpace(string(nameOutput))
-		// settings returns "null" if the value is not set
-		if name != "" && name != "null" {
-			return name
-		}
+	nameOutput, err := nameCmd.Output()
+	if err != nil {
+		return ""
 	}
 
-	// fall back to the previously queried product model
-	if model != "" {
-		return model
+	name := strings.TrimSpace(string(nameOutput))
+	// settings returns "null" if the value is not set
+	if name == "" || name == "null" {
+		return cmp.Or(model, deviceID)
+	}
+	return name
+}
+
+// androidNameRefreshTimeout is short: a device that never answers is asked on every 'device info'.
+const androidNameRefreshTimeout = 1 * time.Second
+
+// RefreshUnreadName reads the device name again if it could not be read when the device was listed.
+func (d *AndroidDevice) RefreshUnreadName() {
+	d.nameMu.RLock()
+	unread := d.name == ""
+	d.nameMu.RUnlock()
+	if !unread {
+		return
 	}
 
-	return deviceID
+	name := readAndroidDeviceName(d.getAdbIdentifier(), d.model, androidNameRefreshTimeout)
+
+	d.nameMu.Lock()
+	defer d.nameMu.Unlock()
+	d.name = cmp.Or(name, d.name)
 }
 
 func getAndroidDeviceModel(deviceID string) (string, error) {

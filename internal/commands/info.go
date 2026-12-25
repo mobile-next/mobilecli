@@ -45,5 +45,8 @@ func findDeviceForInfo(deviceID string) (devices.ControllableDevice, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to start agent on device %s: %w", targetDevice.ID(), err)
 	}
+	if android, isAndroid := targetDevice.(*devices.AndroidDevice); isAndroid {
+		android.RefreshUnreadName()
+	}
 	return targetDevice, nil
 }
