@@ -1863,20 +1863,27 @@ func (d *AndroidDevice) removeRemoteFile(remotePath string) {
 const attrTrue = "true"
 
 type uiAutomatorXmlNode struct {
-	XMLName     xml.Name             `xml:"node"`
-	Class       string               `xml:"class,attr"`
-	Text        string               `xml:"text,attr"`
-	Bounds      string               `xml:"bounds,attr"`
-	Hint        string               `xml:"hint,attr"`
-	Focused     string               `xml:"focused,attr"`
-	ContentDesc string               `xml:"content-desc,attr"`
-	ResourceID  string               `xml:"resource-id,attr"`
-	Clickable   string               `xml:"clickable,attr"`
-	Checkable   string               `xml:"checkable,attr"`
-	Checked     string               `xml:"checked,attr"`
-	Enabled     string               `xml:"enabled,attr"`
-	Selected    string               `xml:"selected,attr"`
-	Nodes       []uiAutomatorXmlNode `xml:"node"`
+	XMLName       xml.Name `xml:"node"`
+	Class         string   `xml:"class,attr"`
+	Text          string   `xml:"text,attr"`
+	Bounds        string   `xml:"bounds,attr"`
+	Hint          string   `xml:"hint,attr"`
+	Focused       string   `xml:"focused,attr"`
+	ContentDesc   string   `xml:"content-desc,attr"`
+	ResourceID    string   `xml:"resource-id,attr"`
+	Clickable     string   `xml:"clickable,attr"`
+	Checkable     string   `xml:"checkable,attr"`
+	Checked       string   `xml:"checked,attr"`
+	Enabled       string   `xml:"enabled,attr"`
+	Selected      string   `xml:"selected,attr"`
+	Focusable     string   `xml:"focusable,attr"`
+	LongClickable string   `xml:"long-clickable,attr"`
+	Password      string   `xml:"password,attr"`
+	Scrollable    string   `xml:"scrollable,attr"`
+	Package       string   `xml:"package,attr"`
+	// not written by every Android version, see collectElements
+	VisibleToUser string               `xml:"visible-to-user,attr"`
+	Nodes         []uiAutomatorXmlNode `xml:"node"`
 }
 
 type uiAutomatorXml struct {
@@ -1892,20 +1899,26 @@ type uiRect struct {
 }
 
 type uiNode struct {
-	Class       string   `json:"class"`
-	Text        string   `json:"text"`
-	Hint        string   `json:"hint"`
-	ContentDesc string   `json:"content-desc"`
-	ResourceID  string   `json:"resource-id"`
-	Focused     bool     `json:"focused"`
-	Enabled     bool     `json:"enabled"`
-	Checked     bool     `json:"checked"`
-	Checkable   bool     `json:"checkable"`
-	Clickable   bool     `json:"clickable"`
-	Selected    bool     `json:"selected"`
-	Visible     bool     `json:"visible"`
-	Rect        uiRect   `json:"rect"`
-	Children    []uiNode `json:"children"`
+	Class         string `json:"class"`
+	Text          string `json:"text"`
+	Hint          string `json:"hint"`
+	ContentDesc   string `json:"content-desc"`
+	ResourceID    string `json:"resource-id"`
+	Focused       bool   `json:"focused"`
+	Enabled       bool   `json:"enabled"`
+	Checked       bool   `json:"checked"`
+	Checkable     bool   `json:"checkable"`
+	Clickable     bool   `json:"clickable"`
+	Selected      bool   `json:"selected"`
+	Focusable     bool   `json:"focusable"`
+	LongClickable bool   `json:"long-clickable"`
+	Password      bool   `json:"password"`
+	Scrollable    bool   `json:"scrollable"`
+	Package       string `json:"package"`
+	// a pointer, so that a node without it is not taken as hidden
+	Visible  *bool    `json:"visible,omitempty"`
+	Rect     uiRect   `json:"rect"`
+	Children []uiNode `json:"children"`
 	// a slider, progress bar or rating bar's RangeInfo
 	Range *types.ScreenElementRange `json:"range"`
 	// text can be typed into the node (EditText and the like)
@@ -1950,19 +1963,26 @@ func setPlaceholderFromHint(element *types.ScreenElement, hint string) {
 // androidNodeAttrs is what both node sources (uiautomator XML and the
 // DeviceServer dump) report about a node, in one shape.
 type androidNodeAttrs struct {
-	class       string
-	text        string
-	contentDesc string
-	hint        string
-	resourceID  string
-	clickable   bool
-	checkable   bool
-	focused     bool
-	disabled    bool
-	checked     bool
-	selected    bool
-	paneTitle   string
-	rect        types.ScreenElementRect
+	class         string
+	text          string
+	contentDesc   string
+	hint          string
+	resourceID    string
+	clickable     bool
+	checkable     bool
+	focused       bool
+	disabled      bool
+	checked       bool
+	selected      bool
+	focusable     bool
+	longClickable bool
+	password      bool
+	scrollable    bool
+	// hidden is true only when the source says the node is not visible to the user
+	hidden    bool
+	pkg       string
+	paneTitle string
+	rect      types.ScreenElementRect
 	// value is a slider's position or a text field's content, "" when it has none
 	value       string
 	sliderRange *types.ScreenElementRange
@@ -2047,6 +2067,27 @@ func (a androidNodeAttrs) toScreenElement(children []types.ScreenElement) types.
 	if a.clickable {
 		element.Clickable = &isTrue
 	}
+	if a.checkable {
+		element.Checkable = &isTrue
+	}
+	if a.focusable {
+		element.Focusable = &isTrue
+	}
+	if a.longClickable {
+		element.LongClickable = &isTrue
+	}
+	if a.password {
+		element.Password = &isTrue
+	}
+	if a.scrollable {
+		element.Scrollable = &isTrue
+	}
+	if a.hidden {
+		element.Visible = &isFalse
+	}
+	if a.pkg != "" {
+		element.Package = &a.pkg
+	}
 
 	// default type if class is empty
 	if element.Type == "" {
@@ -2077,10 +2118,16 @@ func (d *AndroidDevice) collectElements(node uiAutomatorXmlNode) []types.ScreenE
 		focused:     node.Focused == attrTrue,
 		// uiautomator omits the attribute for some nodes, so treat "false"
 		// explicitly rather than "not true"
-		disabled: node.Enabled == "false",
-		checked:  node.Checked == attrTrue,
-		selected: node.Selected == attrTrue,
-		rect:     d.getScreenElementRect(node.Bounds),
+		disabled:      node.Enabled == "false",
+		checked:       node.Checked == attrTrue,
+		selected:      node.Selected == attrTrue,
+		focusable:     node.Focusable == attrTrue,
+		longClickable: node.LongClickable == attrTrue,
+		password:      node.Password == attrTrue,
+		scrollable:    node.Scrollable == attrTrue,
+		hidden:        node.VisibleToUser == "false",
+		pkg:           node.Package,
+		rect:          d.getScreenElementRect(node.Bounds),
 	}
 	if !attrs.isScreenElement() {
 		return childElements
@@ -2117,20 +2164,26 @@ func collectUiNodeElements(nodes []uiNode) []types.ScreenElement {
 		childElements := collectUiNodeElements(node.Children)
 
 		attrs := androidNodeAttrs{
-			class:       node.Class,
-			text:        node.Text,
-			contentDesc: node.ContentDesc,
-			hint:        node.Hint,
-			resourceID:  node.ResourceID,
-			clickable:   node.Clickable,
-			checkable:   node.Checkable,
-			focused:     node.Focused,
-			disabled:    !node.Enabled,
-			checked:     node.Checked,
-			selected:    node.Selected,
-			paneTitle:   node.PaneTitle,
-			value:       nodeValue(node),
-			sliderRange: node.Range,
+			class:         node.Class,
+			text:          node.Text,
+			contentDesc:   node.ContentDesc,
+			hint:          node.Hint,
+			resourceID:    node.ResourceID,
+			clickable:     node.Clickable,
+			checkable:     node.Checkable,
+			focused:       node.Focused,
+			disabled:      !node.Enabled,
+			checked:       node.Checked,
+			selected:      node.Selected,
+			focusable:     node.Focusable,
+			longClickable: node.LongClickable,
+			password:      node.Password,
+			scrollable:    node.Scrollable,
+			hidden:        node.Visible != nil && !*node.Visible,
+			pkg:           node.Package,
+			paneTitle:     node.PaneTitle,
+			value:         nodeValue(node),
+			sliderRange:   node.Range,
 			rect: types.ScreenElementRect{
 				X:      node.Rect.X,
 				Y:      node.Rect.Y,

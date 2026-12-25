@@ -905,3 +905,133 @@ func TestCollectUiNodeElementsKeepsLabeledInnerWebView(t *testing.T) {
 		t.Errorf("expected the inner WebView's text and identifier, got %+v", inner)
 	}
 }
+
+// The DeviceServer reports more about a node than the states above. They must come
+// through as it reports them, only when they differ from the default, so that a
+// client can read them without the raw dump.
+func TestCollectUiNodeElementsReportsNodeProperties(t *testing.T) {
+	var nodes []uiNode
+	payload := `[{"class":"android.widget.EditText","content-desc":"input-password","package":"com.wdiodemoapp",
+		"checkable":true,"focusable":true,"long-clickable":true,"password":true,"scrollable":true,"visible":false,
+		"enabled":true,"rect":{"x":180,"y":1033,"width":820,"height":120}}]`
+	if err := json.Unmarshal([]byte(payload), &nodes); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	output := collectUiNodeElements(nodes)
+
+	if len(output) != 1 {
+		t.Fatalf("expected 1 element, got %d: %+v", len(output), output)
+	}
+	e := output[0]
+	for name, value := range map[string]*bool{"checkable": e.Checkable, "focusable": e.Focusable, "longClickable": e.LongClickable, "password": e.Password, "scrollable": e.Scrollable} {
+		if value == nil || !*value {
+			t.Errorf("expected %s to be true, got %+v", name, value)
+		}
+	}
+	if e.Visible == nil || *e.Visible {
+		t.Errorf("expected Visible to be false, got %+v", e.Visible)
+	}
+	if e.Package == nil || *e.Package != "com.wdiodemoapp" {
+		t.Errorf("expected Package com.wdiodemoapp, got %+v", e.Package)
+	}
+}
+
+// The defaults are left out, as for the other states. A node without "visible"
+// (an older DeviceServer) is not taken as hidden.
+func TestCollectUiNodeElementsLeavesDefaultNodePropertiesUnset(t *testing.T) {
+	var nodes []uiNode
+	payload := `[{"class":"android.widget.Button","text":"OK","enabled":true,"rect":{"x":0,"y":0,"width":100,"height":50}},
+		{"class":"android.widget.Button","text":"Cancel","enabled":true,"visible":true,"rect":{"x":0,"y":60,"width":100,"height":50}}]`
+	if err := json.Unmarshal([]byte(payload), &nodes); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	output := collectUiNodeElements(nodes)
+
+	if len(output) != 2 {
+		t.Fatalf("expected 2 elements, got %d: %+v", len(output), output)
+	}
+	for _, e := range output {
+		if e.Checkable != nil || e.Focusable != nil || e.LongClickable != nil || e.Password != nil || e.Scrollable != nil || e.Visible != nil || e.Package != nil {
+			t.Errorf("expected the defaults to be unset, got %+v", e)
+		}
+	}
+}
+
+// The uiautomator fallback reports the same properties as attributes.
+func TestCollectElementsReportsNodeProperties(t *testing.T) {
+	d := &AndroidDevice{}
+	tree := uiAutomatorXmlNode{
+		Class:         "android.widget.ScrollView",
+		ContentDesc:   "Login-screen",
+		Package:       "com.wdiodemoapp",
+		Checkable:     "false",
+		Focusable:     "true",
+		LongClickable: "true",
+		Password:      "false",
+		Scrollable:    "true",
+		VisibleToUser: "false",
+		Bounds:        "[0,142][1080,2177]",
+	}
+
+	output := d.collectElements(tree)
+
+	if len(output) != 1 {
+		t.Fatalf("expected 1 element, got %d: %+v", len(output), output)
+	}
+	e := output[0]
+	if e.Checkable != nil || e.Password != nil {
+		t.Errorf("expected Checkable and Password to be unset, got %+v %+v", e.Checkable, e.Password)
+	}
+	if e.Focusable == nil || e.LongClickable == nil || e.Scrollable == nil {
+		t.Errorf("expected Focusable, LongClickable and Scrollable to be true, got %+v", e)
+	}
+	if e.Visible == nil || *e.Visible {
+		t.Errorf("expected Visible to be false, got %+v", e.Visible)
+	}
+	if e.Package == nil || *e.Package != "com.wdiodemoapp" {
+		t.Errorf("expected Package com.wdiodemoapp, got %+v", e.Package)
+	}
+}
+
+// The raw format is the DeviceServer's dump passed through uiNode, so it must keep
+// the properties too.
+func TestUiNodeKeepsNodePropertiesInRawFormat(t *testing.T) {
+	var node uiNode
+	payload := `{"class":"android.widget.EditText","package":"com.wdiodemoapp","focusable":true,"long-clickable":true,"password":true,"scrollable":false,"visible":true}`
+	if err := json.Unmarshal([]byte(payload), &node); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	raw, err := json.Marshal(node)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	for _, want := range []string{`"package":"com.wdiodemoapp"`, `"focusable":true`, `"long-clickable":true`, `"password":true`, `"scrollable":false`, `"visible":true`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("expected %s in %s", want, raw)
+		}
+	}
+}
+
+func TestUiNodeWithoutVisibleLeavesItOutOfRawFormat(t *testing.T) {
+	for payload, want := range map[string]bool{
+		`{"class":"android.widget.EditText"}`:                 false,
+		`{"class":"android.widget.EditText","visible":false}`: true,
+	} {
+		var node uiNode
+		if err := json.Unmarshal([]byte(payload), &node); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		raw, err := json.Marshal(node)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if strings.Contains(string(raw), `"visible":null`) {
+			t.Errorf("visible is null in %s", raw)
+		}
+		if got := strings.Contains(string(raw), `"visible":false`); got != want {
+			t.Errorf("%s: \"visible\":false in the output is %v, want %v: %s", payload, got, want, raw)
+		}
+	}
+}
