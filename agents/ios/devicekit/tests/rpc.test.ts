@@ -219,11 +219,11 @@ test.describe("device.io.swipe", () => {
         y1: 400,
         x2: 200,
         y2: 200,
-        duration: 1.5,
+        duration: 3,
       }),
     );
     expect(result).toBeTruthy();
-    expect(Date.now() - started).toBeGreaterThanOrEqual(1400);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(3000);
   });
 
   test("fails without coordinates", async ({ request }) => {
