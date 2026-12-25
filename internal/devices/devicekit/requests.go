@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -42,6 +43,16 @@ type RPCError struct {
 
 func (e *RPCError) Error() string {
 	return fmt.Sprintf("RPC error %d: %s", e.Code, e.Message)
+}
+
+// explainOldAgent says to reinstall the agent when err means that it has no method
+// for feature. Any other error, nil included, is returned as it is.
+func explainOldAgent(err error, feature string) error {
+	var rpcErr *RPCError
+	if errors.As(err, &rpcErr) && rpcErr.Code == rpcMethodNotFound {
+		return fmt.Errorf("the agent on this device does not support %s, run `mobilecli agent install --force` (real devices also need `--provisioning-profile`)", feature)
+	}
+	return err
 }
 
 // a var so tests can shorten it
