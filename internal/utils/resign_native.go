@@ -107,7 +107,7 @@ func newNativeSigner(profile *provisioningProfile, deviceUDID string, opts Resig
 	}
 	identity, err := gocodesign.LoadSigningIdentity(data, opts.P12Password)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load signing certificate %s (its password is read from %s): %w", opts.P12Path, P12PasswordEnv, err)
+		return nil, fmt.Errorf("failed to load signing certificate %s (its password is read from %s on the command line, and from p12Password in a server request): %w", opts.P12Path, P12PasswordEnv, err)
 	}
 
 	certificate := identity.Certificate
