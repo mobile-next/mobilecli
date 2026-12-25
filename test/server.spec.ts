@@ -317,6 +317,7 @@ test.describe('rpc method validation', () => {
 		{name: 'device.io.longpress without y', method: 'device.io.longpress', params: {x: 100}, mentions: "'y'"},
 		{name: 'device.io.doubletap without y', method: 'device.io.doubletap', params: {x: 100}, mentions: "'y'"},
 		{name: 'device.io.swipe without x2', method: 'device.io.swipe', params: {x1: 1, y1: 2, y2: 4}, mentions: 'x2'},
+		{name: 'device.io.swipe with a null x1', method: 'device.io.swipe', params: {x1: null, y1: 2, x2: 3, y2: 4}, mentions: "'x1'"},
 		{name: 'device.io.drag without to', method: 'device.io.drag', params: {from: {x: 10, y: 10}}, mentions: "'to'"},
 		{name: 'device.io.drag from a point without y', method: 'device.io.drag', params: {from: {x: 10}, to: {ref: '@e2'}}, mentions: "'from'"},
 		{name: 'device.io.pinch without direction', method: 'device.io.pinch', params: {x: 500, y: 500}, mentions: 'direction'},
