@@ -42,6 +42,28 @@ func hasText(value *string) bool {
 	return value != nil && *value != ""
 }
 
+// isCheckedValue reports whether an element's value says it is checked. A
+// switch says "1". iOS has no checked trait for a checkbox or radio button, so
+// React Native writes the role and the state into the value instead, joined by
+// commas: "checkbox, checked", "radio button, unchecked".
+func isCheckedValue(elementType, value string) bool {
+	if elementType == "Switch" {
+		return value == "1"
+	}
+
+	role, states, found := strings.Cut(value, ",")
+	role = strings.TrimSpace(role)
+	if !found || (role != "checkbox" && role != "radio button") {
+		return false
+	}
+	for _, state := range strings.Split(states, ",") {
+		if strings.TrimSpace(state) == "checked" {
+			return true
+		}
+	}
+	return false
+}
+
 const elementTypeWebView = "WebView"
 
 // acceptedSourceTypes are the element types (XCUIElementType prefix stripped)
@@ -106,9 +128,9 @@ func filterSourceElements(source sourceTreeElement) []types.ScreenElement {
 		Children: childElements,
 	}
 
-	// a switch reports its state only as value "1" / "0"; report it as
-	// checked too, like android, which only sets it when true
-	if elementType == "Switch" && source.Value != nil && *source.Value == "1" {
+	// a switch, checkbox or radio button reports its state only in its value;
+	// report it as checked too, like android, which only sets it when true
+	if source.Value != nil && isCheckedValue(elementType, *source.Value) {
 		isChecked := true
 		element.Checked = &isChecked
 	}
