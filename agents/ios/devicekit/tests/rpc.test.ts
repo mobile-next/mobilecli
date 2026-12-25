@@ -363,6 +363,14 @@ test.describe("device.io.button", () => {
     const error = returnsError(await rpc(request, "device.io.button", { button: "HOME" }));
     expect(error.code).toBeTruthy();
   });
+
+  for (const button of ["volumeUp", "volumeDown"]) {
+    test(`fails with ${button} on a simulator`, async ({ request }) => {
+      const error = returnsError(await rpc(request, "device.io.button", { button }));
+      expect(error.code).toBe(-32603);
+      expect(error.message).toBe(`${button} button is not available on the Simulator`);
+    });
+  }
 });
 
 // ---------------------------------------------------------------------------

@@ -184,7 +184,7 @@ mobilecli device location clear --device <device-id>
 
 - `HOME` - ホームボタン
 - `POWER` - 電源（サイド）ボタン。`LOCK` はエイリアス
-- `VOLUME_UP`, `VOLUME_DOWN` - 音量の上げ下げ
+- `VOLUME_UP`, `VOLUME_DOWN` - 音量の上げ下げ（iOS シミュレーターでは使用不可）
 - `ENTER` - Enter キー
 - `BACK` - 戻るボタン（Android のみ）
 - `APP_SWITCH` - 最近使ったアプリ（Android のみ）

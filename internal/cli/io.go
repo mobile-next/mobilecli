@@ -176,7 +176,8 @@ var ioButtonCmd = &cobra.Command{
 Android: %s
 iOS:     %s
 
-POWER and LOCK are the same button.`,
+POWER and LOCK are the same button.
+VOLUME_UP and VOLUME_DOWN are not available on iOS simulators.`,
 		strings.Join(devices.AndroidButtonNames(), ", "),
 		strings.Join(devicekit.ButtonNames(), ", ")),
 	Args: cobra.ExactArgs(1),
