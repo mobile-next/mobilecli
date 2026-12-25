@@ -335,7 +335,8 @@ type ScrollUntilOptions struct {
 	Duration int
 	// Hold is how long the finger stands still before it lifts, in ms
 	Hold int
-	// Area to swipe in; nil swipes in the first ScrollView on the screen
+	// Area to swipe in; nil swipes in the first ScrollView on the screen on
+	// Android, and in the whole screen on iOS
 	Area      *types.ScreenElementRect
 	StopAtEnd bool
 	// Timeout is how long the swipes may take together, in ms
@@ -351,7 +352,8 @@ type ScrollUntilResult struct {
 	EndReached bool `json:"endReached"`
 	// Matches is how many elements matched in the last look
 	Matches int `json:"matches"`
-	// NoScrollArea is true when no area was given and the screen has no ScrollView
+	// NoScrollArea is true when no area was given and the screen has no
+	// ScrollView, on Android
 	NoScrollArea bool           `json:"noScrollArea,omitempty"`
 	TimedOut     bool           `json:"timedOut,omitempty"`
 	Element      *ScreenElement `json:"element,omitempty"`
