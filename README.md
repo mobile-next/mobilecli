@@ -266,7 +266,7 @@ VoiceOver stays on after mobilecli exits, so turn it off when done. While it is 
 
 - `HOME` - Home button
 - `POWER` - Power (side) button. `LOCK` is an alias
-- `VOLUME_UP`, `VOLUME_DOWN` - Volume up and down
+- `VOLUME_UP`, `VOLUME_DOWN` - Volume up and down (not on iOS simulators)
 - `ENTER` - Enter key
 - `BACK` - Back button (Android only)
 - `APP_SWITCH` - Recent apps (Android only)

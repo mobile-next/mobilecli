@@ -164,7 +164,7 @@ All methods follow the [JSON-RPC 2.0](https://www.jsonrpc.org/specification) spe
 | `device.io.longpress` | Long press at (x, y) for a duration |
 | `device.io.gesture` | Multi-finger gesture with press/move/release actions |
 | `device.io.text` | Type text into the focused field |
-| `device.io.button` | Press a hardware button (`home`, `lock`, `volumeUp`, `volumeDown`) |
+| `device.io.button` | Press a hardware button (`home`, `lock`, `volumeUp`, `volumeDown`). The volume buttons return an error on simulators |
 
 #### Device
 
