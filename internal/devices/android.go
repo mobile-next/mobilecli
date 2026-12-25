@@ -32,6 +32,10 @@ import (
 
 const androidDiscoveryGetpropTimeout = 5 * time.Second
 
+// androidVersionRefreshTimeout is short because a device that never gives its
+// version is asked again on every 'device info'.
+const androidVersionRefreshTimeout = 1 * time.Second
+
 // uiAutomatorDumpRunner runs one `uiautomator dump` and returns its raw output
 type uiAutomatorDumpRunner func() ([]byte, error)
 
@@ -114,10 +118,12 @@ type textParams struct {
 type AndroidDevice struct {
 	id          string
 	name        string
-	version     string
 	state       string // "online" or "offline"
 	transportID string // adb transport ID (e.g., "emulator-5554"), only set for online devices
 	model       string
+
+	versionMu sync.RWMutex
+	version   string
 
 	// host port of the DeviceServer once it's known to be up and current
 	serverMu   sync.Mutex
@@ -141,7 +147,29 @@ func (d *AndroidDevice) Name() string {
 }
 
 func (d *AndroidDevice) Version() string {
+	d.versionMu.RLock()
+	defer d.versionMu.RUnlock()
 	return d.version
+}
+
+// RefreshUnknownVersion reads the Android version again if it could not be read
+// when the device was listed. The daemon keeps using the device long after that.
+func (d *AndroidDevice) RefreshUnknownVersion() {
+	if d.Version() != androidVersionUnknown {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), androidVersionRefreshTimeout)
+	defer cancel()
+
+	version := getAndroidDeviceVersion(ctx, d.getAdbIdentifier())
+	if version == androidVersionUnknown {
+		return
+	}
+
+	d.versionMu.Lock()
+	defer d.versionMu.Unlock()
+	d.version = version
 }
 
 func (d *AndroidDevice) Platform() string {
@@ -713,7 +741,7 @@ func parseAdbDevicesOutput(output string) []ControllableDevice {
 					continue
 				}
 
-				version := getAndroidDeviceVersion(transportID)
+				version := getAndroidDeviceVersion(context.Background(), transportID)
 
 				devices = append(devices, &AndroidDevice{
 					id:          deviceID,
@@ -731,32 +759,33 @@ func parseAdbDevicesOutput(output string) []ControllableDevice {
 }
 
 func getAndroidProperty(deviceID, property string) (string, error) {
-	return runAndroidGetprop(deviceID, property)
+	return runAndroidGetprop(context.Background(), deviceID, property)
 }
 
 // getAllAndroidProperties returns the output of 'getprop' with no arguments: every
 // property, one "[name]: [value]" per line.
-func getAllAndroidProperties(deviceID string) (string, error) {
-	return runAndroidGetprop(deviceID)
+func getAllAndroidProperties(ctx context.Context, deviceID string) (string, error) {
+	return runAndroidGetprop(ctx, deviceID)
 }
 
-// runAndroidGetprop runs 'getprop' on the device with the given arguments. When it
-// times out, the error wraps context.DeadlineExceeded.
-func runAndroidGetprop(deviceID string, args ...string) (string, error) {
+// runAndroidGetprop runs 'getprop' on the device with the given arguments, for at
+// most androidDiscoveryGetpropTimeout. When it times out, the error wraps
+// context.DeadlineExceeded.
+func runAndroidGetprop(ctx context.Context, deviceID string, args ...string) (string, error) {
 	what := strings.Join(args, " ")
 	if what == "" {
 		what = "all properties"
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), androidDiscoveryGetpropTimeout)
+	ctx, cancel := context.WithTimeout(ctx, androidDiscoveryGetpropTimeout)
 	defer cancel()
 
 	adbArgs := append([]string{"-s", deviceID, "shell", "getprop"}, args...)
 	propertyCmd := exec.CommandContext(ctx, getAdbPath(), adbArgs...)
-	propertyOutput, err := propertyCmd.CombinedOutput()
+	propertyOutput, err := propertyCmd.Output()
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
-			utils.Verbose("getprop timed out after 5 seconds for Android device %s while reading %s; you probably want to run 'adb kill-server'", deviceID, what)
+			utils.Verbose("getprop timed out for Android device %s while reading %s; you probably want to run 'adb kill-server'", deviceID, what)
 			return "", fmt.Errorf("getprop %s: %w", what, context.DeadlineExceeded)
 		}
 		utils.Verbose("getprop failed for Android device %s while reading %s: %v; you probably want to run 'adb kill-server'", deviceID, what, err)
@@ -825,10 +854,10 @@ func getAndroidDeviceModel(deviceID string) (string, error) {
 // "ro.build.version.release": it exits with 255 and no output. Reading every property
 // does not name it, so it is the fallback. On those ROMs the value it gives may be
 // rewritten to an old version. See https://github.com/mobile-next/mobilecli/issues/591
-func getAndroidDeviceVersion(deviceID string) string {
+func getAndroidDeviceVersion(ctx context.Context, deviceID string) string {
 	const property = "ro.build.version.release"
 
-	version, err := getAndroidProperty(deviceID, property)
+	version, err := runAndroidGetprop(ctx, deviceID, property)
 	if err == nil && version != "" {
 		return version
 	}
@@ -836,7 +865,7 @@ func getAndroidDeviceVersion(deviceID string) string {
 		return androidVersionUnknown
 	}
 
-	dump, err := getAllAndroidProperties(deviceID)
+	dump, err := getAllAndroidProperties(ctx, deviceID)
 	if err != nil {
 		return androidVersionUnknown
 	}
