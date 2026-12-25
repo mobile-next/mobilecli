@@ -41,3 +41,24 @@ func TestIoTapAndLongPressRejectNegativeCoordinates(t *testing.T) {
 		assert.EqualError(t, err, "x and y coordinates must be non-negative, got x=-1, y=-2", method)
 	}
 }
+
+func TestIoSwipeRejectsMissingCoordinates(t *testing.T) {
+	for params, want := range map[string]string{
+		`{"deviceId":"__nope__","y1":2,"x2":3,"y2":4}`:           "'x1' is required",
+		`{"deviceId":"__nope__","x1":null,"y1":2,"x2":3,"y2":4}`: "'x1' is required",
+		`{"deviceId":"__nope__","x1":1,"x2":3,"y2":4}`:           "'y1' is required",
+		`{"deviceId":"__nope__","x1":1,"y1":null,"x2":3,"y2":4}`: "'y1' is required",
+		`{"deviceId":"__nope__","x1":1,"y1":2,"y2":4}`:           "'x2' is required",
+		`{"deviceId":"__nope__","x1":1,"y1":2,"x2":null,"y2":4}`: "'x2' is required",
+		`{"deviceId":"__nope__","x1":1,"y1":2,"x2":3}`:           "'y2' is required",
+		`{"deviceId":"__nope__","x1":1,"y1":2,"x2":3,"y2":null}`: "'y2' is required",
+	} {
+		_, err := handleIoSwipe(json.RawMessage(params))
+		assert.EqualError(t, err, want, params)
+	}
+}
+
+func TestIoSwipeAcceptsZeroCoordinates(t *testing.T) {
+	_, err := handleIoSwipe(json.RawMessage(`{"deviceId":"__nope__","x1":0,"y1":0,"x2":0,"y2":0}`))
+	assert.ErrorContains(t, err, "device not found")
+}
