@@ -24,7 +24,7 @@ struct RunningApp {
             .compactMap { $0["bundleId"] as? String }
             .filter { $0 != unresolvedBundleId }
 
-        NSLog("Detected running apps: \(runningAppIds)")
+        NSLog("%@", "Detected running apps: \(runningAppIds)")
 
         // the only listed app is not always in front (Safari in the background
         // while an app under Rosetta is in front), so check its state too

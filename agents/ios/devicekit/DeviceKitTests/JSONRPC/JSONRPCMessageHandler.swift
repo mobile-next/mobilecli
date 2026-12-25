@@ -16,9 +16,9 @@ struct JSONRPCMessageHandler: WSMessageHandler {
                 for await message in client {
                     switch message {
                     case .text(let text):
-                        NSLog("Received text message: \(text.prefix(200))...")
+                        NSLog("%@", "Received text message: \(text.prefix(200))...")
                         let response = await dispatcher.dispatch(text)
-                        NSLog("Sending response: \(response.prefix(200))...")
+                        NSLog("%@", "Sending response: \(response.prefix(200))...")
                         continuation.yield(WSMessage.text(response))
 
                     case .data(let data):

@@ -14,7 +14,7 @@ const SAFARI_BUNDLE_ID = "com.apple.mobilesafari";
 type RpcError = { code: number; message?: string };
 type RpcResponse = {
   jsonrpc: string;
-  id: number;
+  id: number | string;
   result?: any;
   error?: RpcError;
 };
@@ -40,6 +40,36 @@ async function rpc(
     },
   });
   return (await res.json()) as RpcResponse;
+}
+
+async function sendOverHttp(request: APIRequestContext, body: string): Promise<RpcResponse> {
+  const res = await request.post(`${BASE_URL}/rpc`, {
+    headers: { "Content-Type": "application/json" },
+    data: Buffer.from(body),
+  });
+  return (await res.json()) as RpcResponse;
+}
+
+function sendOverWebSocket(_request: APIRequestContext, body: string): Promise<RpcResponse> {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(`${BASE_URL.replace("http", "ws")}/ws`);
+    let state = "connecting";
+    socket.onopen = () => {
+      state = "waiting for the response";
+      socket.send(body);
+    };
+    socket.onmessage = ({ data }) => {
+      resolve(JSON.parse(data) as RpcResponse);
+      socket.close();
+    };
+    socket.onerror = () => reject(new Error(`websocket failed while ${state}`));
+    socket.onclose = () => reject(new Error(`websocket closed while ${state}`));
+  });
+}
+
+async function expectHealthy(request: APIRequestContext): Promise<void> {
+  const res = await request.get(`${BASE_URL}/health`);
+  expect(await res.text()).toBe("OK");
 }
 
 function returnsResult(response: RpcResponse): any {
@@ -619,6 +649,37 @@ test.describe("error handling", () => {
     const error = returnsError(await rpc(request, "nonexistent.method"));
     expect(error.code).toBe(-32601);
   });
+
+  // iOS 27.3 survives nine or fewer of these used as a format string
+  const percentSigns = "%@ ".repeat(20);
+
+  for (const [transport, send] of [["HTTP", sendOverHttp], ["WebSocket", sendOverWebSocket]] as const) {
+    test(`answers a request with percent signs over ${transport}`, async ({ request }) => {
+      const body = JSON.stringify({
+        jsonrpc: "2.0",
+        method: "nonexistent.method",
+        params: { text: percentSigns },
+        id: 1,
+      });
+
+      const error = returnsError(await send(request, body));
+      expect(error.code).toBe(-32601);
+      await expectHealthy(request);
+    });
+
+    test(`sends a response with percent signs over ${transport}`, async ({ request }) => {
+      const bodyWithoutPercentSigns = JSON.stringify({
+        jsonrpc: "2.0",
+        method: "nonexistent.method",
+        id: percentSigns,
+      }).replaceAll("%", "\\u0025");
+
+      const response = await send(request, bodyWithoutPercentSigns);
+      expect(returnsError(response).code).toBe(-32601);
+      expect(response.id).toBe(percentSigns);
+      await expectHealthy(request);
+    });
+  }
 });
 
 // ---------------------------------------------------------------------------
