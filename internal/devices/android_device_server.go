@@ -320,12 +320,32 @@ func embeddedDexSHA256() string {
 // resent: the server may still be running it, and repeating a tap or a line of
 // text is worse than reporting the timeout.
 func (d *AndroidDevice) serverRequest(method string, params any) (json.RawMessage, error) {
-	return d.serverRequestWithTimeout(method, params, defaultAgentTimeout)
+	port, err := d.ensureDeviceServerReady()
+	if err != nil {
+		return nil, err
+	}
+
+	raw, err := agentRequest(port, method, params)
+	if !errors.Is(err, errAgentUnreachable) {
+		return raw, err
+	}
+
+	utils.Verbose("device server on port %d is gone, starting it again", port)
+	d.forgetDeviceServer()
+	port, startErr := d.ensureDeviceServerReady()
+	if startErr != nil {
+		return nil, fmt.Errorf("%w (restart failed: %v)", err, startErr)
+	}
+	return agentRequest(port, method, params)
 }
 
-// serverRequestWithTimeout is serverRequest for a method that may take longer
-// than the default timeout on the device.
-func (d *AndroidDevice) serverRequestWithTimeout(method string, params any, timeout time.Duration) (json.RawMessage, error) {
+// serverRequestNotRepeated is serverRequest for a method that may take longer
+// than the default timeout, and that must not run twice, such as one that
+// swipes. A connection that breaks while the DeviceServer still answers may
+// have broken after the server ran the request, so that error is returned
+// rather than the request sent again. A server that no longer answers is set
+// up again and the request sent once more, as serverRequest does.
+func (d *AndroidDevice) serverRequestNotRepeated(method string, params any, timeout time.Duration) (json.RawMessage, error) {
 	port, err := d.ensureDeviceServerReady()
 	if err != nil {
 		return nil, err
@@ -334,6 +354,9 @@ func (d *AndroidDevice) serverRequestWithTimeout(method string, params any, time
 	raw, err := agentRequestWithTimeout(port, method, params, timeout)
 	if !errors.Is(err, errAgentUnreachable) {
 		return raw, err
+	}
+	if isAgentReady(port) {
+		return nil, fmt.Errorf("%w; not sent again, the device may have run it", err)
 	}
 
 	utils.Verbose("device server on port %d is gone, starting it again", port)
