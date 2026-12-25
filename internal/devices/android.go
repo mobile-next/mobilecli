@@ -3,6 +3,7 @@ package devices
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -1985,24 +1986,44 @@ func (a androidNodeAttrs) isWebView() bool {
 
 const androidWebViewClass = "android.webkit.WebView"
 
-// unwrapNestedWebView returns the children of a WebView's single child when that
-// child is a second WebView node with the same bounds, as Chromium reports it,
-// so the page shows up as one WebView rather than two. An inner WebView that
-// carries a label is kept, so its text and identifier are not lost.
-func (a androidNodeAttrs) unwrapNestedWebView(children []types.ScreenElement) []types.ScreenElement {
-	if !a.isWebView() || len(children) != 1 {
-		return children
+// On a page that is not zoomed, Chromium rounds its node up by at most two CSS
+// pixels, which is 8 px at 640 dpi.
+const webViewSizeTolerance = 8
+
+// unwrapNestedWebView merges a WebView's single child into it when that child is
+// a second WebView node in the same place, as Chromium reports it, so the page
+// shows up as one WebView rather than two. What only the inner node reports, such
+// as the page title, is kept on the merged element.
+func unwrapNestedWebView(element *types.ScreenElement) {
+	if element.Type != androidWebViewClass || len(element.Children) != 1 {
+		return
 	}
-	inner := children[0]
-	if inner.Type != androidWebViewClass || inner.Rect != a.rect || isLabeledElement(inner) {
-		return children
+	inner := element.Children[0]
+	if inner.Type != androidWebViewClass || !isSameWebViewRect(element.Rect, inner.Rect) {
+		return
 	}
-	return inner.Children
+
+	if *element.Text == "" {
+		element.Text = inner.Text
+	}
+	element.Label = cmp.Or(element.Label, inner.Label)
+	element.Value = cmp.Or(element.Value, inner.Value)
+	element.Placeholder = cmp.Or(element.Placeholder, inner.Placeholder)
+	element.Identifier = cmp.Or(element.Identifier, inner.Identifier)
+	element.PaneTitle = cmp.Or(element.PaneTitle, inner.PaneTitle)
+	element.Range = cmp.Or(element.Range, inner.Range)
+	element.Focused = cmp.Or(element.Focused, inner.Focused)
+	element.Enabled = cmp.Or(element.Enabled, inner.Enabled)
+	element.Checked = cmp.Or(element.Checked, inner.Checked)
+	element.Selected = cmp.Or(element.Selected, inner.Selected)
+	element.Clickable = cmp.Or(element.Clickable, inner.Clickable)
+	element.Children = inner.Children
 }
 
-func isLabeledElement(e types.ScreenElement) bool {
-	hasText := e.Text != nil && *e.Text != ""
-	return hasText || e.Label != nil || e.Identifier != nil || e.Placeholder != nil || e.Value != nil || e.PaneTitle != nil
+func isSameWebViewRect(a, b types.ScreenElementRect) bool {
+	return a.X == b.X && a.Y == b.Y &&
+		max(a.Width-b.Width, b.Width-a.Width) <= webViewSizeTolerance &&
+		max(a.Height-b.Height, b.Height-a.Height) <= webViewSizeTolerance
 }
 
 func (a androidNodeAttrs) toScreenElement(children []types.ScreenElement) types.ScreenElement {
@@ -2010,7 +2031,7 @@ func (a androidNodeAttrs) toScreenElement(children []types.ScreenElement) types.
 		Type:     a.class,
 		Text:     &a.text,
 		Rect:     a.rect,
-		Children: a.unwrapNestedWebView(children),
+		Children: children,
 	}
 
 	// set placeholder from hint; text is left as the source reported it
@@ -2052,6 +2073,8 @@ func (a androidNodeAttrs) toScreenElement(children []types.ScreenElement) types.
 	if element.Type == "" {
 		element.Type = "text"
 	}
+
+	unwrapNestedWebView(&element)
 
 	return element
 }

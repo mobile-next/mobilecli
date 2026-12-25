@@ -2,6 +2,7 @@ package devices
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -878,7 +879,167 @@ func TestCollectUiNodeElementsKeepsUnlabeledWebViewOnce(t *testing.T) {
 	}
 }
 
-func TestCollectUiNodeElementsKeepsLabeledInnerWebView(t *testing.T) {
+func webViewNode(rect uiRect, children ...uiNode) uiNode {
+	return uiNode{Class: androidWebViewClass, Enabled: true, Rect: rect, Children: children}
+}
+
+func labeledWebViewNode(name string, rect uiRect, children ...uiNode) uiNode {
+	return uiNode{
+		Class:       androidWebViewClass,
+		Text:        name + " text",
+		Hint:        name + " hint",
+		ContentDesc: name + " label",
+		ResourceID:  name + " id",
+		PaneTitle:   name + " pane",
+		Range:       &types.ScreenElementRange{Max: 100, Current: float64(len(name))},
+		Focused:     true,
+		Checked:     true,
+		Selected:    true,
+		Clickable:   true,
+		Rect:        rect,
+		Children:    children,
+	}
+}
+
+func TestCollectUiNodeElementsMovesInnerWebViewAttributesToOuter(t *testing.T) {
+	rect := uiRect{X: 0, Y: 289, Width: 1080, Height: 2072}
+	button := uiNode{Class: "android.widget.Button", Text: "Sign in", Enabled: true, Rect: uiRect{X: 21, Y: 500, Width: 200, Height: 60}}
+	inner := labeledWebViewNode("page", rect, button)
+
+	output := collectUiNodeElements([]uiNode{webViewNode(rect, inner)})
+
+	if expected := collectUiNodeElements([]uiNode{inner}); !reflect.DeepEqual(output, expected) {
+		t.Errorf("expected everything the inner WebView reports, %+v, got %+v", expected, output)
+	}
+}
+
+func TestCollectUiNodeElementsPrefersOuterWebViewAttributes(t *testing.T) {
+	rect := uiRect{X: 0, Y: 289, Width: 1080, Height: 2072}
+
+	output := collectUiNodeElements([]uiNode{labeledWebViewNode("view", rect, labeledWebViewNode("other page", rect))})
+
+	if expected := collectUiNodeElements([]uiNode{labeledWebViewNode("view", rect)}); !reflect.DeepEqual(output, expected) {
+		t.Errorf("expected what the outer WebView reports, %+v, got %+v", expected, output)
+	}
+}
+
+func TestCollectUiNodeElementsMergesNestedWebViewsInTheSamePlace(t *testing.T) {
+	outerRect := uiRect{X: 0, Y: 289, Width: 1080, Height: 2072}
+	tests := []struct {
+		name          string
+		x, y          int
+		width, height int
+		merged        bool
+	}{
+		{"measured on Android 14 at 560 dpi", 0, 0, 5, 3, true},
+		{"8 px larger", 0, 0, 8, 8, true},
+		{"8 px smaller", 0, 0, -8, -8, true},
+		{"9 px wider", 0, 0, 9, 0, false},
+		{"9 px narrower", 0, 0, -9, 0, false},
+		{"9 px taller", 0, 0, 0, 9, false},
+		{"9 px shorter", 0, 0, 0, -9, false},
+		{"starts 1 px to the right", 1, 0, 0, 0, false},
+		{"starts 1 px lower", 0, 1, 0, 0, false},
+		{"a smaller page inside", 50, 200, -600, -1000, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			inner := webViewNode(uiRect{
+				X:      outerRect.X + tt.x,
+				Y:      outerRect.Y + tt.y,
+				Width:  outerRect.Width + tt.width,
+				Height: outerRect.Height + tt.height,
+			})
+			inner.Text = "Checkout"
+
+			output := collectUiNodeElements([]uiNode{webViewNode(outerRect, inner)})
+
+			if output[0].Rect != types.ScreenElementRect(outerRect) {
+				t.Errorf("expected the outer WebView's rect, got %+v", output[0].Rect)
+			}
+			titled := output[0]
+			if !tt.merged {
+				if len(output[0].Children) != 1 || screenElementText(output[0]) != "" {
+					t.Fatalf("expected two nested WebViews, the outer one without a title, got %+v", output)
+				}
+				titled = output[0].Children[0]
+			}
+			if len(titled.Children) != 0 || screenElementText(titled) != "Checkout" {
+				t.Errorf("expected the title on the last WebView, got %+v", output)
+			}
+		})
+	}
+}
+
+func TestCollectUiNodeElementsKeepsWebViewWithSeveralChildren(t *testing.T) {
+	rect := uiRect{X: 0, Y: 289, Width: 1080, Height: 2072}
+
+	output := collectUiNodeElements([]uiNode{webViewNode(rect, webViewNode(rect), webViewNode(rect))})
+
+	if len(output) != 1 || len(output[0].Children) != 2 {
+		t.Errorf("expected both inner WebViews to be kept, got %+v", output)
+	}
+}
+
+func TestCollectUiNodeElementsMergesOnlyWebViews(t *testing.T) {
+	rect := uiRect{X: 0, Y: 289, Width: 1080, Height: 2072}
+	page := webViewNode(rect)
+	page.Text = "Checkout"
+	content := uiNode{Class: "android.widget.FrameLayout", ResourceID: "android:id/content", Enabled: true, Rect: rect}
+
+	framed := content
+	framed.Children = []uiNode{page}
+	output := collectUiNodeElements([]uiNode{framed})
+	if len(output) != 1 || screenElementText(output[0]) != "" || len(output[0].Children) != 1 || screenElementText(output[0].Children[0]) != "Checkout" {
+		t.Errorf("expected the WebView inside the layout, got %+v", output)
+	}
+
+	page.Children = []uiNode{content}
+	output = collectUiNodeElements([]uiNode{page})
+	if len(output) != 1 || output[0].Identifier != nil || len(output[0].Children) != 1 || output[0].Children[0].Identifier == nil {
+		t.Errorf("expected the layout inside the WebView, got %+v", output)
+	}
+}
+
+func TestCollectUiNodeElementsMergesWebViewsFromTheInside(t *testing.T) {
+	rect := uiRect{X: 0, Y: 289, Width: 1080, Height: 2072}
+	smallRect := uiRect{X: 0, Y: 289, Width: 500, Height: 500}
+
+	same := collectUiNodeElements([]uiNode{webViewNode(rect, webViewNode(rect, webViewNode(rect)))})
+	if len(same) != 1 || len(same[0].Children) != 0 {
+		t.Errorf("expected three WebViews in the same place as one, got %+v", same)
+	}
+
+	embedded := collectUiNodeElements([]uiNode{webViewNode(rect, webViewNode(rect, webViewNode(smallRect)))})
+	if len(embedded) != 1 || len(embedded[0].Children) != 1 || len(embedded[0].Children[0].Children) != 0 {
+		t.Errorf("expected the smaller WebView inside one other, got %+v", embedded)
+	}
+}
+
+func TestCollectElementsMergesNestedWebViewsLikeTheDeviceServer(t *testing.T) {
+	d := &AndroidDevice{}
+	tree := uiAutomatorXmlNode{
+		Class:  androidWebViewClass,
+		Bounds: "[0,210][1080,2298]",
+		Nodes: []uiAutomatorXmlNode{
+			{Class: androidWebViewClass, Text: "Checkout", Focused: "true", Bounds: "[0,210][1080,2300]"},
+		},
+	}
+	inner := webViewNode(uiRect{X: 0, Y: 210, Width: 1084, Height: 2090})
+	inner.Text = "Checkout"
+	inner.Focused = true
+
+	output := d.collectElements(tree)
+
+	if len(output) != 1 || len(output[0].Children) != 0 || screenElementText(output[0]) != "Checkout" {
+		t.Fatalf("expected one WebView with the page title, got %+v", output)
+	}
+	if expected := collectUiNodeElements([]uiNode{webViewNode(uiRect{X: 0, Y: 210, Width: 1080, Height: 2088}, inner)}); !reflect.DeepEqual(output, expected) {
+		t.Errorf("expected the same as from the device server, %+v, got %+v", expected, output)
+	}
+}
+
+func TestCollectUiNodeElementsKeepsLabelsOfInnerWebView(t *testing.T) {
 	webviewRect := uiRect{X: 0, Y: 289, Width: 1080, Height: 2135}
 	nodes := []uiNode{
 		{
@@ -897,11 +1058,11 @@ func TestCollectUiNodeElementsKeepsLabeledInnerWebView(t *testing.T) {
 
 	output := collectUiNodeElements(nodes)
 
-	if len(output) != 1 || len(output[0].Children) != 1 {
-		t.Fatalf("expected the labeled inner WebView to be kept, got %+v", output)
+	if len(output) != 1 || len(output[0].Children) != 0 {
+		t.Fatalf("expected one WebView, got %+v", output)
 	}
-	inner := output[0].Children[0]
-	if screenElementText(inner) != "Login" || inner.Identifier == nil || *inner.Identifier != "page" {
-		t.Errorf("expected the inner WebView's text and identifier, got %+v", inner)
+	webview := output[0]
+	if screenElementText(webview) != "Login" || webview.Identifier == nil || *webview.Identifier != "page" {
+		t.Errorf("expected the inner WebView's text and identifier, got %+v", webview)
 	}
 }
