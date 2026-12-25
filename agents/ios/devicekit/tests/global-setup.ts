@@ -15,6 +15,9 @@ const PORT = 12004;
 const HEALTH_TIMEOUT_MS = 120_000;
 const HEALTH_POLL_INTERVAL_MS = 1_000;
 
+// How long the runner killed on this simulator may take to let go of the port.
+const PORT_RELEASE_TIMEOUT_MS = 5_000;
+
 function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
@@ -62,18 +65,36 @@ function launchRunnerOnSimulator(udid: string): void {
   });
 }
 
+function isServerHealthy(): boolean {
+  try {
+    const body = execFileSync("curl", ["-s", `http://localhost:${PORT}/health`], {
+      encoding: "utf8",
+    });
+    return body.trim() === "OK";
+  } catch {
+    // Server not accepting connections.
+    return false;
+  }
+}
+
+// A runner on another simulator would answer the tests instead of the one launched here.
+function requireNoOtherRunner(): void {
+  const deadline = Date.now() + PORT_RELEASE_TIMEOUT_MS;
+  while (isServerHealthy()) {
+    if (Date.now() > deadline) {
+      throw new Error(
+        `Port ${PORT} is already served by a runner on another simulator. Stop it with: curl -X POST http://localhost:${PORT}/shutdown`,
+      );
+    }
+    sleepSync(HEALTH_POLL_INTERVAL_MS);
+  }
+}
+
 function waitForServerHealthy(): void {
   const deadline = Date.now() + HEALTH_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    try {
-      const body = execFileSync("curl", ["-s", `http://localhost:${PORT}/health`], {
-        encoding: "utf8",
-      });
-      if (body.trim() === "OK") {
-        return;
-      }
-    } catch {
-      // Server not accepting connections yet.
+    if (isServerHealthy()) {
+      return;
     }
     sleepSync(HEALTH_POLL_INTERVAL_MS);
   }
@@ -87,6 +108,7 @@ function globalSetup(): void {
   console.log(`[global-setup] using simulator ${udid}`);
 
   killRunnerOnSimulator(udid);
+  requireNoOtherRunner();
   console.log(`[global-setup] launching ${RUNNER_BUNDLE_ID} on port ${PORT}`);
   launchRunnerOnSimulator(udid);
 
