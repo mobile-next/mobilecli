@@ -339,6 +339,26 @@ func (d *AndroidDevice) serverRequest(method string, params any) (json.RawMessag
 	return agentRequest(port, method, params)
 }
 
+// serverRequestNotRepeated is serverRequest for a method that may take longer
+// than the default timeout, and that must not run twice, such as one that
+// swipes. A request that may have reached the DeviceServer is never sent again:
+// a connection can break, or the server exit, after it ran the request, and
+// nothing tells that apart from a server that was gone before. The server is
+// forgotten instead, so the next call sets it up again.
+func (d *AndroidDevice) serverRequestNotRepeated(method string, params any, timeout time.Duration) (json.RawMessage, error) {
+	port, err := d.ensureDeviceServerReady()
+	if err != nil {
+		return nil, err
+	}
+
+	raw, err := agentRequestWithTimeout(port, method, params, timeout)
+	if errors.Is(err, errAgentUnreachable) {
+		d.forgetDeviceServer()
+		return nil, fmt.Errorf("%w; not sent again, the device may have run it", err)
+	}
+	return raw, err
+}
+
 // foregroundPackage is the app in front, as the DeviceServer sees it.
 type foregroundPackage struct {
 	// "" while one app hands over to the next, or when the app is too busy to answer
