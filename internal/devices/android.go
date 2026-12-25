@@ -2116,28 +2116,7 @@ func collectUiNodeElements(nodes []uiNode) []types.ScreenElement {
 	for _, node := range nodes {
 		childElements := collectUiNodeElements(node.Children)
 
-		attrs := androidNodeAttrs{
-			class:       node.Class,
-			text:        node.Text,
-			contentDesc: node.ContentDesc,
-			hint:        node.Hint,
-			resourceID:  node.ResourceID,
-			clickable:   node.Clickable,
-			checkable:   node.Checkable,
-			focused:     node.Focused,
-			disabled:    !node.Enabled,
-			checked:     node.Checked,
-			selected:    node.Selected,
-			paneTitle:   node.PaneTitle,
-			value:       nodeValue(node),
-			sliderRange: node.Range,
-			rect: types.ScreenElementRect{
-				X:      node.Rect.X,
-				Y:      node.Rect.Y,
-				Width:  node.Rect.Width,
-				Height: node.Rect.Height,
-			},
-		}
+		attrs := uiNodeAttrs(node)
 		if !attrs.isScreenElement() {
 			elements = append(elements, childElements...)
 			continue
@@ -2147,6 +2126,32 @@ func collectUiNodeElements(nodes []uiNode) []types.ScreenElement {
 	}
 
 	return elements
+}
+
+// uiNodeAttrs is what a DeviceServer node reports, without its children.
+func uiNodeAttrs(node uiNode) androidNodeAttrs {
+	return androidNodeAttrs{
+		class:       node.Class,
+		text:        node.Text,
+		contentDesc: node.ContentDesc,
+		hint:        node.Hint,
+		resourceID:  node.ResourceID,
+		clickable:   node.Clickable,
+		checkable:   node.Checkable,
+		focused:     node.Focused,
+		disabled:    !node.Enabled,
+		checked:     node.Checked,
+		selected:    node.Selected,
+		paneTitle:   node.PaneTitle,
+		value:       nodeValue(node),
+		sliderRange: node.Range,
+		rect: types.ScreenElementRect{
+			X:      node.Rect.X,
+			Y:      node.Rect.Y,
+			Width:  node.Rect.Width,
+			Height: node.Rect.Height,
+		},
+	}
 }
 
 func (d *AndroidDevice) getDeviceServerDump(opts DumpOptions) (string, error) {

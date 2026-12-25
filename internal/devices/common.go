@@ -318,6 +318,53 @@ type WebViewable interface {
 	WebViewWaitForLoadState(webviewID, state string, timeoutMs int) error
 }
 
+// ScrollUntilOptions says which element to swipe to, and how to swipe. Zero
+// values of Percent and Duration keep the device's defaults.
+type ScrollUntilOptions struct {
+	// Strategy is "accessibility id", "id", "class name" or "text"
+	Strategy string
+	Value    string
+	// Index is which of the matching elements, in the order of a dump
+	Index int
+	// Direction is the way the finger goes: up, down, left or right
+	Direction  string
+	MaxScrolls int
+	// Percent is the part of the area to swipe over, from 0 to 1
+	Percent float64
+	// Duration of a swipe, in ms
+	Duration int
+	// Hold is how long the finger stands still before it lifts, in ms
+	Hold int
+	// Area to swipe in; nil swipes in the first ScrollView on the screen on
+	// Android, and in the whole screen on iOS
+	Area      *types.ScreenElementRect
+	StopAtEnd bool
+	// Timeout is how long the swipes may take together, in ms
+	Timeout int
+}
+
+// ScrollUntilResult says whether the element came onto the screen, and after
+// how many swipes.
+type ScrollUntilResult struct {
+	Found   bool `json:"found"`
+	Scrolls int  `json:"scrolls"`
+	// EndReached is true when a swipe did not move the list
+	EndReached bool `json:"endReached"`
+	// Matches is how many elements matched in the last look
+	Matches int `json:"matches"`
+	// NoScrollArea is true when no area was given and the screen has no
+	// ScrollView, on Android
+	NoScrollArea bool           `json:"noScrollArea,omitempty"`
+	TimedOut     bool           `json:"timedOut,omitempty"`
+	Element      *ScreenElement `json:"element,omitempty"`
+}
+
+// ScrollUntiler is implemented by devices that can swipe until an element is
+// on the screen in one call, looking at the screen on the device.
+type ScrollUntiler interface {
+	ScrollUntil(opts ScrollUntilOptions) (*ScrollUntilResult, error)
+}
+
 // KeyboardControllable is implemented by devices that can query and dismiss
 // the on-screen keyboard.
 type KeyboardControllable interface {

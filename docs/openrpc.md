@@ -39,6 +39,7 @@ JSON-RPC API for mobile device automation and control
 - [device.io.orientation.set](#deviceioorientationset)
 - [device.io.picker.set](#deviceiopickerset)
 - [device.io.pinch](#deviceiopinch)
+- [device.io.scrollUntil](#deviceioscrolluntil)
 - [device.io.swipe](#deviceioswipe)
 - [device.io.tap](#deviceiotap)
 - [device.io.text](#deviceiotext)
@@ -1252,6 +1253,65 @@ Operation result
 ```
 
 
+### device.io.scrollUntil
+
+**Swipe until an element is on the screen**
+
+Looks for an element and swipes when it is not on the screen, at most maxScrolls times, in one call: the loop runs on the device. There is no look after the last swipe. Matching and the elements that count are those of device.dump.ui. Android, iOS simulators and iPhones. On iOS the swipe goes toward the element when the tree has it but it is not on the screen, whatever direction says
+
+#### Parameters
+
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| `deviceId` | `string` | ✓ | ID of the target device |
+| `strategy` | enum: `accessibility id, id, class name, text` | ✓ | How value matches. Android: accessibility id (content-desc), id (the whole resource id or only its name), class name or text. iOS: accessibility id and id (the identifier, else the label), class name (the type, with or without XCUIElementType) or text (the label) |
+| `value` | `string` | ✓ | What the strategy matches |
+| `index` | `integer` |  | Which of the matching elements, in the order of device.dump.ui, default 0 |
+| `direction` | enum: `up, down, left, right` |  | The way the finger goes, default up: a swipe up shows what is further down |
+| `maxScrolls` | `integer` |  | The most swipes, default 10, at most 100. The swipes end here or at timeout, whichever comes first, also on a list that never ends |
+| `percent` | `number` |  | The part of the area to swipe over, through its middle, more than 0 and at most 1, default 0.95 |
+| `duration` | `integer` |  | Duration of a swipe in milliseconds, omitted applies the platform default of device.io.swipe |
+| `hold` | `integer` |  | Milliseconds the finger stands still before it lifts, default 0. On Android, with about 200 the list does not fling on, and moves as far as the finger did; on iOS the list still moves on after the lift. duration plus hold is at most 30000 |
+| `area` | [`Rect`](#rect) |  | Where to swipe, default the first android.widget.ScrollView on the screen on Android, and the whole screen on iOS |
+| `stopAtEnd` | `boolean` |  | Stop once a swipe did not move the list, default false |
+| `timeout` | `integer` |  | Milliseconds the swipes may take together, default 60000, at most 300000. Checked before every swipe |
+
+#### Response
+
+**Type:** [`ScrollUntilResult`](#scrolluntilresult)
+
+Whether the element came onto the screen
+
+#### Example Request
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "device.io.scrollUntil",
+  "params": {
+    "deviceId": "string",
+    "strategy": "accessibility id",
+    "value": "string",
+    "index": 0,
+    "direction": "up",
+    "maxScrolls": 0,
+    "percent": 0,
+    "duration": 0,
+    "hold": 0,
+    "area": {
+      "x": 0,
+      "y": 0,
+      "width": 0,
+      "height": 0
+    },
+    "stopAtEnd": false,
+    "timeout": 0
+  },
+  "id": 1
+}
+```
+
+
 ### device.io.swipe
 
 **Perform swipe gesture**
@@ -2356,6 +2416,18 @@ Rectangle in pixels
 |----------|------|----------|-------------|
 | `format` | enum: `png, jpeg` | ✓ | Image format |
 | `data` | `string` | ✓ | Base64 encoded image data with data URI prefix |
+
+### ScrollUntilResult
+
+| Property | Type | Required | Description |
+|----------|------|----------|-------------|
+| `found` | `boolean` | ✓ | The element is on the screen |
+| `scrolls` | `integer` | ✓ | The swipes made |
+| `endReached` | `boolean` | ✓ | A swipe did not move the list |
+| `matches` | `integer` | ✓ | The elements that matched in the last look |
+| `noScrollArea` | `boolean` |  | No area was given, and the screen has no ScrollView to swipe in (Android) |
+| `timedOut` | `boolean` |  | The swipes took longer than timeout |
+| `element` | `object` |  | The element that was found, as device.dump.ui lists it |
 
 ### ServerInfo
 
