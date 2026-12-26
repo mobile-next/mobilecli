@@ -4,6 +4,8 @@
 #   build-products-dir: directory containing devicekit-ios.app (for icons)
 #   runner-dir: directory containing the runner app (defaults to build-products-dir)
 
+set -e
+
 BUILD_DIR="${1:?Usage: $0 <build-products-dir> [runner-dir]}"
 RUNNER_DIR="${2:-$BUILD_DIR}"
 
@@ -32,32 +34,27 @@ case "${PLATFORM_NAME}" in
 esac
 
 if [ -n "${XCODE_PLATFORM}" ]; then
-    SELECTED_DEVELOPER_DIR="${DEVELOPER_DIR:-$(xcode-select -p)}"
-    TESTING_INTEROP_LIBRARY="${SELECTED_DEVELOPER_DIR}/Platforms/${XCODE_PLATFORM}.platform/Developer/usr/lib/lib_TestingInterop.dylib"
-    TESTING_FOUNDATION_FRAMEWORK="${SELECTED_DEVELOPER_DIR}/Platforms/${XCODE_PLATFORM}.platform/Developer/Library/Frameworks/_Testing_Foundation.framework"
-    # Xcode 27 stopped embedding XCTest in the runner; Xcode 26 still does, so only fill in what's missing.
-    PLATFORM_DEVELOPER_DIR="${SELECTED_DEVELOPER_DIR}/Platforms/${XCODE_PLATFORM}.platform/Developer"
-    if [ ! -d "${RUNNER_APP}/Frameworks/XCTest.framework" ]; then
-        mkdir -p "${RUNNER_APP}/Frameworks"
-        for framework in XCTest XCTestCore XCUIAutomation XCTAutomationSupport XCUnit XCTestSupport Testing; do
-            for dir in Library/Frameworks Library/PrivateFrameworks; do
-                if [ -d "${PLATFORM_DEVELOPER_DIR}/${dir}/${framework}.framework" ]; then
-                    cp -R "${PLATFORM_DEVELOPER_DIR}/${dir}/${framework}.framework" "${RUNNER_APP}/Frameworks/"
-                fi
-            done
+    # unlike $DEVELOPER_DIR, which may be an Xcode.app, this is always its Contents/Developer
+    PLATFORM_DEVELOPER_DIR="$(xcode-select -p)/Platforms/${XCODE_PLATFORM}.platform/Developer"
+    if [ ! -d "${PLATFORM_DEVELOPER_DIR}" ]; then
+        echo "error: ${PLATFORM_DEVELOPER_DIR} not found"
+        exit 1
+    fi
+    mkdir -p "${RUNNER_APP}/Frameworks"
+    # Xcode 27 stopped embedding XCTest in the runner, and a rebuild keeps the copies of the Xcode used before, so always replace them.
+    for framework in XCTest XCTestCore XCUIAutomation XCTAutomationSupport XCUnit XCTestSupport Testing _Testing_Foundation; do
+        rm -rf "${RUNNER_APP}/Frameworks/${framework}.framework"
+        for dir in Library/Frameworks Library/PrivateFrameworks; do
+            if [ -d "${PLATFORM_DEVELOPER_DIR}/${dir}/${framework}.framework" ]; then
+                cp -R "${PLATFORM_DEVELOPER_DIR}/${dir}/${framework}.framework" "${RUNNER_APP}/Frameworks/"
+            fi
         done
-        if [ -f "${PLATFORM_DEVELOPER_DIR}/usr/lib/libXCTestSwiftSupport.dylib" ]; then
-            cp "${PLATFORM_DEVELOPER_DIR}/usr/lib/libXCTestSwiftSupport.dylib" "${RUNNER_APP}/Frameworks/"
+    done
+    for library in libXCTestSwiftSupport lib_TestingInterop; do
+        if [ -f "${PLATFORM_DEVELOPER_DIR}/usr/lib/${library}.dylib" ]; then
+            cp "${PLATFORM_DEVELOPER_DIR}/usr/lib/${library}.dylib" "${RUNNER_APP}/Frameworks/"
         fi
-    fi
-    if [ -f "${TESTING_INTEROP_LIBRARY}" ]; then
-        mkdir -p "${RUNNER_APP}/Frameworks"
-        cp "${TESTING_INTEROP_LIBRARY}" "${RUNNER_APP}/Frameworks/"
-    fi
-    if [ -d "${TESTING_FOUNDATION_FRAMEWORK}" ]; then
-        mkdir -p "${RUNNER_APP}/Frameworks"
-        cp -R "${TESTING_FOUNDATION_FRAMEWORK}" "${RUNNER_APP}/Frameworks/"
-    fi
+    done
 fi
 
 # Set display name

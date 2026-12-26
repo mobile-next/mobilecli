@@ -23,7 +23,7 @@ EXPORT_METHOD ?= development
 IPHONEOS_DEPLOYMENT_TARGET ?=
 DEPLOYMENT_TARGET_SETTING = $(if $(IPHONEOS_DEPLOYMENT_TARGET),IPHONEOS_DEPLOYMENT_TARGET=$(IPHONEOS_DEPLOYMENT_TARGET))
 
-.PHONY: help clean build archive ipa-unsigned sim-zip-arm64 sim-zip-x86_64 sim-zip sim-install test-coverage coverage-html lint
+.PHONY: help clean ipa-unsigned sim-zip-arm64 sim-zip-x86_64 sim-zip sim-install test-coverage coverage-html lint
 
 .DEFAULT_GOAL := help
 
@@ -34,8 +34,6 @@ help:
 	@echo "  sim-zip-x86_64   Build XCUITest runner zip for iOS Simulator (x86_64 / Intel)"
 	@echo "  sim-install      Build and install on the currently booted simulator"
 	@echo "  ipa-unsigned     Build unsigned runner IPA + main app IPA for real iOS devices"
-	@echo "  debug            Build with Debug configuration"
-	@echo "  release          Build with Release configuration"
 	@echo "  clean            Remove build artifacts"
 	@echo "  test-coverage    Run tests with code coverage"
 	@echo "  coverage-html    Generate HTML coverage report (run after test-coverage)"
@@ -45,12 +43,6 @@ clean:
 	@echo "Cleaning build artifacts..."
 	rm -rf $(BUILD_DIR)
 	xcodebuild clean -project $(PROJECT) -scheme $(SCHEME) -configuration $(CONFIGURATION)
-
-debug:
-	@$(MAKE) build CONFIGURATION=Debug
-
-release:
-	@$(MAKE) build CONFIGURATION=Release
 
 # Create unsigned IPA with XCUITest runner for real iOS devices
 ipa-unsigned:
@@ -132,7 +124,9 @@ sim-zip: sim-zip-arm64 sim-zip-x86_64
 
 # Build and install on booted simulator
 sim-install:
-	@BOOTED=$$(xcrun simctl list devices booted -j | jq -r '[.devices[][] | select(.state=="Booted")] | first | .udid'); \
+	@set -e; \
+	BOOTED=$$(xcrun simctl list devices booted -j | jq -r '[.devices[][] | select(.state=="Booted")] | first | .udid'); \
+	if [ "$$BOOTED" = null ]; then echo "error: No booted simulator found"; exit 1; fi; \
 	echo "Building for simulator $$BOOTED..."; \
 	xcodebuild build-for-testing \
 		-project $(PROJECT) \
