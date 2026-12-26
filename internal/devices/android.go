@@ -1174,7 +1174,8 @@ func (d *AndroidDevice) SendKeys(text string) error {
 		}
 	}()
 
-	if _, err := d.serverRequest("device.io.button", buttonParams{Button: "KEYCODE_PASTE"}); err != nil {
+	// Flutter text fields can ignore KEYCODE_PASTE but handle Ctrl+V.
+	if err := d.PressKeys([]KeyCombo{{Key: "v", Modifiers: []string{"control"}}}); err != nil {
 		return fmt.Errorf("failed to paste: %w", err)
 	}
 	return nil

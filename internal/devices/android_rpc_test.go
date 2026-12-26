@@ -146,3 +146,31 @@ func TestPressingNoKeysDoesNothingRatherThanAskingTheServerToPressNothing(t *tes
 	assert.NoError(t, device.PressKeys(nil))
 	assert.NoError(t, device.PressKeys([]KeyCombo{}))
 }
+
+func TestAndroidSendKeysPastesUnicodeWithCtrlV(t *testing.T) {
+	type call struct {
+		Method string
+		Params json.RawMessage
+	}
+	var calls []call
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req call
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		calls = append(calls, req)
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","result":{}}`))
+	}))
+	defer server.Close()
+
+	device := &AndroidDevice{serverPort: tcpPort(t, server.Listener.Addr())}
+	require.NoError(t, device.SendKeys("999感冒灵"))
+	require.Len(t, calls, 3)
+	assert.Equal(t, "device.clipboard.set", calls[0].Method)
+	assert.JSONEq(t, `{"text":"999感冒灵"}`, string(calls[0].Params))
+	assert.Equal(t, "device.io.keys", calls[1].Method)
+	assert.JSONEq(t, `{"keys":[{"keycode":"KEYCODE_V","modifiers":["KEYCODE_CTRL_LEFT"]}]}`, string(calls[1].Params))
+	assert.Equal(t, "device.clipboard.clear", calls[2].Method)
+}
