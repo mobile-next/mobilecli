@@ -5,6 +5,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 
 import android.util.Base64;
@@ -192,11 +193,18 @@ public class DeviceServer {
 	// WebView can read the clipboard after the key-up event has returned. Give
 	// it time to finish before the host clears the clipboard. Some editors
 	// emit no text change event, so bound the wait and never repeat the paste.
+	@SuppressWarnings("deprecation") // recycle() still returns nodes to the pool on API < 33
 	private static JSONObject pressKeysAndWaitForTextChange(UiAutomation automation, JSONArray keys) throws Exception {
 		CountDownLatch changed = new CountDownLatch(1);
 		automation.setOnAccessibilityEventListener(event -> {
-			if (event.getEventType() == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
-				changed.countDown();
+			if (event.getEventType() != AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) return;
+			// Another view can update while the editor is still handling the paste.
+			AccessibilityNodeInfo source = event.getSource();
+			if (source == null) return;
+			try {
+				if (source.isFocused()) changed.countDown();
+			} finally {
+				source.recycle();
 			}
 		});
 		try {
