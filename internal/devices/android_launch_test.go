@@ -117,6 +117,8 @@ func TestStartAndroidActivity(t *testing.T) {
 		wantStarts []string
 	}{
 		{"first launch succeeds", "Starting: Intent", nil, false, []string{first}},
+		{"already running", "Warning: Activity not started, intent has been delivered to currently running top-most instance.", nil, false, []string{first}},
+		{"activity disappeared", "Starting: Intent\r\nError type 3\r\nError: Activity class does not exist.\r\n", nil, true, []string{first}},
 		{"private alias", denied, failed, false, []string{first, second}},
 		{"timeout", "", errors.New("timeout"), true, []string{first}},
 		{"different denial", "Permission Denial: starting Intent requires a permission", failed, true, []string{first}},

@@ -563,6 +563,9 @@ func startAndroidActivity(bundleID string, components []string, running bool, ex
 		if err != nil {
 			return fmt.Errorf("failed to launch app %s: %w\nOutput: %s", bundleID, err, string(output))
 		}
+		if reason := amStartError(string(output)); reason != "" {
+			return fmt.Errorf("failed to launch app %s: %s", bundleID, reason)
+		}
 		return nil
 	}
 	return fmt.Errorf("no launcher activity found for %s", bundleID)
