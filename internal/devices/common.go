@@ -557,6 +557,10 @@ type ScreenSize struct {
 	Width  int `json:"width"`
 	Height int `json:"height"`
 	Scale  int `json:"scale"`
+	// Density is the density of an Android screen, its dpi / 160: the pixels
+	// of one density-independent pixel (dp). Android only: its coordinates
+	// are pixels, so Scale is 1, and iOS has Scale for its points.
+	Density float64 `json:"density,omitempty"`
 }
 
 type FullDeviceInfo struct {
