@@ -6,7 +6,89 @@ import (
 
 	"github.com/mobile-next/mobilecli/internal/devices"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+type movingDevice struct {
+	devices.ControllableDevice
+	changed  func() bool
+	cleanups int
+}
+
+func (d *movingDevice) TransportChanged() bool { return d.changed() }
+func (d *movingDevice) Cleanup() error {
+	d.cleanups++
+	return nil
+}
+
+func newMovingDevice(t *testing.T) *movingDevice {
+	t.Helper()
+	id := t.Name()
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		delete(deviceCache, id)
+		delete(nativeRecorders, id)
+	})
+	return &movingDevice{
+		ControllableDevice: devices.NewRemoteDevice(devices.DeviceInfo{ID: id}, ""),
+		changed:            func() bool { return true },
+	}
+}
+
+func TestAutoSelectionRescansOnlyAfterTransportChange(t *testing.T) {
+	first := newMovingDevice(t)
+	scanned := devices.NewRemoteDevice(devices.DeviceInfo{ID: first.ID()}, "")
+	fresh := devices.NewRemoteDevice(devices.DeviceInfo{ID: first.ID()}, "")
+	rescans := 0
+	find := func(id string) (devices.ControllableDevice, error) {
+		assert.Equal(t, first.ID(), id)
+		rescans++
+		return cacheDevice(fresh), nil
+	}
+	got, err := autoSelectedDevice(first, find)
+	require.NoError(t, err)
+	assert.Same(t, first, got)
+	assert.Zero(t, rescans)
+
+	got, err = autoSelectedDevice(scanned, find)
+	require.NoError(t, err)
+	assert.Same(t, fresh, got)
+	assert.Equal(t, 1, first.cleanups)
+	got, err = autoSelectedDevice(scanned, find)
+	require.NoError(t, err)
+	assert.Same(t, fresh, got)
+	assert.Equal(t, 1, rescans)
+}
+
+func TestRecordingPinsDeviceEvenDuringTransportCheck(t *testing.T) {
+	d := newMovingDevice(t)
+	cacheDevice(d)
+	var release func()
+	d.changed = func() bool {
+		var err error
+		release, err = reserveNativeRecorder(d.ID(), d)
+		require.NoError(t, err)
+		return true
+	}
+	got, err := FindDevice(d.ID())
+	require.NoError(t, err)
+	assert.Same(t, d, got)
+	d.changed = func() bool { return true }
+	EvictDevicesNotIn(nil)
+	got, err = FindDevice(d.ID())
+	require.NoError(t, err)
+	assert.Same(t, d, got)
+	assert.Zero(t, d.cleanups)
+
+	release()
+	got, invalidated := cachedDevice(d.ID())
+	assert.Nil(t, got)
+	assert.True(t, invalidated)
+	assert.Equal(t, 1, d.cleanups)
+	_, err = reserveNativeRecorder(d.ID(), d)
+	assert.ErrorContains(t, err, "changed connection")
+}
 
 func TestEvictDevicesNotInDropsUnpluggedDevicesOnly(t *testing.T) {
 	mu.Lock()

@@ -90,12 +90,17 @@ func ScreenRecordCommand(req ScreenRecordRequest) *CommandResponse {
 		return NewErrorResponse(fmt.Errorf("error finding device: %w", err))
 	}
 
-	err = targetDevice.StartAgent(devices.StartAgentConfig{
+	config := devices.StartAgentConfig{
 		OnProgress: func(message string) {
 			utils.Verbose(message)
 		},
 		Hook: GetShutdownHook(),
-	})
+	}
+	if dev, ok := targetDevice.(*devices.IOSDevice); ok && dev.Transport() == devices.IOSTransportCoreDevice {
+		return screenRecordCoreDevice(dev, config, req)
+	}
+
+	err = targetDevice.StartAgent(config)
 	if err != nil {
 		req.signalReady(err)
 		return NewErrorResponse(fmt.Errorf("error starting agent: %w", err))
@@ -115,22 +120,6 @@ func ScreenRecordCommand(req ScreenRecordRequest) *CommandResponse {
 		req.signalReady(nil)
 		return screenRecordNative(func() error {
 			return dev.ScreenRecord(req.OutputPath, req.TimeLimit, req.StopChan, cb)
-		}, req, progress)
-	}
-
-	// the H.264 stream is out of reach over CoreDevice; record the agent's MJPEG.
-	// ready once ffmpeg encodes a frame, not on dispatch like the native recorders
-	if dev, ok := targetDevice.(*devices.IOSDevice); ok && dev.Transport() == devices.IOSTransportCoreDevice {
-		release, err := claimNativeRecorder(dev.ID())
-		if err != nil {
-			req.signalReady(err)
-			return NewErrorResponse(err)
-		}
-		defer release()
-		return screenRecordNative(func() error {
-			err := dev.ScreenRecord(req.OutputPath, req.TimeLimit, req.StopChan, func() { req.signalReady(nil) })
-			req.signalReady(err)
-			return err
 		}, req, progress)
 	}
 
@@ -164,6 +153,29 @@ func ScreenRecordCommand(req ScreenRecordRequest) *CommandResponse {
 		req.signalReady(err)
 		return NewErrorResponse(err)
 	}
+}
+
+// CoreDevice records the agent's MJPEG stream. Keep that runner cached from
+// startup through ffmpeg exit, even if the user plugs in a USB cable.
+func screenRecordCoreDevice(dev *devices.IOSDevice, config devices.StartAgentConfig, req ScreenRecordRequest) *CommandResponse {
+	release, err := reserveNativeRecorder(dev.ID(), dev)
+	if err != nil {
+		req.signalReady(err)
+		return NewErrorResponse(err)
+	}
+	defer release()
+	if err := dev.StartAgent(config); err != nil {
+		req.signalReady(err)
+		return NewErrorResponse(fmt.Errorf("error starting agent: %w", err))
+	}
+	return screenRecordNative(func() error {
+		var once sync.Once
+		err := dev.ScreenRecord(req.OutputPath, req.TimeLimit, req.StopChan, func() {
+			once.Do(func() { req.signalReady(nil) })
+		})
+		once.Do(func() { req.signalReady(err) })
+		return err
+	}, req, newScreenRecordProgress(req))
 }
 
 // recordsFromSharedStream tells whether a device records by subscribing to its

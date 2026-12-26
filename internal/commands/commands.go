@@ -124,7 +124,7 @@ func FindDevice(deviceID string) (devices.ControllableDevice, error) {
 		return nil, fmt.Errorf("device ID is required")
 	}
 
-	if device, exists := cachedDevice(deviceID); exists {
+	if device, _ := cachedDevice(deviceID); device != nil {
 		return device, nil
 	}
 
@@ -179,43 +179,51 @@ func FindDeviceOrAutoSelect(deviceID string) (devices.ControllableDevice, error)
 		return nil, err
 	}
 
-	// exactly 1 online device - check cache first to reuse existing instance
-	deviceID = onlineDevices[0].ID()
-	if cached, exists := cachedDevice(deviceID); exists {
-		return cached, nil
-	}
-
-	// not in cache, use the new device instance and cache it
-	return cacheDevice(onlineDevices[0]), nil
+	return autoSelectedDevice(onlineDevices[0], FindDevice)
 }
 
-// cachedDevice returns the cached device for deviceID. A device whose
-// connection changed since it was cached (an iPhone moved between USB and
-// Wi-Fi) is cleaned up and dropped, so the caller scans for it again.
-func cachedDevice(deviceID string) (devices.ControllableDevice, bool) {
+func autoSelectedDevice(scanned devices.ControllableDevice, find func(string) (devices.ControllableDevice, error)) (devices.ControllableDevice, error) {
+	cached, invalidated := cachedDevice(scanned.ID())
+	if invalidated {
+		// The scan predates the transport change. Only rescan on eviction.
+		return find(scanned.ID())
+	}
+	if cached != nil {
+		return cached, nil
+	}
+	return cacheDevice(scanned), nil
+}
+
+// cachedDevice distinguishes a transport change from an ordinary cache miss.
+func cachedDevice(deviceID string) (device devices.ControllableDevice, invalidated bool) {
 	mu.RLock()
-	device, exists := deviceCache[deviceID]
+	device = deviceCache[deviceID]
+	recording := nativeRecorders[deviceID] != nil
 	mu.RUnlock()
-	if !exists {
-		return nil, false
+	if device == nil || recording {
+		return device, false
 	}
 	moved, ok := device.(interface {
 		TransportChanged() bool
 		Cleanup() error
 	})
 	if !ok || !moved.TransportChanged() {
-		return device, true
+		return device, false
 	}
-	utils.Verbose("device %s changed transport, reconnecting", deviceID)
+	// Discovery runs outside the lock. A recording may have started or a
+	// concurrent lookup may have replaced this instance in the meantime.
 	mu.Lock()
-	if deviceCache[deviceID] == device {
-		delete(deviceCache, deviceID)
+	if current := deviceCache[deviceID]; current != device || nativeRecorders[deviceID] != nil {
+		mu.Unlock()
+		return current, current == nil
 	}
+	delete(deviceCache, deviceID)
 	mu.Unlock()
+	utils.Verbose("device %s changed transport, reconnecting", deviceID)
 	if err := moved.Cleanup(); err != nil {
 		utils.Verbose("cleanup of %s before reconnecting: %v", deviceID, err)
 	}
-	return nil, false
+	return nil, true
 }
 
 // cacheDevice stores d unless a concurrent lookup already cached the same ID,
@@ -242,7 +250,7 @@ func EvictDevicesNotIn(presentIDs []string) {
 	mu.Lock()
 	defer mu.Unlock()
 	for id := range deviceCache {
-		if !present[id] {
+		if !present[id] && nativeRecorders[id] == nil {
 			delete(deviceCache, id)
 		}
 	}
