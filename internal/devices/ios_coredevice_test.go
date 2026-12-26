@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -225,8 +226,42 @@ func TestWatchFFmpegProgressReportsTheFirstEncodedFrame(t *testing.T) {
 	}
 }
 
-// mjpegServer serves a multipart JPEG stream like DeviceKit's /mjpeg, or only
-// its headers when frames is false.
+func TestRecordingFirstFrameAtDeadline(t *testing.T) {
+	// Either case can win the initial select. Only the stop after onLive
+	// should interrupt the recording, even when the timer wins.
+	for range 64 {
+		live := make(chan struct{})
+		close(live)
+		deadline := make(chan time.Time, 1)
+		deadline <- time.Now()
+		stop := make(chan struct{})
+		onLive := func() { close(stop) }
+		interrupt := func() error {
+			select {
+			case <-stop:
+				return nil
+			default:
+				return fmt.Errorf("interrupted before reporting the first frame")
+			}
+		}
+		if err := waitForRecording(live, nil, deadline, nil, stop, 0, onLive, interrupt); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestRecordingStartupDeadlineWithoutFrames(t *testing.T) {
+	deadline := make(chan time.Time, 1)
+	deadline <- time.Now()
+	stopped := false
+	err := waitForRecording(make(chan struct{}), nil, deadline, nil, nil, 0,
+		func() { t.Fatal("reported live without a frame") },
+		func() error { stopped = true; return nil })
+	if err != nil || !stopped {
+		t.Fatalf("recording did not stop at the deadline: %v", err)
+	}
+}
+
 // mjpegServer streams frames after the given delay, or none when frames is false.
 func mjpegServer(t *testing.T, frames bool, delay time.Duration) *httptest.Server {
 	t.Helper()
@@ -314,6 +349,9 @@ func TestScreenRecordOverCoreDeviceTimesFromTheFirstFrame(t *testing.T) {
 // exits with the given status on SIGINT, then stops it as a recording would be.
 func stopFakeFFmpeg(t *testing.T, exitOnInterrupt int) error {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in requires a POSIX shell and SIGINT")
+	}
 	script := filepath.Join(t.TempDir(), "ffmpeg")
 	body := fmt.Sprintf("#!/bin/sh\ntrap 'exit %d' INT\necho frame=1\nwhile :; do sleep 0.05; done\n", exitOnInterrupt)
 	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {

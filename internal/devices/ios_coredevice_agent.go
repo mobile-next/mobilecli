@@ -325,9 +325,14 @@ func (d *IOSDevice) ScreenRecord(outputPath string, timeLimit int, stopChan <-ch
 	}
 
 	interrupt := func() error { return stopFFmpeg(cmd, live, done, mjpegURL) }
+	return waitForRecording(live, done, time.After(recordingFirstFrameTimeout), sigChan, stopChan, timeLimit, onLive, interrupt)
+}
+
+func waitForRecording(live <-chan struct{}, done <-chan error, firstFrame <-chan time.Time,
+	sigChan <-chan os.Signal, stopChan <-chan struct{}, timeLimit int, onLive func(), interrupt func() error,
+) error {
 	// the time limit runs from the first encoded frame, so startup does not eat into it
 	var limit <-chan time.Time
-	firstFrame := time.After(recordingFirstFrameTimeout)
 	notifyLive := live
 	for {
 		select {
@@ -340,7 +345,12 @@ func (d *IOSDevice) ScreenRecord(outputPath string, timeLimit int, stopChan <-ch
 				onLive()
 			}
 		case <-firstFrame:
-			return interrupt()
+			// Both channels can be ready. Give the first frame priority so
+			// notifyLive still signals readiness and starts the time limit.
+			if !ffmpegHasFrame(live) {
+				return interrupt()
+			}
+			firstFrame = nil
 		case <-sigChan:
 			return interrupt()
 		case <-stopChan:
@@ -349,18 +359,23 @@ func (d *IOSDevice) ScreenRecord(outputPath string, timeLimit int, stopChan <-ch
 			return interrupt()
 		case err := <-done:
 			// live is final once done receives; a frame may have come with the exit
-			if notifyLive != nil && onLive != nil {
-				select {
-				case <-live:
-					onLive()
-				default:
-				}
+			if notifyLive != nil && onLive != nil && ffmpegHasFrame(live) {
+				onLive()
 			}
 			if err != nil {
 				return fmt.Errorf("ffmpeg stopped recording: %w", err)
 			}
 			return nil
 		}
+	}
+}
+
+func ffmpegHasFrame(live <-chan struct{}) bool {
+	select {
+	case <-live:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -412,13 +427,11 @@ func stopFFmpeg(cmd *exec.Cmd, live <-chan struct{}, done <-chan error, mjpegURL
 		<-done
 		return fmt.Errorf("ffmpeg did not stop within %s and was killed", recordingStopTimeout)
 	}
-	select {
-	case <-live:
-	default:
+	if !ffmpegHasFrame(live) {
 		return fmt.Errorf("ffmpeg recorded no frames from %s", mjpegURL)
 	}
 	var exit *exec.ExitError
-	if exitErr != nil && !(errors.As(exitErr, &exit) && exit.ExitCode() == 255) {
+	if exitErr != nil && (!errors.As(exitErr, &exit) || exit.ExitCode() != 255) {
 		return fmt.Errorf("ffmpeg failed while finishing the recording: %w", exitErr)
 	}
 	return nil
