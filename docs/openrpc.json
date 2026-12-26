@@ -1255,7 +1255,7 @@
         },
         {
           "name": "full",
-          "description": "Include additional elements normally left out, such as the on-screen keyboard and the status bar",
+          "description": "Include additional elements normally left out, such as the status bar and, on Android, the on-screen keyboard",
           "required": false,
           "schema": {
             "type": "boolean",
