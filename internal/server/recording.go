@@ -277,12 +277,16 @@ func (rm *recordingManager) start(p ScreenRecordParams) (ScreenRecordStartResult
 func (rm *recordingManager) awaitStart(session *RecordingSession) error {
 	select {
 	case readyErr := <-session.Ready:
-		if readyErr != nil {
-			rm.abandon(session)
-			return fmt.Errorf("failed to start recording: %w", readyErr)
-		}
-		return nil
+		return rm.startResult(session, readyErr)
 	case <-session.finished:
+		// a recorder that returned right after signaling leaves both channels
+		// ready, and select picks either: what it signaled still counts
+		select {
+		case readyErr := <-session.Ready:
+			return rm.startResult(session, readyErr)
+		default:
+		}
+
 		// recording finished (or failed) before ever confirming it was live
 		rm.abandon(session)
 		resp := session.result
@@ -296,6 +300,14 @@ func (rm *recordingManager) awaitStart(session *RecordingSession) error {
 		rm.abandon(session)
 		return fmt.Errorf("timed out waiting for recording to start")
 	}
+}
+
+func (rm *recordingManager) startResult(session *RecordingSession, readyErr error) error {
+	if readyErr != nil {
+		rm.abandon(session)
+		return fmt.Errorf("failed to start recording: %w", readyErr)
+	}
+	return nil
 }
 
 // stopOne stops the recording with id and returns its result. A non-empty
