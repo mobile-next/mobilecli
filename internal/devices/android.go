@@ -104,7 +104,8 @@ type keyParams struct {
 }
 
 type keysParams struct {
-	Keys []keyParams `json:"keys"`
+	WaitForTextChange bool        `json:"waitForTextChange,omitempty"`
+	Keys              []keyParams `json:"keys"`
 }
 
 type textParams struct {
@@ -1095,6 +1096,10 @@ func androidKeycodeForKey(key string) (string, error) {
 }
 
 func (d *AndroidDevice) PressKeys(combos []KeyCombo) error {
+	return d.pressKeys(combos, false)
+}
+
+func (d *AndroidDevice) pressKeys(combos []KeyCombo, waitForTextChange bool) error {
 	if len(combos) == 0 {
 		return nil
 	}
@@ -1118,7 +1123,7 @@ func (d *AndroidDevice) PressKeys(combos []KeyCombo) error {
 		keys[i] = keyParams{Keycode: keycode, Modifiers: modifiers}
 	}
 
-	if _, err := d.serverRequest("device.io.keys", keysParams{Keys: keys}); err != nil {
+	if _, err := d.serverRequest("device.io.keys", keysParams{Keys: keys, WaitForTextChange: waitForTextChange}); err != nil {
 		return fmt.Errorf("AndroidDevice: failed to press keys: %w", err)
 	}
 	return nil
@@ -1175,7 +1180,7 @@ func (d *AndroidDevice) SendKeys(text string) error {
 	}()
 
 	// Flutter text fields can ignore KEYCODE_PASTE but handle Ctrl+V.
-	if err := d.PressKeys([]KeyCombo{{Key: "v", Modifiers: []string{"control"}}}); err != nil {
+	if err := d.pressKeys([]KeyCombo{{Key: "v", Modifiers: []string{"control"}}}, true); err != nil {
 		return fmt.Errorf("failed to paste: %w", err)
 	}
 	return nil

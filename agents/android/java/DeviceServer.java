@@ -4,6 +4,7 @@ import android.app.UiAutomation;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.KeyEvent;
+import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityWindowInfo;
 
 import android.util.Base64;
@@ -14,6 +15,8 @@ import org.json.JSONObject;
 import java.io.FileInputStream;
 import java.io.InputStream;
 import java.security.MessageDigest;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -142,6 +145,9 @@ public class DeviceServer {
 			case "device.io.button":
 				return Input.pressKey(automation, JsonRpcSocketServer.requireParam(params, "button"), null);
 			case "device.io.keys":
+				if (p.optBoolean("waitForTextChange")) {
+					return pressKeysAndWaitForTextChange(automation, p.optJSONArray("keys"));
+				}
 				return pressKeys(automation, p.optJSONArray("keys"));
 			case "device.io.fill":
 				// "" is a valid fill: it clears the field
@@ -181,6 +187,25 @@ public class DeviceServer {
 				p.optInt("quality", 90), p.optDouble("scale", 1.0), p.optInt("maxSize", 0),
 				clip, p.optInt("screenWidth", 0));
 		return new JSONObject().put("data", Base64.encodeToString(image, Base64.NO_WRAP));
+	}
+
+	// WebView can read the clipboard after the key-up event has returned. Give
+	// it time to finish before the host clears the clipboard. Some editors
+	// emit no text change event, so bound the wait and never repeat the paste.
+	private static JSONObject pressKeysAndWaitForTextChange(UiAutomation automation, JSONArray keys) throws Exception {
+		CountDownLatch changed = new CountDownLatch(1);
+		automation.setOnAccessibilityEventListener(event -> {
+			if (event.getEventType() == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
+				changed.countDown();
+			}
+		});
+		try {
+			JSONObject result = pressKeys(automation, keys);
+			changed.await(500, TimeUnit.MILLISECONDS);
+			return result;
+		} finally {
+			automation.setOnAccessibilityEventListener(null);
+		}
 	}
 
 	// keys: [{keycode: "KEYCODE_A", modifiers: ["KEYCODE_CTRL_LEFT"]}, ...], pressed in order

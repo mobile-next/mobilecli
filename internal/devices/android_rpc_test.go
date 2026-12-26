@@ -171,6 +171,6 @@ func TestAndroidSendKeysPastesUnicodeWithCtrlV(t *testing.T) {
 	assert.Equal(t, "device.clipboard.set", calls[0].Method)
 	assert.JSONEq(t, `{"text":"999感冒灵"}`, string(calls[0].Params))
 	assert.Equal(t, "device.io.keys", calls[1].Method)
-	assert.JSONEq(t, `{"keys":[{"keycode":"KEYCODE_V","modifiers":["KEYCODE_CTRL_LEFT"]}]}`, string(calls[1].Params))
+	assert.JSONEq(t, `{"waitForTextChange":true,"keys":[{"keycode":"KEYCODE_V","modifiers":["KEYCODE_CTRL_LEFT"]}]}`, string(calls[1].Params))
 	assert.Equal(t, "device.clipboard.clear", calls[2].Method)
 }
