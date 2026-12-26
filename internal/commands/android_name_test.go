@@ -21,7 +21,8 @@ case "$*" in
   *"settings get global device_name")
     outcome=$(cat "$dir/name-read")
     echo "$*" >>"$dir/name-reads"
-    case $outcome in
+    case $outcome in held-*) until [ -e "$dir/$outcome" ]; do sleep 0.01; done ;; esac
+    case ${outcome#held-} in
       works) echo 'Lab phone 7' ;;
       starts-server) echo '* daemon started successfully' >&2; echo 'Lab phone 7' ;;
       unset) echo null ;;
@@ -185,6 +186,41 @@ func TestConcurrentInfoCommandsCanUpdateTheAndroidDeviceName(t *testing.T) {
 	}
 	wg.Wait()
 	assert.Equal(t, "Lab phone 7", device.Name())
+}
+
+func TestAReadThatFoundNoNameDoesNotReplaceTheAndroidDeviceName(t *testing.T) {
+	cases := []struct {
+		name string
+		ends []string
+	}{
+		{"first read ends first", []string{"held-unset", "held-works"}},
+		{"first read ends last", []string{"held-works", "held-unset"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			adb := useDeviceNameAdb(t, "FAKE123", "fails")
+			device := adb.cacheDevice()
+
+			ended := map[string]chan struct{}{}
+			for i, nameRead := range []string{"held-unset", "held-works"} {
+				adb.set("name-read", nameRead)
+				done := make(chan struct{})
+				ended[nameRead] = done
+				go func() {
+					defer close(done)
+					InfoCommand("FAKE123")
+				}()
+				require.Eventually(t, func() bool { return adb.nameReads() == i+2 }, 5*time.Second, 10*time.Millisecond)
+			}
+
+			for _, nameRead := range tc.ends {
+				adb.set(nameRead, "")
+				<-ended[nameRead]
+			}
+			assert.Equal(t, "Lab phone 7", device.Name())
+		})
+	}
 }
 
 func TestAHangingReadNeitherBlocksNorErasesTheAndroidDeviceName(t *testing.T) {

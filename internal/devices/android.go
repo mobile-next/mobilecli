@@ -835,7 +835,9 @@ func (d *AndroidDevice) RefreshUnreadName() {
 
 	d.nameMu.Lock()
 	defer d.nameMu.Unlock()
-	d.name = cmp.Or(name, d.name)
+	if d.name == "" || d.name == cmp.Or(d.model, d.getAdbIdentifier()) {
+		d.name = cmp.Or(name, d.name)
+	}
 }
 
 func getAndroidDeviceModel(deviceID string) (string, error) {
