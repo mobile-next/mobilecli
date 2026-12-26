@@ -1451,7 +1451,7 @@ func (d *AndroidDevice) GetForegroundApp() (*ForegroundAppInfo, error) {
 }
 
 func (d *AndroidDevice) Info() (*FullDeviceInfo, error) {
-	width, height, _, err := d.currentScreenSize()
+	width, height, _, density, err := d.readScreen(true)
 	if err != nil {
 		return nil, err
 	}
@@ -1467,9 +1467,10 @@ func (d *AndroidDevice) Info() (*FullDeviceInfo, error) {
 			Model:    d.model,
 		},
 		ScreenSize: &ScreenSize{
-			Width:  width,
-			Height: height,
-			Scale:  1,
+			Width:   width,
+			Height:  height,
+			Scale:   1,
+			Density: density,
 		},
 	}, nil
 }
@@ -1480,15 +1481,30 @@ func (d *AndroidDevice) Info() (*FullDeviceInfo, error) {
 // false when the current rotation could not be read and the size is the
 // natural one.
 func (d *AndroidDevice) currentScreenSize() (width, height int, known bool, err error) {
-	// one round trip for wm size and the rotation on Android 13+
-	output, err := d.runAdbCommand("shell", "wm size && { cmd display get-displays 2>/dev/null; true; }")
+	width, height, known, _, err = d.readScreen(false)
+	return width, height, known, err
+}
+
+// readScreen is currentScreenSize, and with withDensity also the density of
+// the screen (see ScreenSize.Density), 0 when it could not be read. All in one
+// round trip, and without the density for the callers that do not need it.
+func (d *AndroidDevice) readScreen(withDensity bool) (width, height int, known bool, density float64, err error) {
+	// one round trip for wm size, the density and the rotation on Android 13+
+	command := "wm size && { cmd display get-displays 2>/dev/null; true; }"
+	if withDensity {
+		command = "wm size && { wm density 2>/dev/null; cmd display get-displays 2>/dev/null; true; }"
+	}
+	output, err := d.runAdbCommand("shell", command)
 	if err != nil {
-		return 0, 0, false, fmt.Errorf("failed to get screen size: %v", err)
+		return 0, 0, false, 0, fmt.Errorf("failed to get screen size: %v", err)
 	}
 
 	width, height, err = parseWmSize(string(output))
 	if err != nil {
-		return 0, 0, false, err
+		return 0, 0, false, 0, err
+	}
+	if withDensity {
+		density = parseWmDensity(string(output))
 	}
 
 	rotation, known := parseRotationFromCmdDisplay(string(output))
@@ -1498,7 +1514,27 @@ func (d *AndroidDevice) currentScreenSize() (width, height int, known bool, err 
 	if known && rotation%2 == 1 {
 		width, height = height, width
 	}
-	return width, height, known, nil
+	return width, height, known, density, nil
+}
+
+// parseWmDensity reads the density the screen is drawn at, its dpi / 160, from
+// `wm density` output, which adds an "Override density" line when one is set.
+// 0 when the output has no density.
+func parseWmDensity(output string) float64 {
+	dpi := 0
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if value, ok := strings.CutPrefix(line, "Override density: "); ok {
+			if n, err := strconv.Atoi(strings.TrimSpace(value)); err == nil && n > 0 {
+				dpi = n
+			}
+		} else if value, ok := strings.CutPrefix(line, "Physical density: "); ok && dpi == 0 {
+			if n, err := strconv.Atoi(strings.TrimSpace(value)); err == nil && n > 0 {
+				dpi = n
+			}
+		}
+	}
+	return float64(dpi) / 160
 }
 
 // parseWmSize reads the size the display is drawn at from `wm size` output,

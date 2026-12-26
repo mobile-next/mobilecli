@@ -200,6 +200,17 @@ test.describe('Android Tests', () => {
 		mobilecli(['device', 'info', '--device', device!.id]);
 	});
 
+	test('should give the density of the screen in device info, as wm density says', () => {
+		test.skip(!device, 'No Android device found');
+
+		const info = mobilecliJson(['device', 'info', '--device', device!.id]).data.device;
+		const wmDensity = adbShell(adbSerialOf(device!), 'wm density').output;
+		const dpi = Number((/Override density: (\d+)/.exec(wmDensity) ?? /Physical density: (\d+)/.exec(wmDensity))![1]);
+
+		expect(info.screenSize.scale).toBe(1);
+		expect(info.screenSize.density).toBe(dpi / 160);
+	});
+
 	test('should list installed apps', () => {
 		test.skip(!device, 'No Android device found');
 
