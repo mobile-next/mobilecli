@@ -180,8 +180,10 @@ func (r *RemoteDevice) Gesture(actions []devicekit.TapAction) error {
 	return r.fireRPC("device.io.gesture", params{"actions": actions})
 }
 
-func (r *RemoteDevice) SendKeys(text string) error {
-	return r.fireRPC("device.io.text", params{"text": text})
+func (r *RemoteDevice) SendKeys(text string, opts TextOptions) error {
+	p := textRPCParams(text, opts)
+	p["deviceId"] = r.deviceID
+	return rpc.CallWithTimeout(r.token, "device.io.text", p, nil, remoteTextTimeout(text, opts, false))
 }
 
 func (r *RemoteDevice) PressKeys(combos []KeyCombo) error {
@@ -192,8 +194,37 @@ func (r *RemoteDevice) PressKeys(combos []KeyCombo) error {
 	return r.fireRPC("device.io.keys", params{"keys": keys})
 }
 
-func (r *RemoteDevice) Fill(text string) error {
-	return r.fireRPC("device.io.fill", params{"text": text})
+func (r *RemoteDevice) Fill(text string, opts TextOptions) error {
+	p := textRPCParams(text, opts)
+	p["deviceId"] = r.deviceID
+	return rpc.CallWithTimeout(r.token, "device.io.fill", p, nil, remoteTextTimeout(text, opts, true))
+}
+
+// remoteAgentStartTimeout covers the fleet starting the agent before it types,
+// which can take half a minute
+const remoteAgentStartTimeout = 30 * time.Second
+
+// remoteTextTimeout waits as long as the remote side may take to type the text:
+// the fleet may start the agent first, a fill clears the field before it types,
+// and slow typing gets the time the agent client gives it. It is never shorter
+// than rpc.RPCTimeout.
+func remoteTextTimeout(text string, opts TextOptions, clearsFirst bool) time.Duration {
+	timeout := remoteAgentStartTimeout + devicekit.SendKeysTimeout(text, opts.TypingFrequency)
+	if clearsFirst {
+		timeout += devicekit.PressKeysTimeout(1)
+	}
+	if timeout < rpc.RPCTimeout {
+		timeout = rpc.RPCTimeout
+	}
+	return timeout
+}
+
+func textRPCParams(text string, opts TextOptions) params {
+	p := params{"text": text}
+	if opts.TypingFrequency > 0 {
+		p["typingFrequency"] = opts.TypingFrequency
+	}
+	return p
 }
 
 func (r *RemoteDevice) PressButton(key string) error {

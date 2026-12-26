@@ -966,7 +966,7 @@ Operation result
 
 **Fill text field**
 
-Replaces the text of the focused text field; an empty string clears it. Unlike device.io.text, which types key by key, this sets the text in one step: on Android through accessibility, on iOS by clearing the field and typing
+Replaces the text of the focused text field; an empty string clears it. On Android it sets the text in one step, through accessibility. On iOS it clears the field and types the text key by key, as device.io.text does
 
 #### Parameters
 
@@ -974,6 +974,7 @@ Replaces the text of the focused text field; an empty string clears it. Unlike d
 |------|------|----------|-------------|
 | `deviceId` | `string` | ✓ | ID of the target device |
 | `text` | `string` | ✓ | Text to put in the field, or an empty string to clear it |
+| `typingFrequency` | `integer` |  | iOS only: characters per second to type at, at least 1. Left out, the agent types at 60 when the keyboard is up, else it waits for the keyboard and types the first character slowly and the rest at 30. Faster than 60 can lose characters in some apps, such as a React Native text field right after the app started. Android ignores it |
 
 #### Response
 
@@ -989,7 +990,8 @@ Operation result
   "method": "device.io.fill",
   "params": {
     "deviceId": "string",
-    "text": "string"
+    "text": "string",
+    "typingFrequency": 60
   },
   "id": 1
 }
@@ -1342,6 +1344,7 @@ Inputs the specified text on the device
 |------|------|----------|-------------|
 | `deviceId` | `string` | ✓ | ID of the target device |
 | `text` | `string` | ✓ | Text to input |
+| `typingFrequency` | `integer` |  | iOS only: characters per second to type at, at least 1. Left out, the agent types at 60 when the keyboard is up, else it waits for the keyboard and types the first character slowly and the rest at 30. Faster than 60 can lose characters in some apps, such as a React Native text field right after the app started. Android ignores it |
 
 #### Response
 
@@ -1357,7 +1360,8 @@ Operation result
   "method": "device.io.text",
   "params": {
     "deviceId": "string",
-    "text": "string"
+    "text": "string",
+    "typingFrequency": 60
   },
   "id": 1
 }

@@ -41,6 +41,10 @@ func rpcTimeout(method string, params json.RawMessage) time.Duration {
 	case "device.io.picker.set":
 		// the agent steps a long wheel row by row
 		return 90 * time.Second
+	case "device.io.text", "device.io.fill":
+		// at a low typingFrequency the agent types for up to 55s, and a fill
+		// clears the field first
+		return 2 * time.Minute
 	case "device.webview.waitForLoadState":
 		return daemon.DefaultCallTimeout + loadStateTimeout(params)
 	}

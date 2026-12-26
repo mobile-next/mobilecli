@@ -325,6 +325,15 @@
           "schema": {
             "type": "string"
           }
+        },
+        {
+          "name": "typingFrequency",
+          "description": "iOS only: characters per second to type at, at least 1. Left out, the agent types at 60 when the keyboard is up, else it waits for the keyboard and types the first character slowly and the rest at 30. Faster than 60 can lose characters in some apps, such as a React Native text field right after the app started. Android ignores it",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "minimum": 1
+          }
         }
       ],
       "result": {
@@ -338,7 +347,7 @@
     {
       "name": "device.io.fill",
       "summary": "Fill text field",
-      "description": "Replaces the text of the focused text field; an empty string clears it. Unlike device.io.text, which types key by key, this sets the text in one step: on Android through accessibility, on iOS by clearing the field and typing",
+      "description": "Replaces the text of the focused text field; an empty string clears it. On Android it sets the text in one step, through accessibility. On iOS it clears the field and types the text key by key, as device.io.text does",
       "params": [
         {
           "name": "deviceId",
@@ -354,6 +363,15 @@
           "required": true,
           "schema": {
             "type": "string"
+          }
+        },
+        {
+          "name": "typingFrequency",
+          "description": "iOS only: characters per second to type at, at least 1. Left out, the agent types at 60 when the keyboard is up, else it waits for the keyboard and types the first character slowly and the rest at 30. Faster than 60 can lose characters in some apps, such as a React Native text field right after the app started. Android ignores it",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "minimum": 1
           }
         }
       ],
