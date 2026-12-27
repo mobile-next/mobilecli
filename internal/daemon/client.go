@@ -152,7 +152,11 @@ func Shutdown() error {
 	if err != nil {
 		return err
 	}
-	info, _ := readPidFile(paths.Pid)
+	// the pid of the daemon that answers, which the pid file may not have
+	pid := 0
+	if running, err := Status(); err == nil {
+		pid = running.PID
+	}
 
 	if _, err := Call(methodShutdown, nil); err != nil {
 		return err
@@ -160,10 +164,10 @@ func Shutdown() error {
 	if err := waitForSocketGone(paths.Socket, ShutdownGrace); err != nil {
 		return err
 	}
-	if info.PID == 0 || info.PID == os.Getpid() {
+	if pid == 0 || pid == os.Getpid() {
 		return nil
 	}
-	return pollUntil(ShutdownGrace, func() bool { return !utils.ProcessExists(info.PID) }, "daemon process did not exit")
+	return pollUntil(ShutdownGrace, func() bool { return !utils.ProcessExists(pid) }, "daemon process did not exit")
 }
 
 // WaitForSocket polls until something accepts connections on the socket.

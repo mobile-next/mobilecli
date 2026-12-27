@@ -91,6 +91,26 @@ func TestEnsureRunningRestartsDaemonOnVersionMismatch(t *testing.T) {
 	assert.False(t, utils.ProcessExists(old.PID), "old daemon should be gone")
 }
 
+// two clients of different versions can both spawn. the loser's daemon exits, but its pid
+// file stays and names a version that is not the one listening
+func TestEnsureRunningReplacesAnotherVersionThatThePidFileHides(t *testing.T) {
+	setupSpawnEnv(t, "v1")
+	require.NoError(t, EnsureRunning("v1", spawnArgs))
+	old, err := Status()
+	require.NoError(t, err)
+	paths, err := Paths()
+	require.NoError(t, err)
+	require.NoError(t, writePidFile(paths.Pid, pidInfo{PID: 2_000_000_000, Version: "v2"}))
+
+	t.Setenv(testDaemonVersionEnv, "v2")
+	require.NoError(t, EnsureRunning("v2", spawnArgs))
+
+	st, err := Status()
+	require.NoError(t, err)
+	assert.Equal(t, "v2", st.Version)
+	assert.False(t, utils.ProcessExists(old.PID), "old daemon should be gone")
+}
+
 func TestEnsureRunningCleansStalePidFile(t *testing.T) {
 	setupSpawnEnv(t, "v1")
 	paths, err := Paths()
