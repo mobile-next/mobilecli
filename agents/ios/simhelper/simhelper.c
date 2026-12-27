@@ -12,11 +12,15 @@
 //   2. look the functions up in the export tries of the libraries in memory
 //   3. start a thread of our own in the app, so none of its threads is ever stopped
 //      while it holds a lock
-//   4. call functions on that thread. each returns to an address that is not mapped,
-//      which faults, and the fault is delivered to this tool instead of the app
+//   4. call functions on that thread. each returns to pthread_exit, where a hardware
+//      breakpoint of only that thread stops it, and tells this tool instead of the app
 //
 // exit codes: 0 done, 1 failed, and two for which the app was not changed:
 // 3 this tool cannot do it, lldb may; 4 macOS does not let us control the app.
+//
+// A call that takes too long is left alone: the breakpoint is removed, so the thread
+// exits by itself when the call returns. Ending the thread instead could leave a lock
+// of the app held forever.
 //
 // The tool must not be killed halfway: a call that then returns would crash the app.
 // So it limits its own time (about 25 seconds at most), and ignores Ctrl-C.
@@ -52,9 +56,9 @@ int main(void) {
 #include <time.h>
 #include <unistd.h>
 
-// no function returns here: the page at this address is never mapped, as the first
-// 4 GB of a 64-bit process are __PAGEZERO
-static const uint64_t kReturnAddress = 0x6d6f6200;
+// where calls of the first, bare thread return to, as it cannot run pthread_exit. the
+// page is never mapped: the first 4 GB of a 64-bit process are __PAGEZERO
+static const uint64_t kUnmappedAddress = 0x6d6f6200;
 
 static const int kReadyTimeoutMs = 5000;
 static const int kCallTimeoutMs = 10000; // dlopen runs the agent's constructor
@@ -71,6 +75,7 @@ static const uint64_t kTsdThreadSelfSlot = 3;  // os_unfair_lock reads the owner
 static task_t task;
 static thread_t callThread; // the thread in the app that calls run on
 static uint64_t callStack;
+static uint64_t returnAddress; // calls return here, which stops the thread
 static mach_port_t exceptionPort;
 static mach_msg_header_t pendingFault; // the thread waits until this is answered
 static bool hasPendingFault;
@@ -377,6 +382,18 @@ static void receiveFaultsOf(thread_t thread) {
     check(thread_set_exception_ports(thread, faults, exceptionPort, behavior, ARM_THREAD_STATE64), "set exception port");
 }
 
+// stops only this thread when it is about to run the instruction at address, or no
+// longer when address is 0. no memory of the app is changed.
+static void setBreakpoint(thread_t thread, uint64_t address) {
+    const uint32_t kEnabledInUserModeForFourBytes = 0x1e5;
+    arm_debug_state64_t state = {0};
+    if (address) {
+        state.__bvr[0] = address;
+        state.__bcr[0] = kEnabledInUserModeForFourBytes;
+    }
+    check(thread_set_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&state, ARM_DEBUG_STATE64_COUNT), "set breakpoint");
+}
+
 // lets the thread go on, from the state it has now
 static void resumeCallThread(void) {
     if (!hasPendingFault) {
@@ -397,33 +414,58 @@ static void resumeCallThread(void) {
     check(mach_msg(&reply.Head, MACH_SEND_MSG, sizeof(reply), 0, MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL), "resume thread");
 }
 
+typedef struct {
+    mach_msg_header_t header;
+    uint8_t body[1024];
+} FaultMessage;
+
+static kern_return_t receiveFault(int timeoutMs) {
+    FaultMessage fault;
+    kern_return_t result = mach_msg(&fault.header, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof(fault), exceptionPort,
+                                    (mach_msg_timeout_t)timeoutMs, MACH_PORT_NULL);
+    if (result == KERN_SUCCESS) {
+        pendingFault = fault.header;
+        hasPendingFault = true;
+    }
+    return result;
+}
+
+// leaves the thread to finish its call and exit, without this tool
+static void abandonCallThread(void) {
+    if (returnAddress == kUnmappedAddress) {
+        return; // the bare thread cannot exit by itself, so die() ends it
+    }
+    check(thread_suspend(callThread), "stop thread");
+    setBreakpoint(callThread, 0);
+    // the call can return just before the breakpoint is removed
+    if (receiveFault(0) == KERN_SUCCESS) {
+        resumeCallThread();
+    }
+    check(thread_resume(callThread), "resume thread");
+    callThread = MACH_PORT_NULL;
+}
+
 static uint64_t callAddress(const char *name, uint64_t function, int count, const uint64_t *arguments) {
     arm_thread_state64_t state = threadState(callThread);
     for (int i = 0; i < count; i++) {
         state.__x[i] = arguments[i];
     }
     state.__pc = function;
-    state.__lr = kReturnAddress;
+    state.__lr = returnAddress;
     state.__fp = 0;
     state.__sp = callStack;
     setThreadState(callThread, state);
     resumeCallThread();
 
-    struct {
-        mach_msg_header_t header;
-        uint8_t body[1024];
-    } fault;
-    kern_return_t result = mach_msg(&fault.header, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof(fault), exceptionPort,
-                                    (mach_msg_timeout_t)kCallTimeoutMs, MACH_PORT_NULL);
+    kern_return_t result = receiveFault(kCallTimeoutMs);
     if (result == MACH_RCV_TIMED_OUT) {
-        die(EXIT_FAILED, "%s did not return within %d seconds", name, kCallTimeoutMs / 1000);
+        abandonCallThread();
+        die(EXIT_FAILED, "%s takes longer than %d seconds, try again later", name, kCallTimeoutMs / 1000);
     }
     check(result, name);
-    pendingFault = fault.header;
-    hasPendingFault = true;
 
     state = threadState(callThread);
-    if (state.__pc != kReturnAddress) {
+    if (state.__pc != returnAddress) {
         die(EXIT_FAILED, "%s crashed at %#llx", name, state.__pc);
     }
     return state.__x[0];
@@ -462,6 +504,7 @@ static void startCallThread(uint64_t scratch) {
     check(thread_create(task, &callThread), "create thread");
     receiveFaultsOf(callThread);
     callStack = scratch + kScratchSize - 0x100;
+    returnAddress = kUnmappedAddress;
 
     // a bare thread has no thread-local storage, and every lock reads its owner from it
     uint64_t threadSelf = CALL(THREAD_SELF);
@@ -493,11 +536,14 @@ static void startCallThread(uint64_t scratch) {
     check(thread_suspend(worker), "stop the new thread");
     check(thread_abort(worker), "wake the new thread");
     receiveFaultsOf(worker);
+    returnAddress = symbols[PTHREAD_EXIT].address;
+    setBreakpoint(worker, returnAddress);
     callThread = worker;
     callStack = (threadState(worker).__sp - 0x200) & ~15ull;
 }
 
 static void endCallThread(void) {
+    setBreakpoint(callThread, 0);
     arm_thread_state64_t state = threadState(callThread);
     state.__pc = symbols[PTHREAD_EXIT].address;
     state.__x[0] = 0;
@@ -539,12 +585,17 @@ static uint64_t selector(Strings *strings, const char *name) {
 }
 
 // Runs the setter on the main thread, as UIKit wants, through an NSInvocation: that is
-// the way to pass a BOOL to performSelectorOnMainThread. Then waits until it ran.
+// the way to pass a BOOL to performSelectorOnMainThread. Then waits until it ran. When
+// there is nothing to change, nothing is queued: it could run after we are done, and undo
+// a later change by the app.
 static void setAnimationsEnabled(uint64_t scratch, Strings *strings, bool enabled) {
     uint64_t view = classNamed(strings, "UIView");
     uint64_t invocationClass = classNamed(strings, "NSInvocation");
     uint64_t setter = selector(strings, "setAnimationsEnabled:");
     uint64_t getter = selector(strings, "areAnimationsEnabled");
+    if ((bool)(CALL(SEND_MESSAGE, view, getter) & 1) == enabled) {
+        return;
+    }
 
     uint64_t signature = CALL(SEND_MESSAGE, view, selector(strings, "methodSignatureForSelector:"), setter);
     uint64_t invocation = CALL(SEND_MESSAGE, invocationClass, selector(strings, "invocationWithMethodSignature:"), signature);

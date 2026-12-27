@@ -24,9 +24,13 @@ const (
 
 // with both of these, the app was not changed
 var (
-	errSimHelperUnsupported = errors.New("simhelper cannot control this app")
-	errSimHelperRefused     = errors.New("macOS does not allow control of this app")
+	errSimHelperUnsupported = errors.New("simhelper cannot be used")
+	errAppControlRefused    = errors.New("macOS does not allow control of this app")
 )
+
+// lldbAttachRefused matches what lldb prints for an app that macOS protects, such as
+// Settings. The first is without a terminal, as here.
+var lldbAttachRefused = regexp.MustCompile(`cannot get permission to debug processes|Not allowed to attach to process`)
 
 // animationsFromLLDB matches the result of areAnimationsEnabled, as in: (BOOL) $0 = NO
 var animationsFromLLDB = regexp.MustCompile(`\(BOOL\) \$\d+ = (YES|NO)`)
@@ -35,7 +39,7 @@ var animationsFromLLDB = regexp.MustCompile(`\(BOOL\) \$\d+ = (YES|NO)`)
 func runSimHelper(args ...string) (string, error) {
 	cacheDir, err := os.UserCacheDir()
 	if err != nil {
-		return "", fmt.Errorf("failed to locate the cache directory: %w", err)
+		return "", fmt.Errorf("%w: no cache directory: %w", errSimHelperUnsupported, err)
 	}
 	return runSimHelperFrom(filepath.Join(cacheDir, "mobilecli"), agentassets.SimHelper, args...)
 }
@@ -48,14 +52,17 @@ func runSimHelperFrom(dir string, tool []byte, args ...string) (string, error) {
 	}
 	toolPath, err := installTool(dir, "simhelper", tool)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %w", errSimHelperUnsupported, err)
 	}
 
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(context.Background(), toolPath, args...) //nolint:gosec // our own embedded tool
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Start(); err != nil {
+		return "", fmt.Errorf("%w: failed to start: %w", errSimHelperUnsupported, err)
+	}
+	if err := cmd.Wait(); err != nil {
 		return "", simHelperError(err, strings.TrimSpace(stderr.String()))
 	}
 	return strings.TrimSpace(stdout.String()), nil
@@ -70,7 +77,7 @@ func simHelperError(err error, message string) error {
 	case simHelperExitUnsupported:
 		return fmt.Errorf("%w: %s", errSimHelperUnsupported, message)
 	case simHelperExitRefused:
-		return fmt.Errorf("%w: %s", errSimHelperRefused, message)
+		return fmt.Errorf("%w: %s", errAppControlRefused, message)
 	default:
 		return fmt.Errorf("simhelper: %w: %s", err, message)
 	}
@@ -79,7 +86,7 @@ func simHelperError(err error, message string) error {
 // shouldFallBackToLLDB reports whether lldb may do what simhelper could not. After any
 // other failure the app may be changed already, so nothing is tried again.
 func shouldFallBackToLLDB(err error) bool {
-	return errors.Is(err, errSimHelperUnsupported) || errors.Is(err, errSimHelperRefused)
+	return errors.Is(err, errSimHelperUnsupported) || errors.Is(err, errAppControlRefused)
 }
 
 // SetAnimationsEnabled turns the UIKit animations of the app in front on or off, until
@@ -96,19 +103,25 @@ func (s *SimulatorDevice) SetAnimationsEnabled(enabled bool) error {
 	if enabled {
 		state = "on"
 	}
-	_, err := runSimHelper("animations", strconv.Itoa(app.pid), state)
-	if errors.Is(err, errSimHelperRefused) {
+	err := setAppAnimations(app.pid, state)
+	if errors.Is(err, errAppControlRefused) {
 		utils.Verbose("animations of %s are not changed: %v", app.bundleID, err)
 		return nil
-	}
-	if shouldFallBackToLLDB(err) {
-		utils.Verbose("using lldb: %v", err)
-		err = setAnimationsWithLLDB(app.pid, enabled)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to turn animations %s in %s: %w", state, app.bundleID, err)
 	}
 	return nil
+}
+
+func setAppAnimations(pid int, state string) error {
+	_, err := runSimHelper("animations", strconv.Itoa(pid), state)
+	// lldb is refused the same apps, only slower
+	if errors.Is(err, errSimHelperUnsupported) {
+		utils.Verbose("using lldb: %v", err)
+		return setAnimationsWithLLDB(pid, state == "on")
+	}
+	return err
 }
 
 func setAnimationsWithLLDB(pid int, enabled bool) error {
@@ -123,12 +136,15 @@ func setAnimationsWithLLDB(pid int, enabled bool) error {
 		"-o", "detach",
 		"-o", "quit",
 	).CombinedOutput()
+	applied, readErr := animationsFromLLDBOutput(string(out))
+	if errors.Is(readErr, errAppControlRefused) {
+		return readErr
+	}
 	if err != nil {
 		return fmt.Errorf("lldb: %w\noutput:\n%s", err, out)
 	}
-	applied, err := animationsFromLLDBOutput(string(out))
-	if err != nil {
-		return err
+	if readErr != nil {
+		return readErr
 	}
 	if applied != enabled {
 		return errors.New("the app did not apply the setting")
@@ -138,6 +154,9 @@ func setAnimationsWithLLDB(pid int, enabled bool) error {
 
 func animationsFromLLDBOutput(out string) (bool, error) {
 	match := animationsFromLLDB.FindStringSubmatch(out)
+	if match == nil && lldbAttachRefused.MatchString(out) {
+		return false, errAppControlRefused
+	}
 	if match == nil {
 		return false, fmt.Errorf("could not read the setting back from lldb output:\n%s", out)
 	}

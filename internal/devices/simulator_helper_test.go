@@ -2,10 +2,16 @@ package devices
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+const lldbOutputWhenAppIsProtected = `(lldb) process attach --pid 37596
+error: attach failed: this is a non-interactive debug session, cannot get permission to debug processes.
+`
 
 func helperThatExits(script string) []byte {
 	return []byte("#!/bin/sh\n" + script + "\n")
@@ -28,7 +34,7 @@ func TestSimHelperTellsApartWhyTheAppWasNotChanged(t *testing.T) {
 	require.ErrorContains(t, err, "the app runs as x86_64")
 
 	_, err = runFakeSimHelper(t, "exit 4")
-	require.ErrorIs(t, err, errSimHelperRefused)
+	require.ErrorIs(t, err, errAppControlRefused)
 }
 
 func TestSimHelperReportsAFailure(t *testing.T) {
@@ -44,7 +50,7 @@ func TestSimHelperIsUnsupportedWhenNotEmbedded(t *testing.T) {
 
 func TestLLDBIsTriedOnlyWhenTheAppWasNotChanged(t *testing.T) {
 	require.True(t, shouldFallBackToLLDB(errSimHelperUnsupported))
-	require.True(t, shouldFallBackToLLDB(errSimHelperRefused))
+	require.True(t, shouldFallBackToLLDB(errAppControlRefused))
 	require.False(t, shouldFallBackToLLDB(errors.New("dlopen did not return")))
 	require.False(t, shouldFallBackToLLDB(nil))
 }
@@ -58,6 +64,25 @@ func TestReadsAnimationsStateFromLLDB(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, enabled)
 
-	_, err = animationsFromLLDBOutput("error: attach failed: Not allowed to attach to process.\n")
-	require.ErrorContains(t, err, "Not allowed to attach")
+	_, err = animationsFromLLDBOutput("error: attach failed: lost connection\n")
+	require.ErrorContains(t, err, "lost connection")
+	require.NotErrorIs(t, err, errAppControlRefused)
+}
+
+func TestRecognizesAnAppThatLLDBMayNotControl(t *testing.T) {
+	_, err := animationsFromLLDBOutput(lldbOutputWhenAppIsProtected)
+	require.ErrorIs(t, err, errAppControlRefused)
+}
+
+func TestLLDBIsTriedWhenTheToolCannotBeInstalled(t *testing.T) {
+	notADirectory := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(notADirectory, nil, 0o600))
+
+	_, err := runSimHelperFrom(notADirectory, helperThatExits("exit 0"), "animations", "1", "off")
+	require.True(t, shouldFallBackToLLDB(err), "got: %v", err)
+}
+
+func TestLLDBIsTriedWhenTheToolCannotStart(t *testing.T) {
+	_, err := runSimHelperFrom(t.TempDir(), []byte("#!/no/such/interpreter\n"), "animations", "1", "off")
+	require.True(t, shouldFallBackToLLDB(err), "got: %v", err)
 }
