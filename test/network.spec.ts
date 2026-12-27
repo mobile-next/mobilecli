@@ -5,6 +5,7 @@ import {coverageEnv} from './coverage';
 import {eventually} from './poll';
 import {centerOf, flattenElements} from './webview';
 import {expectErrorEnvelope} from './shapes';
+import type {JSONRPCResponse} from './jsonrpc';
 import type {InstalledApp, UIElement, UIDumpResponse} from './types';
 import {downloadPlayground, PLAYGROUND_PACKAGE} from './playground';
 
@@ -265,6 +266,112 @@ function fulfill(deviceId: string, event: PausedEvent, body: string): void {
 	runMobilecli(['network', 'fulfill', '--device', deviceId, '--id', event.requestId, '--status', '200', '--body', body]);
 }
 
+const RPC_PORT = 12002;
+
+type RpcParams = Record<string, unknown>;
+
+// `mobilecli server` and one websocket to it, the way an api client connects
+type RpcClient = {
+	call: (method: string, params: RpcParams) => Promise<JSONRPCResponse>;
+	stop: () => void;
+};
+
+async function openSocket(): Promise<WebSocket> {
+	const socket = new WebSocket(`ws://localhost:${RPC_PORT}/ws`);
+	await new Promise<void>((resolve, reject) => {
+		socket.addEventListener('open', () => resolve());
+		socket.addEventListener('error', () => reject(new Error('websocket did not open')));
+	});
+	return socket;
+}
+
+async function startRpcClient(): Promise<RpcClient> {
+	const server = spawn(mobilecliBinary, ['server', 'start', '--listen', `localhost:${RPC_PORT}`], {env: coverageEnv()});
+	// unread output would block the server once the pipe is full
+	server.stdout.resume();
+	server.stderr.resume();
+	try {
+		await expect.poll(() => fetch(`http://localhost:${RPC_PORT}/`).then(response => response.status, String),
+			{message: 'server never started', timeout: 10000}).toBe(200);
+		const socket = await openSocket();
+		const waiting = new Map<number, (response: JSONRPCResponse) => void>();
+		socket.addEventListener('message', message => {
+			const response: JSONRPCResponse = JSON.parse(String(message.data));
+			waiting.get(Number(response.id))?.(response);
+			waiting.delete(Number(response.id));
+		});
+		let lastId = 0;
+		return {
+			call: (method, params) => new Promise(resolve => {
+				const id = ++lastId;
+				waiting.set(id, resolve);
+				socket.send(JSON.stringify({jsonrpc: '2.0', id, method, params}));
+			}),
+			stop: () => {
+				socket.close();
+				server.kill();
+			},
+		};
+	} catch (error: unknown) {
+		server.kill();
+		throw error;
+	}
+}
+
+// one device.network session, calling the api methods the way a client does
+class ApiSession {
+	private cursor?: number;
+
+	constructor(private readonly rpc: RpcClient, private readonly deviceId: string, private readonly sessionId: string) { }
+
+	call(method: string, params: RpcParams = {}): Promise<JSONRPCResponse> {
+		return this.rpc.call(`device.network.${method}`, {deviceId: this.deviceId, sessionId: this.sessionId, ...params});
+	}
+
+	// returns what is not acknowledged yet, without keeping the new cursor
+	async poll(params: RpcParams = {}): Promise<{events: PausedEvent[]; cursor: number}> {
+		const response = await this.call('poll', {cursor: this.cursor, ...params});
+		expect(response.error).toBeUndefined();
+		return response.result;
+	}
+
+	// returns the next request, which the poll after this one acknowledges
+	async nextRequest(): Promise<PausedEvent> {
+		const {events, cursor} = await this.poll();
+		expect(events).toHaveLength(1);
+		this.cursor = cursor;
+		return events[0];
+	}
+
+	async answer(event: PausedEvent, decision: RpcParams): Promise<void> {
+		const response = await this.call('answer', {requestId: event.requestId, ...decision});
+		expect(response.result, JSON.stringify(response.error)).toEqual({status: 'ok'});
+	}
+}
+
+// the daemon releases the previous test's listener asynchronously, so a refusal
+// ("already running") is retried briefly
+async function enableNetwork(rpc: RpcClient, deviceId: string): Promise<ApiSession> {
+	const retryUntil = Date.now() + 10000;
+	for (;;) {
+		const response = await rpc.call('device.network.enable', {
+			deviceId, bundleId: PLAYGROUND_PACKAGE, routes: [{url: TODOS}, {url: '**/posts', method: 'POST'}],
+		});
+		if (response.result) {
+			return new ApiSession(rpc, deviceId, response.result.sessionId);
+		}
+		const reason = String(response.error?.data);
+		if (!reason.includes('already running') || Date.now() > retryUntil) {
+			throw new Error(`device.network.enable failed: ${reason}`);
+		}
+		await new Promise(resolve => setTimeout(resolve, 500));
+	}
+}
+
+function base64(text: string): string {
+	return Buffer.from(text).toString('base64');
+}
+
 // installs over whatever build is there, so the screen the tests drive is the
 // one this version of the playground has
 function installPlayground(deviceId: string, artifactPath: string): void {
@@ -343,6 +450,118 @@ for (const platform of ['android', 'ios'] as const) {
 			await withListener(id, [TODOS], async listener => {
 				await pauseByTapping(id, buttons.get, listener);
 				expect(secondListenerOutput(id)).toContain('already running');
+			});
+		});
+
+		test.describe('json-rpc', () => {
+			let rpc: RpcClient;
+
+			test.beforeAll(async () => {
+				if (device) {
+					rpc = await startRpcClient();
+				}
+			});
+
+			test.afterAll(() => {
+				rpc?.stop();
+			});
+
+			// runs the body with an api session on the network screen, always closing it
+			async function withSession(button: string, body: (id: string, session: ApiSession) => Promise<void>): Promise<void> {
+				const id = deviceOrSkip();
+				await showNetworkScreen(id, button);
+				const session = await enableNetwork(rpc, id);
+				try {
+					await body(id, session);
+				} finally {
+					await session.call('disable');
+				}
+			}
+
+			test('enable is refused when another app is in front', async () => {
+				const id = deviceOrSkip();
+				await showNetworkScreen(id, buttons.get);
+				const response = await rpc.call('device.network.enable', {deviceId: id, bundleId: 'com.example.other'});
+				expect(response.error?.data).toBe(`app com.example.other is not in the foreground, ${PLAYGROUND_PACKAGE} is`);
+			});
+
+			test('fulfill answers the first request after enable, once', async () => {
+				await withSession(buttons.get, async (id, session) => {
+					tapButton(id, buttons.get);
+					const event = await session.nextRequest();
+					const decision = {action: 'fulfill', status: 200, body: base64('{"mocked":true}')};
+					await session.answer(event, decision);
+					await expectResultToContain(id, 'mocked');
+					// a repeat gets the same outcome, another decision does not
+					await session.answer(event, decision);
+					const other = await session.call('answer', {requestId: event.requestId, action: 'abort'});
+					expect(other.error?.data).toBe(`request already has a different answer: ${event.requestId}`);
+				});
+			});
+
+			test('poll returns an event again until its cursor comes back', async () => {
+				await withSession(buttons.get, async (id, session) => {
+					tapButton(id, buttons.get);
+					const lost = await session.poll();
+					expect(lost.events).toHaveLength(1);
+					const event = await session.nextRequest();
+					expect(event).toEqual(lost.events[0]);
+					expect((await session.poll({timeout: 0})).events).toEqual([]);
+					await session.answer(event, {action: 'abort', errorCode: 'failed'});
+					await expectResultToContain(id, 'error');
+				});
+			});
+
+			test('continue replaces the body, and an oversized answer can be corrected', async () => {
+				await withSession(buttons.post, async (id, session) => {
+					tapButton(id, buttons.post);
+					const event = await session.nextRequest();
+					const oversized = await session.call('answer', {
+						requestId: event.requestId, action: 'fulfill', body: base64('x'.repeat(1024 * 1024)),
+					});
+					expect(oversized.error?.data).toContain('answer is too large');
+					await session.answer(event, {action: 'continue', body: base64('{"title":"overridden","body":"ok","userId":2}')});
+					await expectResultToContain(id, 'overridden');
+				});
+			});
+
+			test('fulfill with an empty body and a 404', async () => {
+				await withSession(buttons.get, async (id, session) => {
+					tapButton(id, buttons.get);
+					await session.answer(await session.nextRequest(), {action: 'fulfill', status: 404, body: ''});
+					await expectResultToContain(id, `${buttons.getResult} 404`);
+				});
+			});
+
+			test('disable releases a paused request and can be repeated', async () => {
+				await withSession(buttons.get, async (id, session) => {
+					tapButton(id, buttons.get);
+					await session.nextRequest();
+					for (let i = 0; i < 2; i++) {
+						expect((await session.call('disable')).result).toEqual({status: 'ok'});
+					}
+					await expectResultToContain(id, `${buttons.getResult} 200`);
+					expect((await session.call('poll')).error?.data).toBe('network session closed');
+				});
+			});
+
+			test('a session refuses the cli listener, and the other way around', async () => {
+				await withSession(buttons.get, async id => {
+					expect(secondListenerOutput(id)).toContain('already running');
+				});
+				const id = deviceOrSkip();
+				await withListener(id, [TODOS], async listener => {
+					await pauseByTapping(id, buttons.get, listener);
+					const response = await rpc.call('device.network.enable', {deviceId: id, bundleId: PLAYGROUND_PACKAGE});
+					expect(response.error?.data).toContain('already running');
+				});
+			});
+
+			test('poll reports that the app was closed', async () => {
+				await withSession(buttons.get, async (id, session) => {
+					runMobilecli(['apps', 'terminate', PLAYGROUND_PACKAGE, '--device', id]);
+					expect((await session.call('poll')).error?.data).toContain('network session failed: ');
+				});
 			});
 		});
 

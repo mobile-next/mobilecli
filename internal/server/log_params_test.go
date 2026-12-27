@@ -21,6 +21,12 @@ func TestTheP12PasswordIsNotLogged(t *testing.T) {
 	}
 }
 
+func TestNetworkHeadersAndBodiesAreNotLogged(t *testing.T) {
+	logged := paramsForLog(json.RawMessage(`{"requestId":"1","headers":{"Authorization":"hunter2"},"Body":"hunter2"}`))
+	assert.NotContains(t, logged, "hunter2")
+	assert.Contains(t, logged, `"requestId":"1"`)
+}
+
 func TestShortParamsAreLoggedInFull(t *testing.T) {
 	assert.Equal(t, `{"deviceId":"abc"}`, paramsForLog(json.RawMessage(`{"deviceId":"abc"}`)))
 }

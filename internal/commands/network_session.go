@@ -1,0 +1,627 @@
+package commands
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/mobile-next/mobilecli/internal/devices"
+	"github.com/mobile-next/mobilecli/internal/utils"
+)
+
+// Network interception for clients of the JSON-RPC API, which can only send a
+// request and get one reply. A session keeps the agent poll loop running in the
+// daemon and buffers its events, and the client collects them by long polling.
+
+const (
+	// networkPollMaxWait stays well below the 30 seconds after which clients give up.
+	networkPollMaxWait = 20 * time.Second
+
+	// networkPageMaxBytes caps the encoded events of one poll reply. It leaves room
+	// for the envelope, so that the whole reply is at most 8 MiB.
+	networkPageMaxBytes = 8<<20 - 1024
+
+	// networkBufferMaxBytes bounds the events nobody has acknowledged. The agent has at
+	// most 256 requests paused, each with up to 256 KiB of body, and all of them fit.
+	networkBufferMaxBytes = 128 << 20
+
+	// networkMaxAnswers bounds the remembered outcomes, well above the 256 requests the
+	// agent can have paused.
+	networkMaxAnswers = 1024
+
+	// networkEmptyPollMinWait tells a quiet app from one that no longer intercepts: the
+	// agent holds a poll for about 30 seconds, but answers at once when it is disabled,
+	// such as after the app was restarted.
+	networkEmptyPollMinWait = time.Second
+	networkMaxEmptyPolls    = 3
+
+	networkShutdownWait = 3 * time.Second
+)
+
+// networkSessionLease is how long a session outlives its last poll. A variable for tests.
+var networkSessionLease = 60 * time.Second
+
+var (
+	errNetworkSessionNotFound = errors.New("network session not found")
+	errNetworkSessionClosed   = errors.New("network session closed")
+	errNetworkSessionExpired  = errors.New("network session expired")
+	errNetworkSessionFailed   = errors.New("network session failed")
+)
+
+// ─── Request types ────────────────────────────────────────────
+
+// NetworkEnableRequest are the params for device.network.enable. No routes means
+// every request is paused.
+type NetworkEnableRequest struct {
+	DeviceID string                 `json:"deviceId"`
+	BundleID string                 `json:"bundleId"`
+	Routes   []devices.NetworkRoute `json:"routes,omitempty"`
+}
+
+// NetworkEnableResponse identifies the session for the other device.network.* methods.
+type NetworkEnableResponse struct {
+	SessionID string `json:"sessionId"`
+}
+
+// NetworkPollRequest are the params for device.network.poll. Cursor acknowledges the
+// events up to it; Timeout is in milliseconds.
+type NetworkPollRequest struct {
+	DeviceID  string `json:"deviceId"`
+	SessionID string `json:"sessionId"`
+	Cursor    *int64 `json:"cursor,omitempty"`
+	Timeout   *int64 `json:"timeout,omitempty"`
+}
+
+// NetworkPollResponse is one page of events. Cursor goes into the next poll.
+type NetworkPollResponse struct {
+	Events []json.RawMessage `json:"events"`
+	Cursor int64             `json:"cursor"`
+}
+
+// NetworkAnswerRequest are the params for device.network.answer. Body is base64, and
+// a pointer because an empty body is not the same as none.
+type NetworkAnswerRequest struct {
+	DeviceID  string            `json:"deviceId"`
+	SessionID string            `json:"sessionId"`
+	RequestID string            `json:"requestId"`
+	Action    string            `json:"action"`
+	Status    *int              `json:"status,omitempty"`
+	Headers   map[string]string `json:"headers,omitempty"`
+	Body      *string           `json:"body,omitempty"`
+	URL       string            `json:"url,omitempty"`
+	Method    string            `json:"method,omitempty"`
+	ErrorCode string            `json:"errorCode,omitempty"`
+}
+
+// NetworkDisableRequest are the params for device.network.disable.
+type NetworkDisableRequest struct {
+	DeviceID  string `json:"deviceId"`
+	SessionID string `json:"sessionId"`
+}
+
+// ─── Session ──────────────────────────────────────────────────
+
+type networkEvent struct {
+	seq  int64
+	data json.RawMessage
+}
+
+// networkAnswer is the outcome of answering one request. err is set before done closes.
+type networkAnswer struct {
+	decision [sha256.Size]byte
+	done     chan struct{}
+	err      error
+}
+
+type networkSession struct {
+	id          string
+	interceptor devices.NetworkInterceptable
+	stopPolling context.CancelFunc
+	unclaim     func()
+	releaseOnce sync.Once
+	lease       time.Duration
+
+	mu          sync.Mutex
+	endErr      error         // why the session is over; nil while it is open
+	changed     chan struct{} // closed and replaced when an event arrives, closed at the end
+	events      []networkEvent
+	eventBytes  int
+	lastSeq     int64 // newest event buffered
+	delivered   int64 // newest event returned by a poll
+	acked       int64 // newest event acknowledged, and dropped
+	polls       int   // client polls in progress
+	idleSince   time.Time
+	leaseTimer  *time.Timer
+	answers     map[string]*networkAnswer
+	answerOrder []string // oldest first
+}
+
+// startNetworkSession takes over an interceptor that is already enabled. unclaim gives
+// the device back once the app has been released.
+func startNetworkSession(interceptor devices.NetworkInterceptable, unclaim func()) *networkSession {
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &networkSession{
+		id:          uuid.NewString(),
+		interceptor: interceptor,
+		stopPolling: cancel,
+		unclaim:     unclaim,
+		lease:       networkSessionLease,
+		changed:     make(chan struct{}),
+		idleSince:   time.Now(),
+		answers:     map[string]*networkAnswer{},
+	}
+	s.mu.Lock()
+	s.leaseTimer = time.AfterFunc(s.lease, s.expire)
+	s.mu.Unlock()
+	go s.collect(ctx)
+	return s
+}
+
+// collect moves events from the agent into the buffer until the session ends.
+func (s *networkSession) collect(ctx context.Context) {
+	emptyPolls := 0
+	for {
+		start := time.Now()
+		events, err := s.interceptor.NetworkPoll(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			_ = s.fail(fmt.Errorf("lost contact with the app: %w", err))
+			return
+		}
+		if len(events) > 0 || time.Since(start) >= networkEmptyPollMinWait {
+			emptyPolls = 0
+		} else if emptyPolls++; emptyPolls == networkMaxEmptyPolls {
+			_ = s.fail(errors.New("the app no longer intercepts requests, it may have been restarted"))
+			return
+		}
+		for _, event := range events {
+			if err := s.buffer(event); err != nil {
+				_ = s.fail(err)
+				return
+			}
+		}
+	}
+}
+
+func (s *networkSession) buffer(event json.RawMessage) error {
+	// encoded the way the reply is, so that the size counted is the size sent
+	data, err := json.Marshal(event)
+	if err != nil {
+		return fmt.Errorf("invalid event from the app: %w", err)
+	}
+	if len(data) > networkPageMaxBytes {
+		return fmt.Errorf("an event of %d bytes is too large to return", len(data))
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.endErr != nil {
+		return s.endErr
+	}
+	if s.eventBytes+len(data) > networkBufferMaxBytes {
+		return fmt.Errorf("more than %d MiB of events were not acknowledged", networkBufferMaxBytes>>20)
+	}
+	s.lastSeq++
+	s.events = append(s.events, networkEvent{seq: s.lastSeq, data: data})
+	s.eventBytes += len(data)
+	close(s.changed)
+	s.changed = make(chan struct{})
+	return nil
+}
+
+// poll acknowledges the events up to cursor and waits for the ones after it.
+func (s *networkSession) poll(ctx context.Context, cursor *int64, wait time.Duration) (*NetworkPollResponse, error) {
+	if err := s.beginPoll(cursor); err != nil {
+		return nil, err
+	}
+	defer s.endPoll()
+
+	timeout := time.NewTimer(wait)
+	defer timeout.Stop()
+	for {
+		page, changed, err := s.nextPage()
+		if err != nil || len(page.Events) > 0 {
+			return page, err
+		}
+		select {
+		case <-changed:
+		case <-timeout.C:
+			return page, nil
+		case <-ctx.Done():
+			return nil, errNetworkSessionClosed
+		}
+	}
+}
+
+func (s *networkSession) beginPoll(cursor *int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.endErr != nil {
+		return s.endErr
+	}
+	if cursor != nil {
+		// a cursor we never returned would drop events the client has not seen
+		if *cursor < 0 || *cursor > s.delivered {
+			return fmt.Errorf("invalid cursor %d, the last one returned is %d", *cursor, s.delivered)
+		}
+		s.acknowledgeLocked(*cursor)
+	}
+	s.polls++
+	s.leaseTimer.Stop()
+	return nil
+}
+
+func (s *networkSession) acknowledgeLocked(cursor int64) {
+	count := 0
+	for count < len(s.events) && s.events[count].seq <= cursor {
+		s.eventBytes -= len(s.events[count].data)
+		count++
+	}
+	s.events = slices.Delete(s.events, 0, count)
+	s.acked = max(s.acked, cursor)
+}
+
+func (s *networkSession) endPoll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.polls--
+	if s.polls == 0 && s.endErr == nil {
+		s.idleSince = time.Now()
+		s.leaseTimer.Reset(s.lease)
+	}
+}
+
+// nextPage returns the oldest unacknowledged events that fit in one reply, and what to
+// wait on when there are none.
+func (s *networkSession) nextPage() (*NetworkPollResponse, <-chan struct{}, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.endErr != nil {
+		return nil, nil, s.endErr
+	}
+	page := &NetworkPollResponse{Events: []json.RawMessage{}, Cursor: s.acked}
+	size := 0
+	for _, event := range s.events {
+		size += len(event.data) + 1 // the comma
+		if size > networkPageMaxBytes && len(page.Events) > 0 {
+			break
+		}
+		page.Events = append(page.Events, event.data)
+		page.Cursor = event.seq
+	}
+	s.delivered = max(s.delivered, page.Cursor)
+	return page, s.changed, nil
+}
+
+// answer sends a decision to the app once. Repeating it, also while the first is still
+// on its way, returns the outcome of the first.
+func (s *networkSession) answer(requestID, action string, params map[string]any) error {
+	payload, err := devices.EncodeNetworkAnswer(action, params)
+	if err != nil {
+		return err
+	}
+	decision := sha256.Sum256(payload)
+
+	s.mu.Lock()
+	if s.endErr != nil {
+		s.mu.Unlock()
+		return s.endErr
+	}
+	if previous, ok := s.answers[requestID]; ok {
+		s.mu.Unlock()
+		<-previous.done
+		if previous.err == nil && previous.decision != decision {
+			return fmt.Errorf("request already has a different answer: %s", requestID)
+		}
+		return previous.err
+	}
+	answer := &networkAnswer{decision: decision, done: make(chan struct{})}
+	s.rememberLocked(requestID, answer)
+	s.mu.Unlock()
+
+	defer close(answer.done)
+	answer.err = s.send(action, params)
+	var agentErr *devices.AgentError
+	if answer.err != nil && !errors.As(answer.err, &agentErr) {
+		// nobody can tell whether the app got the answer, so sending it again is not safe
+		answer.err = s.fail(fmt.Errorf("lost contact with the app: %w", answer.err))
+	}
+	return answer.err
+}
+
+func (s *networkSession) rememberLocked(requestID string, answer *networkAnswer) {
+	s.answers[requestID] = answer
+	s.answerOrder = append(s.answerOrder, requestID)
+	for len(s.answerOrder) > networkMaxAnswers {
+		oldest := s.answerOrder[0]
+		select {
+		case <-s.answers[oldest].done:
+		default:
+			return // still on its way, a repeat has to find it
+		}
+		delete(s.answers, oldest)
+		s.answerOrder = s.answerOrder[1:]
+	}
+}
+
+func (s *networkSession) send(action string, params map[string]any) error {
+	switch action {
+	case "continue":
+		return s.interceptor.NetworkContinue(params)
+	case "fulfill":
+		return s.interceptor.NetworkFulfill(params)
+	default:
+		return s.interceptor.NetworkAbort(params)
+	}
+}
+
+func (s *networkSession) isOpen() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.endErr == nil
+}
+
+// expire ends the session unless a poll came in after the lease timer fired.
+func (s *networkSession) expire() {
+	s.mu.Lock()
+	if s.polls > 0 || time.Since(s.idleSince) < s.lease {
+		s.mu.Unlock()
+		return
+	}
+	s.endLocked(fmt.Errorf("%w: no poll for %s", errNetworkSessionExpired, s.lease))
+	s.mu.Unlock()
+	s.release()
+}
+
+// fail ends the session without waiting for the app to be released, and returns why
+// the session ended, which is not cause if it was already over.
+func (s *networkSession) fail(cause error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.endLocked(fmt.Errorf("%w: %w", errNetworkSessionFailed, cause))
+	go s.release()
+	return s.endErr
+}
+
+// close ends the session and returns once the app has been released.
+func (s *networkSession) close() {
+	s.mu.Lock()
+	s.endLocked(errNetworkSessionClosed)
+	s.mu.Unlock()
+	s.release()
+}
+
+func (s *networkSession) endLocked(reason error) {
+	if s.endErr != nil {
+		return
+	}
+	utils.Verbose("network session %s ended: %v", s.id, reason)
+	s.endErr = reason
+	s.events = nil
+	s.eventBytes = 0
+	s.answers = nil
+	s.answerOrder = nil
+	s.leaseTimer.Stop()
+	close(s.changed)
+}
+
+// release turns interception off, so that paused requests continue, and only then lets
+// the next listener in. Every caller returns after that is done.
+func (s *networkSession) release() {
+	s.releaseOnce.Do(func() {
+		s.stopPolling()
+		// if this fails the app is gone, or continues by itself once nobody polls it
+		if err := s.interceptor.NetworkDisable(); err != nil {
+			utils.Verbose("network session %s: disable interception: %v", s.id, err)
+		}
+		s.unclaim()
+	})
+}
+
+// networkSessions holds the newest session of each device by device id. An ended one
+// stays until the next, so that its client can be told why it ended.
+var (
+	networkSessionsMu sync.Mutex
+	networkSessions   = map[string]*networkSession{}
+)
+
+func deviceNetworkSession(deviceID string) *networkSession {
+	networkSessionsMu.Lock()
+	defer networkSessionsMu.Unlock()
+	return networkSessions[deviceID]
+}
+
+func findNetworkSession(deviceID, sessionID string) (*networkSession, error) {
+	if deviceID == "" {
+		return nil, fmt.Errorf("deviceId is required")
+	}
+	if sessionID == "" {
+		return nil, fmt.Errorf("sessionId is required")
+	}
+	session := deviceNetworkSession(deviceID)
+	if session == nil || session.id != sessionID {
+		return nil, fmt.Errorf("%w: %s", errNetworkSessionNotFound, sessionID)
+	}
+	return session, nil
+}
+
+func allNetworkSessions() []*networkSession {
+	networkSessionsMu.Lock()
+	defer networkSessionsMu.Unlock()
+	sessions := make([]*networkSession, 0, len(networkSessions))
+	for _, session := range networkSessions {
+		sessions = append(sessions, session)
+	}
+	return sessions
+}
+
+// HasOpenNetworkSession reports whether an app is being intercepted for an API client.
+func HasOpenNetworkSession() bool {
+	return slices.ContainsFunc(allNetworkSessions(), (*networkSession).isOpen)
+}
+
+// CloseNetworkSessions releases every intercepted app when the daemon stops.
+func CloseNetworkSessions() {
+	var wg sync.WaitGroup
+	for _, session := range allNetworkSessions() {
+		wg.Go(session.close)
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(networkShutdownWait):
+		utils.Info("timed out turning network interception off")
+	}
+}
+
+// ─── Commands ─────────────────────────────────────────────────
+
+// NetworkEnableCommand attaches to the app in front, which must be req.BundleID, and
+// returns a session once its requests are being paused.
+func NetworkEnableCommand(req NetworkEnableRequest) *CommandResponse {
+	if req.DeviceID == "" {
+		return NewErrorResponse(fmt.Errorf("deviceId is required"))
+	}
+	if req.BundleID == "" {
+		return NewErrorResponse(fmt.Errorf("bundleId is required"))
+	}
+	provider, deviceID, err := networkProvider(req.DeviceID)
+	if err != nil {
+		return NewErrorResponse(err)
+	}
+	session, err := openNetworkSession(provider, deviceID, req)
+	if err != nil {
+		return NewErrorResponse(err)
+	}
+	return NewSuccessResponse(NetworkEnableResponse{SessionID: session.id})
+}
+
+func openNetworkSession(provider devices.NetworkInterceptorProvider, deviceID string, req NetworkEnableRequest) (*networkSession, error) {
+	// a client that was just told its session is over may be faster than the release
+	if previous := deviceNetworkSession(deviceID); previous != nil && !previous.isOpen() {
+		previous.release()
+	}
+	unclaim, err := claimNetworkListener(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	interceptor, err := provider.NetworkInterceptor(req.BundleID)
+	if err != nil {
+		unclaim()
+		return nil, err
+	}
+	if err := interceptor.NetworkEnable(req.Routes); err != nil {
+		// it may have been turned on even though the reply was lost
+		_ = interceptor.NetworkDisable()
+		unclaim()
+		return nil, fmt.Errorf("enable network interception: %w", err)
+	}
+	session := startNetworkSession(interceptor, unclaim)
+	networkSessionsMu.Lock()
+	networkSessions[deviceID] = session
+	networkSessionsMu.Unlock()
+	return session, nil
+}
+
+// NetworkPollCommand returns the events after req.Cursor, waiting for one if there are none.
+func NetworkPollCommand(ctx context.Context, req NetworkPollRequest) *CommandResponse {
+	session, err := findNetworkSession(req.DeviceID, req.SessionID)
+	if err != nil {
+		return NewErrorResponse(err)
+	}
+	wait := networkPollMaxWait
+	if req.Timeout != nil {
+		milliseconds := min(max(*req.Timeout, 0), networkPollMaxWait.Milliseconds())
+		wait = time.Duration(milliseconds) * time.Millisecond
+	}
+	page, err := session.poll(ctx, req.Cursor, wait)
+	if err != nil {
+		return NewErrorResponse(err)
+	}
+	return NewSuccessResponse(page)
+}
+
+// NetworkAnswerCommand decides what happens to one paused request.
+func NetworkAnswerCommand(req NetworkAnswerRequest) *CommandResponse {
+	session, err := findNetworkSession(req.DeviceID, req.SessionID)
+	if err != nil {
+		return NewErrorResponse(err)
+	}
+	params, err := networkAnswerParams(req)
+	if err != nil {
+		return NewErrorResponse(err)
+	}
+	if err := session.answer(req.RequestID, req.Action, params); err != nil {
+		return NewErrorResponse(err)
+	}
+	return NewSuccessResponse(OK)
+}
+
+// networkAnswerParams builds what the agent is sent. It checks everything the agent
+// would reject, because an answer that reached the agent cannot be corrected.
+func networkAnswerParams(req NetworkAnswerRequest) (map[string]any, error) {
+	if req.RequestID == "" {
+		return nil, fmt.Errorf("requestId is required")
+	}
+	params := map[string]any{networkRequestIDParam: req.RequestID}
+	switch req.Action {
+	case "abort":
+		if req.ErrorCode != "" {
+			params["errorCode"] = req.ErrorCode
+		}
+		return params, nil
+	case "fulfill":
+		status := 200
+		if req.Status != nil {
+			status = *req.Status
+		}
+		if status < 100 || status > 599 {
+			return nil, fmt.Errorf("status must be an HTTP status code")
+		}
+		params["status"] = status
+	case "continue":
+		if req.URL != "" {
+			params["url"] = req.URL
+		}
+		if req.Method != "" {
+			params["method"] = req.Method
+		}
+	default:
+		return nil, fmt.Errorf("action must be fulfill, continue or abort")
+	}
+	if len(req.Headers) > 0 {
+		params["headers"] = req.Headers
+	}
+	if req.Body != nil {
+		body, err := base64.StdEncoding.DecodeString(*req.Body)
+		if err != nil {
+			return nil, fmt.Errorf("body must be base64")
+		}
+		// go accepts line breaks, the iOS agent does not
+		params["body"] = base64.StdEncoding.EncodeToString(body)
+	}
+	return params, nil
+}
+
+// NetworkDisableCommand ends a session and releases its paused requests. A session that
+// is already over, or was replaced, leaves nothing to do.
+func NetworkDisableCommand(req NetworkDisableRequest) *CommandResponse {
+	session, err := findNetworkSession(req.DeviceID, req.SessionID)
+	if errors.Is(err, errNetworkSessionNotFound) {
+		return NewSuccessResponse(OK)
+	}
+	if err != nil {
+		return NewErrorResponse(err)
+	}
+	session.close()
+	return NewSuccessResponse(OK)
+}

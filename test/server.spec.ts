@@ -293,6 +293,7 @@ test.describe('rpc method validation', () => {
 		{method: 'device.fs.mkdir', params: {remotePath: '/tmp/x'}},
 		{method: 'device.fs.rm', params: {remotePath: '/tmp/x'}},
 		{method: 'device.webview.list', params: {}},
+		{method: 'device.network.enable', params: {bundleId: 'com.example.app'}},
 	];
 
 	for (const {method, params} of methodsRequiringAKnownDevice) {
@@ -323,6 +324,10 @@ test.describe('rpc method validation', () => {
 		{name: 'device.io.pinch without direction', method: 'device.io.pinch', params: {x: 500, y: 500}, mentions: 'direction'},
 		{name: 'device.io.pinch with a direction that is not in or out', method: 'device.io.pinch', params: {x: 500, y: 500, direction: 'sideways'}, mentions: 'direction'},
 		{name: 'device.webview.goto without url', method: 'device.webview.goto', params: {id: 'x'}, mentions: 'url'},
+		{name: 'device.network.enable without bundleId', method: 'device.network.enable', params: {}, mentions: 'bundleId'},
+		{name: 'device.network.poll without sessionId', method: 'device.network.poll', params: {}, mentions: 'sessionId'},
+		{name: 'device.network.answer without sessionId', method: 'device.network.answer', params: {}, mentions: 'sessionId'},
+		{name: 'device.network.disable without sessionId', method: 'device.network.disable', params: {}, mentions: 'sessionId'},
 	];
 
 	for (const {name, method, params, mentions} of methodsMissingARequiredField) {
@@ -331,6 +336,15 @@ test.describe('rpc method validation', () => {
 			expect(String(error.data)).toContain(mentions);
 		});
 	}
+
+	test('device.network methods should tell an unknown session apart', async () => {
+		const session = {deviceId: UNKNOWN_DEVICE_ID, sessionId: 'gone'};
+		const poll = await rpcExpectError('device.network.poll', session);
+		expect(poll.data).toBe('network session not found: gone');
+		const answer = await rpcExpectError('device.network.answer', {...session, requestId: '1', action: 'abort'});
+		expect(answer.data).toBe('network session not found: gone');
+		expect(await rpcExpectResult('device.network.disable', session)).toEqual({status: 'ok'});
+	});
 
 	// handleFsPush decodes and size-checks the payload before it ever looks for a
 	// device, so these two branches are reachable without hardware

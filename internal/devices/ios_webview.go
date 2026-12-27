@@ -241,6 +241,12 @@ func (s *SimulatorDevice) safariInForeground() (safariWebViews, bool) {
 // ensureIOSAgentReady ensures the iOS agent is running inside the simulator
 // and returns the local TCP port to connect to.
 func (s *SimulatorDevice) ensureIOSAgentReady() (int, error) {
+	return s.ensureIOSAgentReadyFor("")
+}
+
+// ensureIOSAgentReadyFor is ensureIOSAgentReady for one app: it fails when bundleID
+// is set and another app is in the foreground.
+func (s *SimulatorDevice) ensureIOSAgentReadyFor(bundleID string) (int, error) {
 	if s.deviceKitClient == nil {
 		if err := s.StartAgent(StartAgentConfig{}); err != nil {
 			return 0, fmt.Errorf("webview commands require DeviceKit to be running — %w", err)
@@ -249,6 +255,9 @@ func (s *SimulatorDevice) ensureIOSAgentReady() (int, error) {
 	foreground, err := s.GetForegroundApp()
 	if err != nil {
 		return 0, fmt.Errorf("could not determine foreground app: %w", err)
+	}
+	if err := requireForeground(bundleID, foreground.PackageName); err != nil {
+		return 0, err
 	}
 
 	// fast path: reuse the port if the same app is still in the foreground

@@ -45,6 +45,10 @@ JSON-RPC API for mobile device automation and control
 - [device.location.clear](#devicelocationclear)
 - [device.location.set](#devicelocationset)
 - [device.logs](#devicelogs)
+- [device.network.answer](#devicenetworkanswer)
+- [device.network.disable](#devicenetworkdisable)
+- [device.network.enable](#devicenetworkenable)
+- [device.network.poll](#devicenetworkpoll)
 - [device.reboot](#devicereboot)
 - [device.screencapture](#devicescreencapture)
 - [device.screenshot](#devicescreenshot)
@@ -1470,6 +1474,169 @@ Log streaming session. Connect to sessionUrl to receive application/x-ndjson, on
 ```
 
 
+### device.network.answer
+
+**Answer a paused network request**
+
+Decides what happens to one paused request. Repeating an answer returns the outcome of the first one. The encoded answer can be at most 1 MiB, larger ones are refused and the request stays paused.
+
+#### Parameters
+
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| `deviceId` | `string` | ✓ | ID of the target device |
+| `sessionId` | `string` | ✓ | Session ID from device.network.enable |
+| `requestId` | `string` | ✓ | requestId of the paused request |
+| `action` | enum: `fulfill, continue, abort` | ✓ | `fulfill` returns a response without reaching the server, `continue` sends the request, `abort` fails it |
+| `status` | `integer` |  | fulfill: HTTP status code |
+| `headers` | `object` |  | fulfill: response headers. continue: request headers to add or replace |
+| `body` | `string` |  | fulfill: response body. continue: replaces the request body. Base64, an empty string is an empty body |
+| `url` | `string` |  | continue: replaces the URL |
+| `method` | `string` |  | continue: replaces the HTTP method |
+| `errorCode` | `string` |  | abort: kind of failure, such as `timedout` or `connectionrefused` |
+
+#### Response
+
+**Type:** [`SuccessResult`](#successresult)
+
+Operation result
+
+#### Example Request
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "device.network.answer",
+  "params": {
+    "deviceId": "string",
+    "sessionId": "string",
+    "requestId": "string",
+    "action": "fulfill",
+    "status": 200,
+    "headers": {},
+    "body": "string",
+    "url": "string",
+    "method": "string",
+    "errorCode": "string"
+  },
+  "id": 1
+}
+```
+
+
+### device.network.disable
+
+**Stop intercepting an app's network requests**
+
+Ends the session. Requests that are still paused continue unchanged. Safe to repeat.
+
+#### Parameters
+
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| `deviceId` | `string` | ✓ | ID of the target device |
+| `sessionId` | `string` | ✓ | Session ID from device.network.enable |
+
+#### Response
+
+**Type:** [`SuccessResult`](#successresult)
+
+Operation result
+
+#### Example Request
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "device.network.disable",
+  "params": {
+    "deviceId": "string",
+    "sessionId": "string"
+  },
+  "id": 1
+}
+```
+
+
+### device.network.enable
+
+**Start intercepting an app's network requests**
+
+Attaches to a debuggable app and pauses its HTTP requests until each is answered with device.network.answer. Returns once interception is on. The session stays with this app when something else comes to the front, and closes when nobody polls it for 60 seconds. Only one listener can run per device, this one or `mobilecli network listen`. Attaching can take well over 10 seconds on iOS.
+
+#### Parameters
+
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| `deviceId` | `string` | ✓ | ID of the target device |
+| `bundleId` | `string` | ✓ | Bundle identifier (iOS) or package name (Android) of the app. It must be in the foreground |
+| `routes` | Array<`object`> |  | Which requests to pause. Every request when omitted or empty |
+
+#### Response
+
+**Type:** `object`
+
+The new session
+
+#### Example Request
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "device.network.enable",
+  "params": {
+    "deviceId": "string",
+    "bundleId": "string",
+    "routes": [
+      {
+        "url": "string",
+        "method": "string"
+      }
+    ]
+  },
+  "id": 1
+}
+```
+
+
+### device.network.poll
+
+**Wait for paused network requests**
+
+Returns the paused requests that were not acknowledged yet, waiting for one if there are none. Pass the cursor of each reply to the next call. Events are returned again until then, so a lost reply can be asked for again. A reply is at most 8 MiB, the rest comes with the next call. Fails with an error whose data starts with `network session` when the session is over.
+
+#### Parameters
+
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| `deviceId` | `string` | ✓ | ID of the target device |
+| `sessionId` | `string` | ✓ | Session ID from device.network.enable |
+| `cursor` | `integer` |  | Cursor of the last reply received, which acknowledges its events. Omit on the first call |
+| `timeout` | `integer` |  | How long to wait for an event, in milliseconds, at most 20000 |
+
+#### Response
+
+**Type:** `object`
+
+Paused requests, oldest first. Empty when none came in time
+
+#### Example Request
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "device.network.poll",
+  "params": {
+    "deviceId": "string",
+    "sessionId": "string",
+    "cursor": 0,
+    "timeout": 20000
+  },
+  "id": 1
+}
+```
+
+
 ### device.reboot
 
 **Reboot a device**
@@ -2338,6 +2505,21 @@ Describes where the device is provided from
 |----------|------|----------|-------------|
 | `type` | `string` | ✓ | Provider type (e.g. 'mobilenext', 'local') |
 | `allocationId` | `string` |  | Allocation identifier for this device |
+
+### NetworkEvent
+
+An HTTP request an app is waiting on
+
+| Property | Type | Required | Description |
+|----------|------|----------|-------------|
+| `type` | `string` | ✓ | Always `paused` for now |
+| `requestId` | `string` | ✓ | Pass to device.network.answer. Unique while the app process lives |
+| `method` | `string` | ✓ | HTTP method |
+| `url` | `string` | ✓ | Full URL |
+| `headers` | `object` | ✓ | Request headers |
+| `body` | `string` | ✓ | Request body, base64-encoded, or null when there is none |
+| `bodyTruncated` | `boolean` |  | true when the body is over 256 KiB and only its start is in body |
+| `stack` | `string` | ✓ | Which hook caught the request: `okhttp` or `urlsession` |
 
 ### Rect
 

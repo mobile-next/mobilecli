@@ -112,6 +112,7 @@ func runDaemon() error {
 		Busy:        server.DaemonBusy,
 		OnShutdown: func() {
 			server.StopRecordingForShutdown()
+			commands.CloseNetworkSessions()
 			if hookErr := hook.Shutdown(); hookErr != nil {
 				utils.Info("shutdown hook error: %v", hookErr)
 			}

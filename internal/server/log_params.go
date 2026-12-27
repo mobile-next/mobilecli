@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -12,23 +13,27 @@ const maxLoggedParams = 256
 
 // paramsForLog returns the params of a request without secrets and cut to a short line.
 func paramsForLog(params json.RawMessage) string {
-	text := string(withoutPassword(params))
+	text := string(withoutSecrets(params))
 	if len(text) > maxLoggedParams {
 		return fmt.Sprintf("%s…(%d bytes total)", text[:maxLoggedParams], len(params))
 	}
 	return text
 }
 
-// withoutPassword hides the p12Password of device.apps.install. Names are compared like
+// secretParams are never logged: the p12Password of device.apps.install, and what
+// device.network.answer sends to the app.
+var secretParams = []string{"p12Password", "headers", "body"}
+
+// withoutSecrets hides the values of secretParams. Names are compared like
 // encoding/json does when it fills the request, which ignores case.
-func withoutPassword(params json.RawMessage) json.RawMessage {
+func withoutSecrets(params json.RawMessage) json.RawMessage {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(params, &fields); err != nil {
 		return params
 	}
 	found := false
 	for name := range fields {
-		if strings.EqualFold(name, "p12Password") {
+		if slices.ContainsFunc(secretParams, func(secret string) bool { return strings.EqualFold(name, secret) }) {
 			fields[name] = json.RawMessage(`"***"`)
 			found = true
 		}

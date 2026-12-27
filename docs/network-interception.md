@@ -144,11 +144,55 @@ while read -r line; do
 done
 ```
 
+## From the JSON-RPC API
+
+A client of `mobilecli server` uses four methods, over WebSocket or HTTP. They
+have no stream, so the client opens a session and polls it. All parameters are in
+[openrpc.md](openrpc.md).
+
+| Method | Params | Returns |
+|---|---|---|
+| `device.network.enable` | `{deviceId, bundleId, routes?}` | `{sessionId}` |
+| `device.network.poll` | `{deviceId, sessionId, cursor?, timeout?}` | `{events, cursor}` |
+| `device.network.answer` | `{deviceId, sessionId, requestId, action, ...}` | `{status:"ok"}` |
+| `device.network.disable` | `{deviceId, sessionId}` | `{status:"ok"}` |
+
+- `enable` returns once interception is on. `bundleId` must be the app in front.
+  After that the session stays with that app, also when a permission dialog or
+  another app covers it. `routes` are the `{url, method?}` patterns described
+  above; without them every request is paused.
+- `poll` waits up to 20 seconds (`timeout`, in milliseconds) for a
+  [paused event](#the-paused-event). Pass the `cursor` of each reply to the next
+  poll. Until you do, the same events are returned again, so a poll whose reply was
+  lost can be repeated. A reply is at most 8 MiB, and the rest comes with the next
+  poll.
+- `answer` takes `action`: `fulfill` (`status`, `headers`, `body`), `continue`
+  (`url`, `method`, `headers`, `body`) or `abort` (`errorCode`). `body` is base64,
+  and `""` is an empty body. Repeating an answer returns the outcome of the first
+  one. An answer over 1 MiB once encoded is refused and the request stays paused, so
+  it can still be answered.
+- `disable` ends the session and lets paused requests continue. It is safe to repeat.
+
+Keep polling, even while answering: 60 seconds without a poll ends the session.
+Starting a session is refused while another one, or a `network listen`, is running on
+the device. So after a client crashes, the next one may have to wait up to 80 seconds:
+the last poll, and then the 60 seconds.
+
+Every error has code `-32000`, and `data` says what happened. These mean the session is
+over and interception is off:
+
+| `data` starts with | Reason |
+|---|---|
+| `network session not found` | Unknown session ID, one replaced by a newer session, or the daemon was restarted |
+| `network session closed` | `disable` was called, or the daemon is stopping |
+| `network session expired` | Nobody polled for 60 seconds |
+| `network session failed` | Lost contact with the app, such as when it was closed or restarted, or more than 128 MiB of events were not acknowledged |
+
 ## It never leaves the app stuck
 
 A paused request continues **unchanged** whenever no answer can arrive:
 
-- the listener stops or crashes,
+- the listener stops or crashes, or the API session ends,
 - no answer comes within about 60 seconds,
 - more than 256 requests are already paused in the app (extra matching requests
   are not paused at all).
@@ -245,7 +289,8 @@ you. The model follows the Chrome DevTools `Fetch` domain, which is what
 Playwright's `route()` is built on.
 
 The daemon runs one poll loop per `network listen` and relays each event to the
-CLI. The in-app hooks live in `agents/android/java/` (`Network.java`,
+CLI. For `device.network.*` it runs the same loop and buffers the events until they
+are acknowledged. The in-app hooks live in `agents/android/java/` (`Network.java`,
 `OkHttpHook.java`) and `agents/ios/injected/network.m`. The host side lives in
-`internal/devices/network.go`, `internal/commands/network.go` and
-`internal/cli/network.go`.
+`internal/devices/network.go`, `internal/commands/network.go`,
+`internal/commands/network_session.go` and `internal/cli/network.go`.
