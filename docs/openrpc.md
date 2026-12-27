@@ -2593,7 +2593,7 @@ An HTTP request an app is waiting on
 | `method` | `string` | ✓ | HTTP method |
 | `url` | `string` | ✓ | Full URL |
 | `headers` | `object` | ✓ | Request headers |
-| `body` | `string` | ✓ | Request body, base64-encoded, or null when there is none |
+| `body` | `any` | ✓ | Request body, base64-encoded, or null when there is none |
 | `bodyTruncated` | `boolean` |  | true when the body is over 256 KiB and only its start is in body |
 | `stack` | `string` | ✓ | Which hook caught the request: `okhttp` or `urlsession` |
 

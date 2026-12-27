@@ -343,8 +343,9 @@ test.describe('rpc method validation', () => {
 		const session = {deviceId: UNKNOWN_DEVICE_ID, sessionId: 'gone'};
 		const poll = await rpcExpectError('device.network.poll', session);
 		expect(poll.data).toBe('network session not found: gone');
+		// the session is reported before anything else that is wrong
 		for (const method of ['fulfill', 'continue', 'abort']) {
-			const error = await rpcExpectError(`device.network.${method}`, {...session, requestId: '1'});
+			const error = await rpcExpectError(`device.network.${method}`, {...session, requestId: '1', status: 0, body: '{}'});
 			expect(error.data).toBe('network session not found: gone');
 		}
 		expect(await rpcExpectResult('device.network.disable', session)).toEqual({status: 'ok'});

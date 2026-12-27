@@ -2967,7 +2967,14 @@
             "description": "Request headers"
           },
           "body": {
-            "type": "string",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "description": "Request body, base64-encoded, or null when there is none"
           },
           "bodyTruncated": {

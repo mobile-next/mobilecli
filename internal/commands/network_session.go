@@ -593,27 +593,56 @@ func NetworkPollCommand(ctx context.Context, req NetworkPollRequest) *CommandRes
 	return NewSuccessResponse(page)
 }
 
-// The three commands below check everything the agent would reject, because a decision
-// that reached the agent cannot be corrected.
-
 // NetworkSessionFulfillCommand answers a paused request with a synthetic response.
 func NetworkSessionFulfillCommand(req NetworkSessionFulfillRequest) *CommandResponse {
+	return answerNetworkRequest(req.NetworkPausedRequest, networkFulfill, req.agentParams)
+}
+
+// NetworkSessionContinueCommand lets a paused request proceed, with optional overrides.
+func NetworkSessionContinueCommand(req NetworkSessionContinueRequest) *CommandResponse {
+	return answerNetworkRequest(req.NetworkPausedRequest, networkContinue, req.agentParams)
+}
+
+// NetworkSessionAbortCommand fails a paused request.
+func NetworkSessionAbortCommand(req NetworkSessionAbortRequest) *CommandResponse {
+	return answerNetworkRequest(req.NetworkPausedRequest, networkAbort, req.agentParams)
+}
+
+// answerNetworkRequest looks the session up before anything else, so that a client always
+// learns that its session is over. agentParams reports everything the agent would reject,
+// because a decision that reached the agent cannot be corrected.
+func answerNetworkRequest(paused NetworkPausedRequest, action string, agentParams func() (map[string]any, error)) *CommandResponse {
+	session, err := findNetworkSession(paused.DeviceID, paused.SessionID)
+	if err != nil {
+		return NewErrorResponse(err)
+	}
+	if paused.RequestID == "" {
+		return NewErrorResponse(fmt.Errorf("requestId is required"))
+	}
+	params, err := agentParams()
+	if err != nil {
+		return NewErrorResponse(err)
+	}
+	params[networkRequestIDParam] = paused.RequestID
+	if err := session.answer(paused.RequestID, action, params); err != nil {
+		return NewErrorResponse(err)
+	}
+	return NewSuccessResponse(OK)
+}
+
+func (req NetworkSessionFulfillRequest) agentParams() (map[string]any, error) {
 	status := 200
 	if req.Status != nil {
 		status = *req.Status
 	}
 	if status < 100 || status > 599 {
-		return NewErrorResponse(fmt.Errorf("status must be an HTTP status code"))
+		return nil, fmt.Errorf("status must be an HTTP status code")
 	}
 	params := map[string]any{"status": status}
-	if err := addHeadersAndBody(params, req.Headers, req.Body); err != nil {
-		return NewErrorResponse(err)
-	}
-	return answerNetworkRequest(req.NetworkPausedRequest, networkFulfill, params)
+	return params, addHeadersAndBody(params, req.Headers, req.Body)
 }
 
-// NetworkSessionContinueCommand lets a paused request proceed, with optional overrides.
-func NetworkSessionContinueCommand(req NetworkSessionContinueRequest) *CommandResponse {
+func (req NetworkSessionContinueRequest) agentParams() (map[string]any, error) {
 	params := map[string]any{}
 	if req.URL != "" {
 		params["url"] = req.URL
@@ -621,19 +650,15 @@ func NetworkSessionContinueCommand(req NetworkSessionContinueRequest) *CommandRe
 	if req.Method != "" {
 		params["method"] = req.Method
 	}
-	if err := addHeadersAndBody(params, req.Headers, req.Body); err != nil {
-		return NewErrorResponse(err)
-	}
-	return answerNetworkRequest(req.NetworkPausedRequest, networkContinue, params)
+	return params, addHeadersAndBody(params, req.Headers, req.Body)
 }
 
-// NetworkSessionAbortCommand fails a paused request.
-func NetworkSessionAbortCommand(req NetworkSessionAbortRequest) *CommandResponse {
+func (req NetworkSessionAbortRequest) agentParams() (map[string]any, error) {
 	params := map[string]any{}
 	if req.ErrorCode != "" {
 		params["errorCode"] = req.ErrorCode
 	}
-	return answerNetworkRequest(req.NetworkPausedRequest, networkAbort, params)
+	return params, nil
 }
 
 func addHeadersAndBody(params map[string]any, headers map[string]string, body *string) error {
@@ -650,21 +675,6 @@ func addHeadersAndBody(params map[string]any, headers map[string]string, body *s
 	// go accepts line breaks, the iOS agent does not
 	params["body"] = base64.StdEncoding.EncodeToString(decoded)
 	return nil
-}
-
-func answerNetworkRequest(paused NetworkPausedRequest, action string, params map[string]any) *CommandResponse {
-	session, err := findNetworkSession(paused.DeviceID, paused.SessionID)
-	if err != nil {
-		return NewErrorResponse(err)
-	}
-	if paused.RequestID == "" {
-		return NewErrorResponse(fmt.Errorf("requestId is required"))
-	}
-	params[networkRequestIDParam] = paused.RequestID
-	if err := session.answer(paused.RequestID, action, params); err != nil {
-		return NewErrorResponse(err)
-	}
-	return NewSuccessResponse(OK)
 }
 
 // NetworkDisableCommand ends a session and releases its paused requests. A session that
