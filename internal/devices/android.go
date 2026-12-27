@@ -476,38 +476,6 @@ func parseResolveActivityOutput(output string) string {
 	return ""
 }
 
-func resolveLauncherActivities(bundleID string, shell func(...string) ([]byte, error)) ([]string, error) {
-	output, err := shell("cmd", "package", "resolve-activity", "--brief", bundleID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve launcher activity for %s: %w\nOutput: %s", bundleID, err, string(output))
-	}
-	component := parseResolveActivityOutput(string(output))
-	if strings.HasPrefix(component, bundleID+"/") {
-		return []string{component}, nil
-	}
-
-	// Equally ranked launchers can resolve to the system chooser. Query the
-	// requested package and keep its candidates in Package Manager order.
-	var components []string
-	if component != "" {
-		output, err = shell("cmd", "package", "query-activities", "--components",
-			"-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", bundleID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to query launcher activities for %s: %w\nOutput: %s", bundleID, err, string(output))
-		}
-		for line := range strings.Lines(string(output)) {
-			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, bundleID+"/") && resolvedActivityPattern.MatchString(line) {
-				components = append(components, line)
-			}
-		}
-	}
-	if len(components) == 0 {
-		return nil, fmt.Errorf("no launcher activity found for %s (is it installed?)", bundleID)
-	}
-	return components, nil
-}
-
 func (d *AndroidDevice) LaunchApp(bundleID string, opts LaunchOptions) error {
 	extras, err := launchExtras(opts.Arguments)
 	if err != nil {
@@ -530,45 +498,76 @@ func (d *AndroidDevice) LaunchApp(bundleID string, opts LaunchOptions) error {
 		}
 	}
 
-	var components []string
+	var component string
 	if opts.Activity != "" {
-		component, err := buildLaunchComponent(bundleID, opts.Activity)
-		if err != nil {
-			return err
-		}
-		components = []string{component}
-	} else {
-		components, err = resolveLauncherActivities(bundleID, d.runAdbShell)
+		component, err = buildLaunchComponent(bundleID, opts.Activity)
 		if err != nil {
 			return err
 		}
 	}
-
-	return startAndroidActivity(bundleID, components, d.isAppRunning(bundleID), extras, d.runAdbShell)
+	return startAndroidActivity(bundleID, component, d.isAppRunning(bundleID), extras, d.runAdbShell)
 }
 
-func startAndroidActivity(bundleID string, components []string, running bool, extras []string, shell func(...string) ([]byte, error)) error {
-	for i, component := range components {
+func startAndroidActivity(bundleID, explicit string, running bool, extras []string, shell func(...string) ([]byte, error)) error {
+	start := func(component string) (notExported bool, err error) {
 		output, err := shell(launchArgs(component, running, extras)...)
-		// Package Manager also lists private aliases. Only try another
-		// launcher after an explicit refusal, never after a timeout.
-		if bytes.Contains(output, []byte("Permission Denial: starting Intent")) && bytes.Contains(output, []byte(" not exported from uid ")) {
-			if i+1 < len(components) {
-				continue
-			}
-			if err == nil {
-				return fmt.Errorf("failed to launch app %s: %s", bundleID, output)
-			}
-		}
+		notExported = bytes.Contains(output, []byte("Permission Denial: starting Intent")) &&
+			bytes.Contains(output, []byte(" not exported from uid "))
 		if err != nil {
-			return fmt.Errorf("failed to launch app %s: %w\nOutput: %s", bundleID, err, string(output))
+			return notExported, fmt.Errorf("failed to launch app %s: %w\nOutput: %s", bundleID, err, string(output))
+		}
+		if notExported {
+			return true, fmt.Errorf("failed to launch app %s: %s", bundleID, output)
 		}
 		if reason := amStartError(string(output)); reason != "" {
-			return fmt.Errorf("failed to launch app %s: %s", bundleID, reason)
+			return false, fmt.Errorf("failed to launch app %s: %s", bundleID, reason)
 		}
-		return nil
+		return false, nil
 	}
-	return fmt.Errorf("no launcher activity found for %s", bundleID)
+	if explicit != "" {
+		_, err := start(explicit)
+		return err
+	}
+
+	output, err := shell("cmd", "package", "resolve-activity", "--brief", bundleID)
+	if err != nil {
+		return fmt.Errorf("failed to resolve launcher activity for %s: %w\nOutput: %s", bundleID, err, string(output))
+	}
+	preferred := parseResolveActivityOutput(string(output))
+	if preferred == "" {
+		return fmt.Errorf("no launcher activity found for %s (is it installed?)", bundleID)
+	}
+	var lastErr error
+	if strings.HasPrefix(preferred, bundleID+"/") {
+		denied, err := start(preferred)
+		if !denied {
+			return err
+		}
+		lastErr = err
+	}
+
+	// We got the system chooser or Android rejected a preferred private alias.
+	// Keep Package Manager order and never retry an ambiguous failure.
+	output, err = shell("cmd", "package", "query-activities", "--components",
+		"-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", bundleID)
+	if err != nil {
+		return fmt.Errorf("failed to query launcher activities for %s: %w\nOutput: %s", bundleID, err, string(output))
+	}
+	for line := range strings.Lines(string(output)) {
+		component := strings.TrimSpace(line)
+		if component == preferred || !strings.HasPrefix(component, bundleID+"/") || !resolvedActivityPattern.MatchString(component) {
+			continue
+		}
+		denied, err := start(component)
+		if !denied {
+			return err
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return lastErr
+	}
+	return fmt.Errorf("no launcher activity found for %s (is it installed?)", bundleID)
 }
 
 // launchArgs builds the `am start` command line. force-stop kills an app's process but

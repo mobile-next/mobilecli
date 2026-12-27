@@ -65,76 +65,71 @@ com.example/.Outer$Inner`,
 	}
 }
 
-func TestResolveLauncherActivities(t *testing.T) {
+func TestStartAndroidActivity(t *testing.T) {
 	const pkg = "com.example"
+	const first = "com.example/.Home$Alias"
+	const second = "com.example/.Second"
 	const chooser = "priority=0 preferredOrder=0 match=0x0 specificIndex=-1 isDefault=false\r\nandroid/com.android.internal.app.ResolverActivity\r\n"
-	const query = "cmd package query-activities --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.example"
-	tests := []struct {
-		name, resolved, activities, want string
+	const both = first + "\r\n" + second + "\r\n"
+	const denied = "java.lang.SecurityException: Permission Denial: starting Intent { cmp=com.example/.Home$Alias } not exported from uid 10132"
+	failed := errors.New("exit status 255")
+	for _, tt := range []struct {
+		name, explicit, resolved, activities string
+		output                               string
+		err                                  error
+		wantErr                              bool
+		wantStarts                           []string
 	}{
-		{"keeps the preferred activity", "com.example/.Preferred", "", "com.example/.Preferred"},
-		{"preserves package manager order", chooser, "com.example/.Home$Alias\r\ncom.example/.Second\r\n", "com.example/.Home$Alias com.example/.Second"},
-		{"no activity after resolution", chooser, "No activities found", ""},
-		{"rejects a different package", chooser, "com.example.other/.Main", ""},
-		{"no launcher", "No activity found", "", ""},
-	}
-	for _, tt := range tests {
+		{name: "preferred activity", resolved: second, wantStarts: []string{second}},
+		{name: "private preferred alias", resolved: first, activities: both, output: denied, err: failed, wantStarts: []string{first, second}},
+		{name: "explicit private alias", explicit: first, output: denied, err: failed, wantErr: true, wantStarts: []string{first}},
+		{name: "only private alias", resolved: first, activities: first, output: denied, wantErr: true, wantStarts: []string{first}},
+		{name: "preserves package manager order", resolved: chooser, activities: both, wantStarts: []string{first}},
+		{name: "private alias in chooser", resolved: chooser, activities: both, output: denied, err: failed, wantStarts: []string{first, second}},
+		{
+			name: "already running", resolved: first, wantStarts: []string{first},
+			output: "Warning: Activity not started, intent has been delivered to currently running top-most instance.",
+		},
+		{
+			name: "activity disappeared", resolved: chooser, activities: both, wantErr: true, wantStarts: []string{first},
+			output: "Starting: Intent\r\nError type 3\r\nError: Activity class does not exist.\r\n",
+		},
+		{name: "timeout", resolved: first, err: errors.New("timeout"), wantErr: true, wantStarts: []string{first}},
+		{
+			name: "different denial", resolved: chooser, activities: both, wantErr: true, wantStarts: []string{first},
+			output: "Permission Denial: starting Intent requires a permission", err: failed,
+		},
+		{name: "no activity after resolution", resolved: chooser, activities: "No activities found", wantErr: true},
+		{name: "rejects a different package", resolved: chooser, activities: "com.example.other/.Main", wantErr: true},
+		{name: "no launcher", resolved: "No activity found", wantErr: true},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
+			var starts []string
 			queried := false
 			shell := func(args ...string) ([]byte, error) {
 				switch strings.Join(args, " ") {
 				case "cmd package resolve-activity --brief com.example":
+					if tt.explicit != "" {
+						t.Fatal("unexpected resolution for explicit activity")
+					}
 					return []byte(tt.resolved), nil
-				case query:
+				case "cmd package query-activities --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.example":
 					queried = true
 					return []byte(tt.activities), nil
-				default:
-					t.Fatalf("unexpected command: %q", args)
-					return nil, nil
 				}
-			}
-			got, err := resolveLauncherActivities(pkg, shell)
-			if !slices.Equal(got, strings.Fields(tt.want)) || (err != nil) != (tt.want == "") {
-				t.Fatalf("got %q, %v, want %q", got, err, tt.want)
-			}
-			if queried != (tt.activities != "") {
-				t.Fatalf("queried activities: %v", queried)
-			}
-		})
-	}
-}
-
-func TestStartAndroidActivity(t *testing.T) {
-	const first = "com.example/.First"
-	const second = "com.example/.Second"
-	const denied = "java.lang.SecurityException: Permission Denial: starting Intent { cmp=com.example/.First } not exported from uid 10132"
-	failed := errors.New("exit status 255")
-	for _, tt := range []struct {
-		name       string
-		output     string
-		err        error
-		wantErr    bool
-		wantStarts []string
-	}{
-		{"first launch succeeds", "Starting: Intent", nil, false, []string{first}},
-		{"already running", "Warning: Activity not started, intent has been delivered to currently running top-most instance.", nil, false, []string{first}},
-		{"activity disappeared", "Starting: Intent\r\nError type 3\r\nError: Activity class does not exist.\r\n", nil, true, []string{first}},
-		{"private alias", denied, failed, false, []string{first, second}},
-		{"timeout", "", errors.New("timeout"), true, []string{first}},
-		{"different denial", "Permission Denial: starting Intent requires a permission", failed, true, []string{first}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			var starts []string
-			shell := func(args ...string) ([]byte, error) {
-				starts = append(starts, args[len(args)-1])
+				component := args[len(args)-1]
+				if !slices.Equal(args, []string{"am", "start", "--display", defaultDisplayID, "--es", "key", "value", "-n", component}) {
+					t.Fatalf("unexpected command: %q", args)
+				}
+				starts = append(starts, component)
 				if len(starts) == 1 {
 					return []byte(tt.output), tt.err
 				}
 				return nil, nil
 			}
-			err := startAndroidActivity("com.example", []string{first, second}, false, nil, shell)
-			if (err != nil) != tt.wantErr || !slices.Equal(starts, tt.wantStarts) {
-				t.Fatalf("started %v, err = %v", starts, err)
+			err := startAndroidActivity(pkg, tt.explicit, true, []string{"--es", "key", "value"}, shell)
+			if (err != nil) != tt.wantErr || !slices.Equal(starts, tt.wantStarts) || queried != (tt.activities != "") {
+				t.Fatalf("started %v, queried %v, err = %v", starts, queried, err)
 			}
 		})
 	}
@@ -144,11 +139,17 @@ func TestStartAndroidActivityAllPrivate(t *testing.T) {
 	const denied = "Permission Denial: starting Intent not exported from uid 10132"
 	var calls int
 	shell := func(args ...string) ([]byte, error) {
+		if args[0] == "cmd" {
+			if args[2] == "resolve-activity" {
+				return []byte("android/com.android.internal.app.ResolverActivity"), nil
+			}
+			return []byte("com.example/.First\ncom.example/.Second"), nil
+		}
 		calls++
 		// Some versions of am print the failure but return a zero status.
 		return []byte(denied), nil
 	}
-	err := startAndroidActivity("com.example", []string{"com.example/.First", "com.example/.Second"}, false, nil, shell)
+	err := startAndroidActivity("com.example", "", false, nil, shell)
 	if calls != 2 || err == nil || !strings.Contains(err.Error(), denied) {
 		t.Fatalf("got %d calls and error %v, want the final denial", calls, err)
 	}
