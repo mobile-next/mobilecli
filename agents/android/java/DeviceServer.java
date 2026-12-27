@@ -1,5 +1,6 @@
 package com.mobilenext.mobilecli;
 
+import android.app.ActivityManager;
 import android.app.UiAutomation;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -189,15 +190,21 @@ public class DeviceServer {
 		return new JSONObject().put("data", Base64.encodeToString(image, Base64.NO_WRAP));
 	}
 
+	private static int currentUser() throws Exception {
+		return (int) ActivityManager.class.getMethod("getCurrentUser").invoke(null);
+	}
+
 	// The server handles one request at a time. Keep the clipboard write,
 	// Ctrl+V and cleanup together so another paste cannot get in between.
 	private static JSONObject paste(UiAutomation automation, String text) throws Exception {
-		String pasteId = Clipboard.setPasteText(text);
+		// Keep cleanup on the same clipboard if the foreground user changes.
+		int user = currentUser();
+		String pasteId = Clipboard.setPasteText(text, user);
 		try {
-			return pasteAndWaitForTextChange(automation);
+			return pasteAndWaitForTextChange(automation, user);
 		} finally {
 			try {
-				Clipboard.clearPaste(pasteId);
+				Clipboard.clearPaste(pasteId, user);
 			} catch (Exception e) {
 				// The text may already be in the field. Do not invite a retry.
 				System.err.println("Failed to clear clipboard after paste: " + e.getMessage());
@@ -209,7 +216,7 @@ public class DeviceServer {
 	// it time to finish before clearing the clipboard. Some editors
 	// emit no text change event, so bound the wait and never repeat the paste.
 	@SuppressWarnings("deprecation") // recycle() still returns nodes to the pool on API < 33
-	private static JSONObject pasteAndWaitForTextChange(UiAutomation automation) throws Exception {
+	private static JSONObject pasteAndWaitForTextChange(UiAutomation automation, int user) throws Exception {
 		CountDownLatch changed = new CountDownLatch(1);
 		automation.setOnAccessibilityEventListener(event -> {
 			if (event.getEventType() != AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) return;
@@ -223,6 +230,9 @@ public class DeviceServer {
 			}
 		});
 		try {
+			if (currentUser() != user) {
+				throw new RpcException(RpcException.SERVER_ERROR, "Android user changed before paste");
+			}
 			// Flutter can ignore KEYCODE_PASTE but handles Ctrl+V.
 			JSONObject result = Input.pressKey(automation, "KEYCODE_V", new JSONArray().put("KEYCODE_CTRL_LEFT"));
 			changed.await(500, TimeUnit.MILLISECONDS);

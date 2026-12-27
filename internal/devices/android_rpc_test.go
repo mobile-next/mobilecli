@@ -176,3 +176,22 @@ func TestAndroidSendKeysPastesUnicodeInOneRequest(t *testing.T) {
 	assert.Equal(t, "device.io.text", calls[1].Method)
 	assert.JSONEq(t, `{"text":"plain"}`, string(calls[1].Params))
 }
+
+func TestAndroidSendKeysDoesNotRetryRejectedPaste(t *testing.T) {
+	var methods []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Method string }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		methods = append(methods, req.Method)
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","error":{"code":-32000,"message":"Android user changed before paste"}}`))
+	}))
+	defer server.Close()
+
+	device := &AndroidDevice{serverPort: tcpPort(t, server.Listener.Addr())}
+	require.ErrorContains(t, device.SendKeys("甲🙂"), "Android user changed before paste")
+	assert.Equal(t, []string{"device.io.paste"}, methods)
+}
