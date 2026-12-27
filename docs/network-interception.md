@@ -162,8 +162,9 @@ have no stream, so the client opens a session and polls it. All parameters are i
   it. `routes` are the `{url, method?}` patterns described above; without them every
   request is paused.
 - Another app in front is different: the system may suspend the one behind it, on iOS
-  within seconds. A short visit is fine, but the session fails if the app is away for
-  more than about 30 seconds, or if you answer one of its requests meanwhile.
+  within seconds. A short visit is fine, but the session fails if the app stays
+  suspended for more than about 30 seconds, or if you answer one of its requests
+  meanwhile.
 - `poll` waits up to 20 seconds (`timeout`, in milliseconds) for a
   [paused event](#the-paused-event). Pass the `cursor` of each reply to the next
   poll. Until you do, the same events are returned again, so a poll whose reply was
@@ -183,8 +184,8 @@ Starting a session is refused while another one, or a `network listen`, is runni
 the device. So after a client crashes, the next one may have to wait up to 80 seconds:
 the last poll, and then the 60 seconds.
 
-Every error has code `-32000`, and `data` says what happened. These mean the session is
-over and interception is off:
+Every error has code `-32000`, and `data` says what happened. These mean the session
+you asked for is over:
 
 | `data` starts with | Reason |
 |---|---|
