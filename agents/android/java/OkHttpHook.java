@@ -123,11 +123,13 @@ final class OkHttpHook {
 	 */
 	private static void fetch(Object chain, Object request, Network.Fetch fetch) throws Throwable {
 		Object okHttpCall = okHttpCall(chain);
-		if (okHttpCall != null) {
-			Thread watcher = new Thread(() -> Network.watch(fetch, () -> cancel(okHttpCall)), "mobilecli-fetch");
-			watcher.setDaemon(true);
-			watcher.start();
+		if (okHttpCall == null) {
+			Network.failFetch(fetch, "fetch needs OkHttp 3.9 or later", false);
+			return;
 		}
+		Thread watcher = new Thread(() -> Network.watch(fetch, () -> cancel(okHttpCall)), "mobilecli-fetch");
+		watcher.setDaemon(true);
+		watcher.start();
 		try {
 			Object response = call(chain, "proceed", overrideRequest(request, fetch.params));
 			byte[] body;
@@ -137,18 +139,18 @@ final class OkHttpHook {
 				// OkHttp refuses the next proceed while a response is open
 				call(response, "close");
 			}
-			JSONObject result = new JSONObject()
+			Network.Event event = Network.responseEvent(fetch, new JSONObject()
 				.put("url", call(call(response, "request"), "url").toString())
 				.put("status", call(response, "code"))
 				.put("statusText", call(response, "message"))
-				.put("headers", responseHeadersToJson(call(response, "headers")));
-			if (isCanceled(okHttpCall)) {
+				.put("headers", responseHeadersToJson(call(response, "headers"))), body);
+			if (isTrue(okHttpCall, "isCanceled")) {
 				throw new IOException("Canceled");
 			}
-			Network.endFetch(fetch, result, body);
+			Network.finishFetch(fetch, event);
 		} catch (Throwable e) {
 			// everything ends up in the event, also what OkHttp throws for a bad override
-			if (isCanceled(okHttpCall)) {
+			if (isTrue(okHttpCall, "isCanceled")) {
 				Network.failFetch(fetch, "the app cancelled the request or stopped waiting for it", true);
 			} else {
 				Network.failFetch(fetch, e.getMessage() == null ? e.toString() : e.getMessage(), false);
@@ -156,17 +158,13 @@ final class OkHttpHook {
 		}
 	}
 
-	/** The call a chain belongs to, or null before OkHttp 3.9, where it cannot be cancelled from here. */
+	/** The call a chain belongs to, or null before OkHttp 3.9, where nothing could end a fetch. */
 	private static Object okHttpCall(Object chain) throws Throwable {
 		try {
 			return call(chain, "call");
 		} catch (NoSuchMethodException e) {
 			return null;
 		}
-	}
-
-	private static boolean isCanceled(Object okHttpCall) throws Throwable {
-		return okHttpCall != null && isTrue(okHttpCall, "isCanceled");
 	}
 
 	private static void cancel(Object okHttpCall) {

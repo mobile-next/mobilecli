@@ -253,6 +253,7 @@ A fetch without a response gives an error instead:
 - A request body that can only be sent once cannot be fetched, unless you pass another
   `body`. On iOS that is one that reaches the agent as a stream with no known length or
   over 256 KiB, and `URLSession` hands on most bodies as a stream.
+- On Android a fetch needs OkHttp 3.9 or later.
 - iOS decompresses the body, and removes `content-encoding` and `content-length`. OkHttp
   does the same, except when the app or your `headers` set `accept-encoding`: then the body
   is as the server sent it, and `content-encoding` says how.

@@ -178,7 +178,7 @@ func newNetworkCall(payload []byte) *networkCall {
 type networkRequest struct {
 	answer   *networkCall            // nil until answered
 	fetches  map[string]*networkCall // by fetch id
-	fetching string                  // id of the fetch that is running, if any
+	fetching string                  // id of the running fetch, if any. stays when an answer ends it
 }
 
 type networkSession struct {
@@ -509,7 +509,7 @@ func (s *networkSession) rememberLocked(requestID string) {
 	if len(s.requestOrder) > networkMaxRequests {
 		oldest := slices.IndexFunc(s.requestOrder, func(id string) bool {
 			request := s.requests[id]
-			return request == nil || request.fetching == ""
+			return request == nil || request.answer != nil || request.fetching == ""
 		})
 		delete(s.requests, s.requestOrder[oldest])
 		s.requestOrder = slices.Delete(s.requestOrder, oldest, oldest+1)

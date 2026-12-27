@@ -409,6 +409,20 @@ func TestRequestIsRememberedDuringAndAfterAFetch(t *testing.T) {
 	require.EqualError(t, n.abort("0", ""), "request is not paused: 0")
 }
 
+func TestRequestAnsweredDuringAFetchCanBeForgotten(t *testing.T) {
+	n := startNetworkTest(t, newFakeAgent())
+	n.pause("answered")
+	require.NoError(t, n.fetch("answered", "a", NetworkSessionFetchRequest{}))
+	require.NoError(t, n.abort("answered", "")) // and so the app sends no event for the fetch
+	ids := make([]string, networkMaxRequests)
+	for i := range ids {
+		ids[i] = fmt.Sprint(i)
+	}
+	n.pause(ids...)
+	require.EqualError(t, n.abort("answered", ""), "request is not paused: answered")
+	require.NoError(t, n.abort("0", ""))
+}
+
 func TestAnswerToAnUnknownNetworkRequestIsNotRemembered(t *testing.T) {
 	n := startNetworkTest(t, newFakeAgent())
 	require.EqualError(t, n.abort("1", ""), "request is not paused: 1")

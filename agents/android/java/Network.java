@@ -91,12 +91,12 @@ final class Network {
 		}
 	}
 
-	private static final class Event {
+	static final class Event {
 		final Pause pause;
 		final JSONObject json;
 		final int encodedBytes;
 		final int heldBytes;
-		Event(Pause pause, JSONObject json, int encodedBytes, int heldBytes) {
+		private Event(Pause pause, JSONObject json, int encodedBytes, int heldBytes) {
 			this.pause = pause;
 			this.json = json;
 			this.encodedBytes = encodedBytes;
@@ -227,7 +227,7 @@ final class Network {
 
 	/**
 	 * Pauses a request until await returns, or returns null if it has to proceed. This, await,
-	 * hold, endFetch and failFetch are called only by the OkHttp interceptor, on the app's
+	 * hold, finishFetch and failFetch are called only by the OkHttp interceptor, on the app's
 	 * request thread. isRepeatable is false when the body can be written only once.
 	 */
 	static Pause pause(String method, String url, JSONObject headers, byte[] body, boolean isRepeatable) {
@@ -344,8 +344,8 @@ final class Network {
 		}
 	}
 
-	/** Reports the response of a fetch. Its body must have been held. */
-	static void endFetch(Fetch fetch, JSONObject response, byte[] body) throws JSONException {
+	/** The event for the response of a fetch, for finishFetch. The body must have been held. */
+	static Event responseEvent(Fetch fetch, JSONObject response, byte[] body) throws IOException, JSONException {
 		JSONObject event = fetchedEvent(fetch);
 		Iterator<String> names = response.keys();
 		while (names.hasNext()) {
@@ -356,13 +356,16 @@ final class Network {
 		String encodedBody = Base64.encodeToString(body, Base64.NO_WRAP);
 		int bytes = encodedBytes(event) + encodedBody.length(); // base64 needs no escaping
 		if (bytes > MAX_FETCHED_EVENT_BYTES) {
-			failFetch(fetch, "response is too large: " + bytes + " bytes encoded, the limit is "
-				+ MAX_FETCHED_EVENT_BYTES, false);
-			return;
+			throw new IOException("response is too large: " + bytes + " bytes encoded, the limit is "
+				+ MAX_FETCHED_EVENT_BYTES);
 		}
 		event.put("body", encodedBody);
+		return new Event(fetch.pause, event, bytes, fetch.heldBytes);
+	}
+
+	static void finishFetch(Fetch fetch, Event event) {
 		synchronized (LOCK) {
-			finishFetchLocked(fetch, new Event(fetch.pause, event, bytes, fetch.heldBytes));
+			finishFetchLocked(fetch, event);
 		}
 	}
 
