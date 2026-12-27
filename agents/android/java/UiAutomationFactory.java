@@ -2,6 +2,7 @@ package com.mobilenext.mobilecli;
 
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.UiAutomation;
+import android.os.Build;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.view.accessibility.AccessibilityEvent;
@@ -27,7 +28,10 @@ class UiAutomationFactory {
 	/** Fresh, connected UiAutomation on its own looper thread. */
 	@SuppressWarnings("deprecation") // prepareMainLooper: app_process has no ActivityThread to do it
 	static UiAutomation createAndConnect() throws Exception {
-		exemptHiddenApis();
+		// The runtime method used here was introduced in Android 9.
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+			exemptHiddenApis();
+		}
 
 		// the accessibility plumbing behind UiAutomation expects a main
 		// looper, which app_process does not prepare

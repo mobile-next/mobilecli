@@ -2,6 +2,7 @@ package com.mobilenext.mobilecli;
 
 import android.content.ClipData;
 import android.content.ClipDescription;
+import android.os.Build;
 import android.os.IBinder;
 import android.os.PersistableBundle;
 
@@ -46,7 +47,12 @@ public class Clipboard {
 		ClipDescription description = (ClipDescription) method.invoke(clipboard(), buildArgs(method, null, user));
 		PersistableBundle extras = description == null ? null : description.getExtras();
 		if (extras != null && id.equals(extras.getString(PASTE_ID))) {
-			clear(user);
+			// Android 8 has no clearPrimaryClip. Replace only our own text.
+			if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+				setClip(ClipData.newPlainText("mobilecli", ""), user);
+			} else {
+				clear(user);
+			}
 		}
 	}
 
