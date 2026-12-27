@@ -429,3 +429,15 @@ func TestMissingResignInputsAreNamedForServerRequestsToo(t *testing.T) {
 	noProfile := checkResignOptions("", "", ResignOptions{P12Path: "a.p12"})
 	assert.ErrorContains(t, noProfile, "provisioningProfile in a server request")
 }
+
+func TestUnsupportedResignOptionsAreNamedForServerRequestsToo(t *testing.T) {
+	signWithoutAppleTools(t)
+
+	identity := checkResignOptions("a.mobileprovision", "Apple Development", ResignOptions{P12Path: "a.p12"})
+	assert.ErrorContains(t, identity, "--signing-identity (signingIdentity in a server request)")
+	assert.ErrorContains(t, identity, "--p12 (p12 in a server request)")
+
+	useAppleTools = true
+	p12 := checkResignOptions("", "", ResignOptions{P12Path: "a.p12"})
+	assert.ErrorContains(t, p12, "--p12 (p12 in a server request)")
+}
