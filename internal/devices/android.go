@@ -607,22 +607,32 @@ func launchExtras(arguments []string) ([]string, error) {
 	return extras, nil
 }
 
-// isAppRunning reports whether the package has a live process. Try the default process first.
+// isAppRunning checks the user that am start targets. A process belonging to
+// another user must not keep a stopped app's old task (e.g. a permission prompt).
 func (d *AndroidDevice) isAppRunning(bundleID string) bool {
-	output, err := d.runAdbShell("pidof", bundleID)
-	if err == nil && strings.TrimSpace(string(output)) != "" {
-		return true
-	}
-	// An activity with android:process=":ui" can be alive without a
-	// process named exactly after its package. Keep its task on relaunch.
-	output, err = d.runAdbShell("ps", "-A", "-o", "NAME")
+	output, err := d.runAdbCommand("shell", "am get-current-user && ps -A -o UID,NAME")
 	return err == nil && hasAppProcess(string(output), bundleID)
 }
 
-func hasAppProcess(names, bundleID string) bool {
-	for line := range strings.Lines(names) {
-		name := strings.TrimSpace(line)
-		if name == bundleID || strings.HasPrefix(name, bundleID+":") {
+func hasAppProcess(output, bundleID string) bool {
+	current, processes, _ := strings.Cut(output, "\n")
+	user, err := strconv.Atoi(strings.TrimSpace(current))
+	if err != nil || user < 0 {
+		return false
+	}
+	// Android's UserHandle.getUserId divides the UID by PER_USER_RANGE.
+	const perUserRange = 100000
+	for line := range strings.Lines(processes) {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		name := fields[1]
+		if name != bundleID && !strings.HasPrefix(name, bundleID+":") {
+			continue
+		}
+		uid, err := strconv.Atoi(fields[0])
+		if err == nil && uid >= 0 && uid/perUserRange == user {
 			return true
 		}
 	}

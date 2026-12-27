@@ -313,17 +313,22 @@ func Test_launchExtras(t *testing.T) {
 
 func TestHasAppProcess(t *testing.T) {
 	for _, tt := range []struct {
-		names string
-		want  bool
+		output string
+		want   bool
 	}{
-		{"NAME\ncom.example.app\n", true},
-		{"NAME\r\n  com.example.app:ui  \r\nother\r\n", true},
-		{"NAME\ncom.example.application:ui\ncom.example.app.other\n", false},
-		{"NAME\nother:com.example.app\n", false},
+		{"0\nUID NAME\n10123 com.example.app\n", true},
+		{"10\r\n  UID NAME\r\n  1010123   com.example.app:ui  \r\n", true},
+		{"0\n1010123 com.example.app:ui\n", false},
+		{"10\n10123 com.example.app\n", false},
+		{"10\n10123 com.example.app\n1010123 com.example.app:ui\n", true},
+		{"0\n10123 com.example.application:ui\n10123 com.example.app.other\n", false},
+		{"0\n10123 other:com.example.app\n", false},
+		{"0\nbad com.example.app\n-1 com.example.app\n", false},
+		{"unknown\n10123 com.example.app\n", false},
 		{"", false},
 	} {
-		if got := hasAppProcess(tt.names, "com.example.app"); got != tt.want {
-			t.Errorf("hasAppProcess(%q) = %v, want %v", tt.names, got, tt.want)
+		if got := hasAppProcess(tt.output, "com.example.app"); got != tt.want {
+			t.Errorf("hasAppProcess(%q) = %v, want %v", tt.output, got, tt.want)
 		}
 	}
 }
