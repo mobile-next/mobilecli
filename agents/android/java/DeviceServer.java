@@ -146,10 +146,9 @@ public class DeviceServer {
 			case "device.io.button":
 				return Input.pressKey(automation, JsonRpcSocketServer.requireParam(params, "button"), null);
 			case "device.io.keys":
-				if (p.optBoolean("waitForTextChange")) {
-					return pressKeysAndWaitForTextChange(automation, p.optJSONArray("keys"));
-				}
 				return pressKeys(automation, p.optJSONArray("keys"));
+			case "device.io.paste":
+				return paste(automation, JsonRpcSocketServer.requireParam(params, "text"));
 			case "device.io.fill":
 				// "" is a valid fill: it clears the field
 				return Input.fill(automation, JsonRpcSocketServer.requireStringParam(params, "text"));
@@ -190,11 +189,27 @@ public class DeviceServer {
 		return new JSONObject().put("data", Base64.encodeToString(image, Base64.NO_WRAP));
 	}
 
+	// The server handles one request at a time. Keep the clipboard write,
+	// Ctrl+V and cleanup together so another paste cannot get in between.
+	private static JSONObject paste(UiAutomation automation, String text) throws Exception {
+		Clipboard.setText(text);
+		try {
+			return pasteAndWaitForTextChange(automation);
+		} finally {
+			try {
+				Clipboard.clear();
+			} catch (Exception e) {
+				// The text may already be in the field. Do not invite a retry.
+				System.err.println("Failed to clear clipboard after paste: " + e.getMessage());
+			}
+		}
+	}
+
 	// WebView can read the clipboard after the key-up event has returned. Give
-	// it time to finish before the host clears the clipboard. Some editors
+	// it time to finish before clearing the clipboard. Some editors
 	// emit no text change event, so bound the wait and never repeat the paste.
 	@SuppressWarnings("deprecation") // recycle() still returns nodes to the pool on API < 33
-	private static JSONObject pressKeysAndWaitForTextChange(UiAutomation automation, JSONArray keys) throws Exception {
+	private static JSONObject pasteAndWaitForTextChange(UiAutomation automation) throws Exception {
 		CountDownLatch changed = new CountDownLatch(1);
 		automation.setOnAccessibilityEventListener(event -> {
 			if (event.getEventType() != AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) return;
@@ -208,7 +223,8 @@ public class DeviceServer {
 			}
 		});
 		try {
-			JSONObject result = pressKeys(automation, keys);
+			// Flutter can ignore KEYCODE_PASTE but handles Ctrl+V.
+			JSONObject result = Input.pressKey(automation, "KEYCODE_V", new JSONArray().put("KEYCODE_CTRL_LEFT"));
 			changed.await(500, TimeUnit.MILLISECONDS);
 			return result;
 		} finally {

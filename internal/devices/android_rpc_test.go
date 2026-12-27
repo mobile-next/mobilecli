@@ -147,7 +147,7 @@ func TestPressingNoKeysDoesNothingRatherThanAskingTheServerToPressNothing(t *tes
 	assert.NoError(t, device.PressKeys([]KeyCombo{}))
 }
 
-func TestAndroidSendKeysPastesUnicodeWithCtrlV(t *testing.T) {
+func TestAndroidSendKeysPastesUnicodeInOneRequest(t *testing.T) {
 	type call struct {
 		Method string
 		Params json.RawMessage
@@ -167,10 +167,12 @@ func TestAndroidSendKeysPastesUnicodeWithCtrlV(t *testing.T) {
 
 	device := &AndroidDevice{serverPort: tcpPort(t, server.Listener.Addr())}
 	require.NoError(t, device.SendKeys("999感冒灵"))
-	require.Len(t, calls, 3)
-	assert.Equal(t, "device.clipboard.set", calls[0].Method)
+	require.Len(t, calls, 1)
+	assert.Equal(t, "device.io.paste", calls[0].Method)
 	assert.JSONEq(t, `{"text":"999感冒灵"}`, string(calls[0].Params))
-	assert.Equal(t, "device.io.keys", calls[1].Method)
-	assert.JSONEq(t, `{"waitForTextChange":true,"keys":[{"keycode":"KEYCODE_V","modifiers":["KEYCODE_CTRL_LEFT"]}]}`, string(calls[1].Params))
-	assert.Equal(t, "device.clipboard.clear", calls[2].Method)
+
+	require.NoError(t, device.SendKeys("plain"))
+	require.Len(t, calls, 2)
+	assert.Equal(t, "device.io.text", calls[1].Method)
+	assert.JSONEq(t, `{"text":"plain"}`, string(calls[1].Params))
 }
