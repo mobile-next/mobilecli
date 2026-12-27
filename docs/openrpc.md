@@ -1214,7 +1214,7 @@ Operation result
 
 **Perform two-finger pinch gesture**
 
-Performs a two-finger pinch centered at (x, y) on the device screen. Direction "out" spreads the fingers apart to zoom in, "in" brings them together to zoom out. Omitting x and y pinches around the center of the screen.
+Performs a two-finger pinch centered at (x, y) on the device screen. Direction "out" spreads the fingers apart to zoom in, "in" brings them together to zoom out. Omitting x and y pinches around the center of the screen, for example with only {"deviceId":"...","direction":"in"}.
 
 #### Parameters
 
@@ -1224,7 +1224,7 @@ Performs a two-finger pinch centered at (x, y) on the device screen. Direction "
 | `direction` | enum: `in, out` | ✓ | "in" to zoom out or "out" to zoom in |
 | `x` | `integer` |  | X coordinate of the pinch center. Give both x and y, or omit both for the screen center |
 | `y` | `integer` |  | Y coordinate of the pinch center. Give both x and y, or omit both for the screen center |
-| `distance` | `integer` |  | Pixels each finger travels, defaults to 200 |
+| `distance` | `integer` |  | Pixels each finger travels. If omitted, the distance is calculated from the center x coordinate |
 | `duration` | `integer` |  | Duration of the finger movement in milliseconds, defaults to 300 |
 
 #### Response
