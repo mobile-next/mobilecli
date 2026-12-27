@@ -542,10 +542,12 @@ func openNetworkSession(provider devices.NetworkInterceptorProvider, deviceID st
 		unclaim()
 		return nil, fmt.Errorf("enable network interception: %w", err)
 	}
-	session := startNetworkSession(interceptor, unclaim)
+	// a session that fails right away gives the device back, so hold the lock to keep the
+	// next one from being registered first and then replaced by this one
 	networkSessionsMu.Lock()
+	defer networkSessionsMu.Unlock()
+	session := startNetworkSession(interceptor, unclaim)
 	networkSessions[deviceID] = session
-	networkSessionsMu.Unlock()
 	return session, nil
 }
 
