@@ -1598,7 +1598,7 @@ Applies device-level settings. Only the settings provided are changed
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `deviceId` | `string` | ✓ | ID of the target device |
-| `animations` | enum: `on, off` |  | Toggle system animations (Android only) |
+| `animations` | enum: `on, off` |  | Toggle animations. On Android, those of the system. On an iOS simulator, the UIKit animations of the app in front, until it exits. Ignored on real iOS devices |
 | `appearance` | enum: `light, dark` |  | System appearance |
 
 #### Response

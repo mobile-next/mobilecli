@@ -208,10 +208,11 @@ Known limits on iOS:
 | iOS simulator | Tested. |
 | iOS real device | Tested. The agent is loaded over the debugger connection with no re-signing. |
 
-Attaching to an iOS app pauses it for a few seconds the first time. After that
-the agent stays loaded until the app exits. On a simulator the agent is found
-again after the mobilecli daemon restarts; on a real device, restart the app
-after restarting the daemon.
+Attaching to an app on a real iOS device pauses it for a few seconds the first
+time. A simulator app is not paused, unless it runs as x86_64: that takes `lldb`,
+and about 5 seconds. After that the agent stays loaded until the app exits. On a
+simulator the agent is found again after the mobilecli daemon restarts; on a real
+device, restart the app after restarting the daemon.
 
 ## What is coming later
 

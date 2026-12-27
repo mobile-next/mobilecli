@@ -294,8 +294,9 @@ type LocationSettable interface {
 	ClearLocation() error
 }
 
-// AnimationConfigurable is implemented by devices that can toggle system
-// animations. Devices that don't implement it are treated as a no-op by callers.
+// AnimationConfigurable is implemented by devices that can toggle animations: of
+// the whole system on Android, of the app in front on an iOS simulator. Devices
+// that don't implement it are treated as a no-op by callers.
 type AnimationConfigurable interface {
 	SetAnimationsEnabled(enabled bool) error
 }

@@ -1202,7 +1202,7 @@
         },
         {
           "name": "animations",
-          "description": "Toggle system animations (Android only)",
+          "description": "Toggle animations. On Android, those of the system. On an iOS simulator, the UIKit animations of the app in front, until it exits. Ignored on real iOS devices",
           "required": false,
           "schema": {
             "type": "string",
