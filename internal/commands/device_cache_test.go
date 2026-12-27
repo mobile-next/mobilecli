@@ -1,6 +1,9 @@
 package commands
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 
@@ -88,6 +91,49 @@ func TestRecordingPinsDeviceEvenDuringTransportCheck(t *testing.T) {
 	assert.Equal(t, 1, d.cleanups)
 	_, err = reserveNativeRecorder(d.ID(), d)
 	assert.ErrorContains(t, err, "changed connection")
+}
+
+func TestFirstLookupAfterRecordingFallsBackToCoreDeviceWithoutUsbmuxd(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("CoreDevice discovery requires macOS")
+	}
+	// Limit discovery to one Wi-Fi phone, with no usbmuxd socket or local SDKs.
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("PATH", dir)
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	t.Setenv("MOBILECLI_REMOTE_ONLY", "")
+	t.Setenv("MOBILECLI_IOS_TRANSPORT", "")
+	t.Setenv("USBMUXD_SOCKET_ADDRESS", filepath.Join(dir, "missing.sock"))
+	const xcrun = `#!/bin/sh
+printf '%s\n' '{"info":{"outcome":"success"},"result":{"devices":[{"hardwareProperties":{"udid":"phone","reality":"physical"},"connectionProperties":{"transportType":"localNetwork","tunnelState":"connected"}}]}}'
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "xcrun"), []byte(xcrun), 0o700))
+	for name, id := range map[string]string{"by ID": "phone", "auto-select": ""} {
+		t.Run(name, func(t *testing.T) {
+			usb := &devices.IOSDevice{Udid: "phone"}
+			cacheDevice(usb)
+			t.Cleanup(func() {
+				mu.Lock()
+				defer mu.Unlock()
+				delete(deviceCache, usb.ID())
+			})
+			release, err := reserveNativeRecorder(usb.ID(), usb)
+			require.NoError(t, err)
+			got, err := FindDeviceOrAutoSelect(id)
+			release()
+			require.NoError(t, err)
+			require.Same(t, usb, got)
+
+			got, err = FindDeviceOrAutoSelect(id)
+			require.NoError(t, err)
+			phone, ok := got.(*devices.IOSDevice)
+			require.True(t, ok)
+			assert.Equal(t, usb.ID(), phone.ID())
+			assert.Equal(t, devices.IOSTransportCoreDevice, phone.Transport())
+		})
+	}
 }
 
 func TestEvictDevicesNotInDropsUnpluggedDevicesOnly(t *testing.T) {

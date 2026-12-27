@@ -1,6 +1,7 @@
 package devices
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -141,6 +142,38 @@ func TestAppProcessIDPicksTheMainExecutable(t *testing.T) {
 	}
 	if _, ok := appProcessID(urls["com.apple.Preferences"], processes); ok {
 		t.Fatal("Settings is not running")
+	}
+}
+
+func TestSaveIOSAgentRunnerOnlyOnMacOS(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("MOBILECLI_HOME", home)
+	ipa := filepath.Join(home, "runner.ipa")
+	if runtime.GOOS != "darwin" {
+		// USB installation must not need ditto, or even open the IPA here.
+		t.Setenv("PATH", home)
+		if err := SaveIOSAgentRunner("phone", ipa); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	var data bytes.Buffer
+	z := zip.NewWriter(&data)
+	if _, err := z.Create("Payload/Runner.app/Info.plist"); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ipa, data.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveIOSAgentRunner("phone", ipa); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "agents", "ios", "phone", "Runner.app", "Info.plist")); err != nil {
+		t.Fatal(err)
 	}
 }
 

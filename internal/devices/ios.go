@@ -133,16 +133,9 @@ func (d *IOSDevice) TransportChanged() bool {
 	if coreDeviceForced() {
 		return false
 	}
-	deviceList, err := goios.ListDevices()
-	if err != nil {
-		return false
-	}
-	onUSB := false
-	for _, entry := range deviceList.DeviceList {
-		if entry.Properties.SerialNumber == d.Udid && entry.Properties.ConnectionType == "USB" {
-			onUSB = true
-		}
-	}
+	onUSB := slices.ContainsFunc(listUsbmuxDevices(), func(entry goios.DeviceEntry) bool {
+		return entry.Properties.SerialNumber == d.Udid && entry.Properties.ConnectionType == "USB"
+	})
 	return transportChanged(d.Transport(), onUSB, func() bool {
 		return slices.ContainsFunc(listCoreDevices(), func(c coreDevice) bool { return c.UDID == d.Udid })
 	})
@@ -235,6 +228,17 @@ func newCoreDeviceIOSDevice(c coreDevice) *IOSDevice {
 	}
 }
 
+// A failed USB scan must still let CoreDevice find a matching phone, both
+// during discovery and when checking a cached connection.
+func listUsbmuxDevices() []goios.DeviceEntry {
+	list, err := goios.ListDevices()
+	if err != nil {
+		utils.Verbose("Warning: usbmuxd could not list devices: %v", err)
+		return nil
+	}
+	return list.DeviceList
+}
+
 // ListIOSDevices lists real devices: over usbmuxd the ones it has on USB, and
 // over CoreDevice the rest that devicectl reaches (paired over Wi-Fi). With
 // MOBILECLI_IOS_TRANSPORT=coredevice every device goes over CoreDevice and
@@ -245,12 +249,7 @@ func ListIOSDevices() ([]*IOSDevice, error) {
 	forced := coreDeviceForced()
 	var entries []goios.DeviceEntry
 	if !forced {
-		deviceList, err := goios.ListDevices()
-		if err != nil {
-			utils.Verbose("Warning: usbmuxd could not list devices: %v", err)
-		} else {
-			entries = deviceList.DeviceList
-		}
+		entries = listUsbmuxDevices()
 	}
 
 	onUSB := make(map[string]bool)
