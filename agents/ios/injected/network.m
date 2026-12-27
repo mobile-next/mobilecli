@@ -36,6 +36,8 @@ static NSMutableArray<NSDictionary *> *routes;
 static NSMutableArray<NSDictionary *> *events;
 static NSMutableDictionary<NSString *, MobilePause *> *paused;
 static BOOL enabled;
+// Counts enable and disable calls, so that a poll from before one leaves later events alone.
+static NSUInteger generation;
 static NSUInteger sequence;
 static NSInteger pollers;
 static NSDate *lastPollEnd;
@@ -330,6 +332,7 @@ static NSURLSession *interceptClone(NSURLSession *session) {
         [events removeAllObjects];
         routes = next;
         enabled = YES;
+        generation++;
         lastPollEnd = [NSDate date];
         [stateLock broadcast];
         [stateLock unlock];
@@ -338,12 +341,16 @@ static NSURLSession *interceptClone(NSURLSession *session) {
     if ([method isEqualToString:@"network.poll"]) {
         NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:kPollTimeout];
         [stateLock lock];
+        NSUInteger started = generation;
         pollers++;
-        while (enabled && !events.count && [[NSDate date] compare:deadline] == NSOrderedAscending) {
+        while (enabled && generation == started && !events.count && [[NSDate date] compare:deadline] == NSOrderedAscending) {
             [stateLock waitUntilDate:deadline];
         }
-        NSArray *batch = [events copy];
-        [events removeAllObjects];
+        NSArray *batch = @[];
+        if (generation == started) {
+            batch = [events copy];
+            [events removeAllObjects];
+        }
         pollers--;
         lastPollEnd = [NSDate date];
         [stateLock unlock];
@@ -352,6 +359,7 @@ static NSURLSession *interceptClone(NSURLSession *session) {
     if ([method isEqualToString:@"network.disable"]) {
         [stateLock lock];
         enabled = NO;
+        generation++;
         [routes removeAllObjects];
         [events removeAllObjects];
         releaseAllLocked();
