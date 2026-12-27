@@ -1562,7 +1562,7 @@ Operation result
 
 **Start intercepting an app's network requests**
 
-Attaches to a debuggable app and pauses its HTTP requests until each is answered with device.network.answer. Returns once interception is on. The session stays with this app when something else comes to the front, and closes when nobody polls it for 60 seconds. Only one listener can run per device, this one or `mobilecli network listen`. Attaching can take well over 10 seconds on iOS.
+Attaches to a debuggable app and pauses its HTTP requests until each is answered with device.network.answer. Returns once interception is on. The session stays with this app when a permission dialog covers it, and closes when nobody polls it for 60 seconds. Only one listener can run per device, this one or `mobilecli network listen`. Attaching can take well over 10 seconds on iOS.
 
 #### Parameters
 

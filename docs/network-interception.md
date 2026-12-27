@@ -158,10 +158,12 @@ have no stream, so the client opens a session and polls it. All parameters are i
 | `device.network.disable` | `{deviceId, sessionId}` | `{status:"ok"}` |
 
 - `enable` returns once interception is on. `bundleId` must be the app in front.
-  After that the session stays with that app, also when a permission dialog or
-  another app covers it. An app left in the background is suspended by the system,
-  and the session then fails, on iOS after about half a minute. `routes` are the `{url, method?}` patterns described
-  above; without them every request is paused.
+  After that the session stays with that app, also when a permission dialog covers
+  it. `routes` are the `{url, method?}` patterns described above; without them every
+  request is paused.
+- Another app in front is different: the system may suspend the one behind it, on iOS
+  within seconds. A short visit is fine, but the session fails if the app is away for
+  more than about 30 seconds, or if you answer one of its requests meanwhile.
 - `poll` waits up to 20 seconds (`timeout`, in milliseconds) for a
   [paused event](#the-paused-event). Pass the `cursor` of each reply to the next
   poll. Until you do, the same events are returned again, so a poll whose reply was
