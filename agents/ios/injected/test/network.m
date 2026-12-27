@@ -2,7 +2,8 @@
 #import <arpa/inet.h>
 #import <sys/socket.h>
 #import <unistd.h>
-#import "../network.h"
+// the source and not the header, to see what is queued
+#import "../network.m"
 
 // Nothing listens here, so only a fulfilled request gets a response.
 static NSString *const kURL = @"http://127.0.0.1:1/coupon";
@@ -50,8 +51,6 @@ static void testAnswerSurvivesDisable(void) {
 }
 
 // ─── Fetch ────────────────────────────────────────────────────
-
-static const NSUInteger kMaxFetchedBody = 4 << 20;
 
 static int serverPort;
 static NSCountedSet<NSString *> *served; // "METHOD path body", also the lock
@@ -154,6 +153,25 @@ static void waitUntil(NSString *what, BOOL (^condition)(void)) {
         NSCAssert(deadline.timeIntervalSinceNow > 0, @"timed out waiting for %@", what);
         usleep(5000);
     }
+}
+
+// Waits for events the agent has queued, without taking them like a poll does.
+static void waitForQueuedEvents(NSUInteger count) {
+    waitUntil([NSString stringWithFormat:@"%lu queued events", (unsigned long)count], ^{
+        [stateLock lock];
+        BOOL isQueued = events.count == count;
+        [stateLock unlock];
+        return isQueued;
+    });
+}
+
+static void waitForRequestToEnd(NSString *requestId) {
+    waitUntil(@"the request to end", ^{
+        [stateLock lock];
+        BOOL isOver = !paused[requestId];
+        [stateLock unlock];
+        return isOver;
+    });
 }
 
 // A request of the app, with what the app received.
@@ -293,11 +311,8 @@ static void testFetchLimits(void) {
     }
     NSString *path = [NSString stringWithFormat:@"/size/%lu", (unsigned long)kMaxFetchedBody];
     for (NSUInteger i = 0; i < apps.count; i++) {
-        NSString *request = [@"GET " stringByAppendingFormat:@"%@", path];
-        NSUInteger before = timesServed(request);
         startFetch(apps[i], @"c", @{@"url": urlOf(path)});
-        waitUntil(@"the fetch", ^{ return (BOOL)(timesServed(request) > before); });
-        usleep(300000); // for the response to be read
+        waitForQueuedEvents(i + 1);
     }
     NSMutableArray<NSDictionary *> *all = [NSMutableArray array];
     while (all.count < apps.count) {
@@ -370,11 +385,10 @@ static void testAppCancelsDuringAFetch(void) {
     // a response that nobody has polled yet is not lost with the request
     app = pauseRequest(@"/cancelled-later", @"x");
     startFetch(app, @"a", @{});
-    waitUntil(@"the fetch", ^{ return (BOOL)(timesServed(@"POST /cancelled-later x") == 1); });
-    usleep(300000); // for the response to be read
+    waitForQueuedEvents(1);
     [app.task cancel];
     waitForApp(app);
-    usleep(300000); // stopLoading comes after the app is told
+    waitForRequestToEnd(app.requestId); // comes after the app is told
     NSCAssert(nextEvent()[@"body"], @"the response");
 }
 

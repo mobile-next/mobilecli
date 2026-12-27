@@ -18,12 +18,14 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -154,6 +156,14 @@ public final class NetworkTest {
 		List<JSONObject> events = poll();
 		check(events.size() == 1, "expected one event, got " + events);
 		return events.get(0);
+	}
+
+	/** Waits for events the agent has queued, without taking them like a poll does. */
+	private static void waitForQueuedEvents(int count) throws Exception {
+		Field queue = Network.class.getDeclaredField("EVENTS");
+		queue.setAccessible(true);
+		Collection<?> events = (Collection<?>) queue.get(null);
+		waitUntil(count + " queued events", () -> events.size() == count);
 	}
 
 	private static RequestBody text(String body) {
@@ -322,11 +332,9 @@ public final class NetworkTest {
 		while (apps.size() < 5) {
 			apps.add(new AppRequest("/limits", null));
 		}
-		for (AppRequest each : apps) {
-			int before = timesServed("GET " + largestPath);
-			each.startFetch("c", new JSONObject().put("url", base + largestPath));
-			waitUntil("the fetch", () -> timesServed("GET " + largestPath) > before);
-			Thread.sleep(300); // for the response to be read
+		for (int i = 0; i < apps.size(); i++) {
+			apps.get(i).startFetch("c", new JSONObject().put("url", base + largestPath));
+			waitForQueuedEvents(i + 1);
 		}
 		List<JSONObject> events = new ArrayList<>();
 		while (events.size() < apps.size()) {
@@ -395,8 +403,7 @@ public final class NetworkTest {
 		// a response that nobody has polled yet is not lost with the request
 		AppRequest cancelledLater = new AppRequest("/cancelled-later", "x");
 		cancelledLater.startFetch("a", new JSONObject());
-		waitUntil("the fetch", () -> timesServed("POST /cancelled-later x") == 1);
-		Thread.sleep(200); // for the response to be read
+		waitForQueuedEvents(1);
 		cancelledLater.call.cancel();
 		check(nextEvent().has("body"), "the response");
 		Network.abort(cancelledLater.params());
@@ -458,7 +465,7 @@ public final class NetworkTest {
 		Network.enable(new JSONObject().put("routes", new JSONArray()));
 	}
 
-	public static void main(String[] args) throws Exception {
+	private static void runAll() throws Exception {
 		startServer();
 		enable();
 		testFetchReturnsTheResponseAndKeepsTheRequestPaused();
@@ -470,6 +477,16 @@ public final class NetworkTest {
 		testBodyThatCanOnlyBeSentOnce();
 		testInterceptionEndsAfterAFetch();
 		testPollerIsLostAfterAFetch();
+	}
+
+	/** Exits either way, because the threads of the server would keep the process alive. */
+	public static void main(String[] args) {
+		try {
+			runAll();
+		} catch (Throwable e) {
+			e.printStackTrace();
+			System.exit(1);
+		}
 		System.out.println("all tests passed");
 		System.exit(0);
 	}

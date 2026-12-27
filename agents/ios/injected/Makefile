@@ -34,5 +34,5 @@ test-glob:
 	/tmp/mobilecli-network-glob-test
 
 test-network:
-	clang -fobjc-arc -framework Foundation -o /tmp/mobilecli-network-test network.m network_glob.m test/network.m
+	clang -fobjc-arc -Wno-nullability-completeness -framework Foundation -o /tmp/mobilecli-network-test network_glob.m test/network.m
 	/tmp/mobilecli-network-test
