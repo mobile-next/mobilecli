@@ -242,7 +242,7 @@ make coverage-html
 
 ```
 devicekit/
-  DeviceKit/                    # Host app (SwiftUI, triggers broadcast picker)
+  DeviceKit/                    # Host app (SwiftUI)
   DeviceKitTests/               # XCUITest runner (automation server)
     JSONRPC/                    #   JSON-RPC protocol + method handlers
     Streamer/                   #   MJPEG HTTP streaming
