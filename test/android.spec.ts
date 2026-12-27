@@ -4,7 +4,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
 import type {Device, InstalledApp, Point, UIElement, UIDumpResponse, ForegroundAppResponse} from './types';
-import {adb, adbSerialOf, adbShell, isDeviceAwake, wakeDeviceAndDismissKeyguard, withSlowNetwork} from './adb';
+import {adb, adbSerialOf, adbShell, avdNameOf, isDeviceAwake, runningEmulatorSerials, wakeDeviceAndDismissKeyguard, withSlowNetwork} from './adb';
 import {coverageEnv} from './coverage';
 import {describeFsEdgeCases, type FsCommands} from './fs-edge-cases';
 import {eventually} from './poll';
@@ -971,11 +971,16 @@ test.describe('Android emulator discovery', () => {
 	test('lists every running emulator once, by its avd name', ({deviceType}) => {
 		test.skip(deviceType !== 'emulator', 'only an emulator has an avd');
 
-		const devices: Device[] = mobilecli(['devices', '--platform', 'android', '--type', 'emulator', '--include-offline']).devices;
-		const running = devices.filter(device => device.state === 'online');
-		test.skip(running.length === 0, 'No running Android emulator found');
+		// what adb sees, so an emulator that discovery leaves out fails the test
+		const serials = runningEmulatorSerials();
+		test.skip(serials.length === 0, 'No running Android emulator found');
+		const expected = serials.map(avdNameOf).sort();
 
-		expect(running.map(device => device.id)).not.toContainEqual(expect.stringMatching(/^emulator-\d+$/));
+		const devices: Device[] = mobilecli(['devices', '--platform', 'android', '--type', 'emulator', '--include-offline']).devices;
+		const running = devices.filter(device => device.state === 'online').map(device => device.id).sort();
+
+		expect(running).not.toContainEqual(expect.stringMatching(/^emulator-\d+$/));
+		expect(running).toEqual(expected);
 		const ids = devices.map(device => device.id);
 		expect(new Set(ids).size).toBe(ids.length);
 	});
