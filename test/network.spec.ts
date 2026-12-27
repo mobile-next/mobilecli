@@ -369,9 +369,9 @@ async function enableNetwork(rpc: RpcClient, deviceId: string): Promise<ApiSessi
 }
 
 // taps the button until its request is paused, and leaves the event for the next poll.
-// attaching pauses the app, and a tap right after that is sometimes dropped by ios. only
-// a tap that changed nothing on screen is repeated: a new result there means the request
-// ran without being intercepted.
+// attaching pauses the app, and a tap right after that is sometimes dropped by ios. the
+// playground shows "pending" as soon as it sends a request, so only a tap that left the
+// result as it was is repeated. any other result means the request was not intercepted.
 async function tapForRequest(deviceId: string, button: string, session: ApiSession): Promise<void> {
 	const before = readNetworkResult(deviceId);
 	for (let attempt = 0; attempt < 3; attempt++) {
@@ -502,6 +502,8 @@ for (const platform of ['android', 'ios'] as const) {
 			});
 
 			test('fulfill answers the first request after enable, once', async () => {
+				// with no earlier result on screen, a request that was missed cannot look like a dropped tap
+				runMobilecli(['apps', 'terminate', PLAYGROUND_PACKAGE, '--device', deviceOrSkip()]);
 				await withSession(buttons.get, async (id, session) => {
 					await tapForRequest(id, buttons.get, session);
 					const event = await session.nextRequest();
