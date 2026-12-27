@@ -79,7 +79,6 @@ type IOSDevice struct {
 	flutterCandidate            flutterCandidate // Info.plist verdict for the last foreground process
 	tunnelManager               *ios.TunnelManager
 	deviceKitClient             *devicekit.DeviceKitClient
-	mjpegClient                 *mjpeg.DeviceKitMjpegClient
 	deviceKitCancel             context.CancelFunc
 	portForwarderDeviceKitAgent *ios.PortForwarder
 	portForwarderMjpeg          *ios.PortForwarder
@@ -288,7 +287,7 @@ func ListIOSDevices() ([]*IOSDevice, error) {
 }
 
 func (d *IOSDevice) TakeScreenshot(opts ScreenshotOptions) ([]byte, error) {
-	data, err := d.deviceKitClient.TakeScreenshot()
+	data, err := d.agent().TakeScreenshot()
 	if err != nil {
 		return nil, err
 	}
@@ -327,32 +326,32 @@ func (d *IOSDevice) Shutdown() error {
 }
 
 func (d *IOSDevice) Tap(x, y int) error {
-	return d.deviceKitClient.Tap(x, y)
+	return d.agent().Tap(x, y)
 }
 
 func (d *IOSDevice) LongPress(x, y, duration int) error {
-	return d.deviceKitClient.LongPress(x, y, duration)
+	return d.agent().LongPress(x, y, duration)
 }
 
 // SetPickerValue turns the picker wheel at x,y to value
 func (d *IOSDevice) SetPickerValue(x, y int, value string) error {
-	return d.deviceKitClient.SetPickerValue(x, y, value)
+	return d.agent().SetPickerValue(x, y, value)
 }
 
 func (d *IOSDevice) Swipe(x1, y1, x2, y2, duration int) error {
-	return d.deviceKitClient.Swipe(x1, y1, x2, y2, duration)
+	return d.agent().Swipe(x1, y1, x2, y2, duration)
 }
 
 func (d *IOSDevice) GetClipboard() (string, error) {
-	return d.deviceKitClient.GetClipboard()
+	return d.agent().GetClipboard()
 }
 
 func (d *IOSDevice) SetClipboard(text string) error {
-	return d.deviceKitClient.SetClipboard(text)
+	return d.agent().SetClipboard(text)
 }
 
 func (d *IOSDevice) Gesture(actions []devicekit.TapAction) error {
-	return d.deviceKitClient.Gesture(actions)
+	return d.agent().Gesture(actions)
 }
 
 type Tunnel struct {
@@ -641,7 +640,7 @@ func (d *IOSDevice) StartAgent(config StartAgentConfig) error {
 	// 6. we need to wait for the agent to be ready ✅
 	// 7. just in case, click HOME button ✅
 
-	if _, err := d.deviceKitClient.GetStatus(); err == nil {
+	if _, err := d.agent().GetStatus(); err == nil {
 		return nil
 	}
 	utils.Verbose("DeviceKit agent is not running, starting it")
@@ -665,7 +664,7 @@ func (d *IOSDevice) StartAgent(config StartAgentConfig) error {
 	}
 
 	// check if the agent is already running, now that we have a port forwarder set up
-	status, err := d.deviceKitClient.GetStatus()
+	status, err := d.agent().GetStatus()
 	utils.Verbose("DeviceKit agent status %s", status)
 	if err == nil {
 		utils.Verbose("DeviceKit agent is already running")
@@ -751,7 +750,7 @@ func (d *IOSDevice) launchAgent(agentBundleId string, config StartAgentConfig) e
 
 	config.reportProgress("Waiting for agent to start")
 
-	err = d.deviceKitClient.WaitForAgent()
+	err = d.agent().WaitForAgent()
 	if err != nil {
 		return fmt.Errorf("failed to wait for agent: %w", err)
 	}
@@ -762,7 +761,8 @@ func (d *IOSDevice) launchAgent(agentBundleId string, config StartAgentConfig) e
 
 // backgroundAgent presses HOME when the freshly launched agent is in the foreground.
 func (d *IOSDevice) backgroundAgent(agentBundleId string) {
-	activeApp, err := d.deviceKitClient.GetActiveAppInfo()
+	agent := d.agent()
+	activeApp, err := agent.GetActiveAppInfo()
 	if err != nil {
 		return
 	}
@@ -770,7 +770,7 @@ func (d *IOSDevice) backgroundAgent(agentBundleId string) {
 
 	if activeApp.BundleID == agentBundleId {
 		utils.Verbose("agent is active, pressing HOME to background it")
-		if err := d.deviceKitClient.PressButton("HOME"); err != nil {
+		if err := agent.PressButton("HOME"); err != nil {
 			utils.Verbose("failed to press HOME: %v", err)
 		}
 		time.Sleep(1 * time.Second)
@@ -838,11 +838,11 @@ func (d *IOSDevice) LaunchTestRunner(bundleID, testRunnerBundleID, xctestConfig 
 }
 
 func (d *IOSDevice) PressButton(key string) error {
-	return d.deviceKitClient.PressButton(key)
+	return d.agent().PressButton(key)
 }
 
 func (d *IOSDevice) IsKeyboardVisible() (bool, error) {
-	return d.deviceKitClient.IsKeyboardVisible()
+	return d.agent().IsKeyboardVisible()
 }
 
 // HideKeyboard dismisses the keyboard through the agent mapped into the
@@ -1065,11 +1065,11 @@ func (d *IOSDevice) terminateAppOverUsbmux(bundleID string) error {
 }
 
 func (d *IOSDevice) SendKeys(text string) error {
-	return d.deviceKitClient.SendKeys(text)
+	return d.agent().SendKeys(text)
 }
 
 func (d *IOSDevice) PressKeys(combos []KeyCombo) error {
-	return d.deviceKitClient.PressKeys(toDeviceKitKeyCombos(combos))
+	return d.agent().PressKeys(toDeviceKitKeyCombos(combos))
 }
 
 // Fill presses the HID clear key, which empties the focused field in one event, then types
@@ -1084,7 +1084,7 @@ func (d *IOSDevice) Fill(text string) error {
 }
 
 func (d *IOSDevice) OpenURL(url string) error {
-	return d.deviceKitClient.OpenURL(url)
+	return d.agent().OpenURL(url)
 }
 
 func (d *IOSDevice) ListApps(onlyLaunchable bool) ([]InstalledAppInfo, error) {
@@ -1140,7 +1140,7 @@ func installedAppFromProxy(app installationproxy.AppInfo) InstalledAppInfo {
 }
 
 func (d *IOSDevice) GetForegroundApp() (*ForegroundAppInfo, error) {
-	return deviceKitForegroundApp(d.deviceKitClient, d.ListApps)
+	return deviceKitForegroundApp(d.agent(), d.ListApps)
 }
 
 func (d *IOSDevice) Info() (*FullDeviceInfo, error) {
@@ -1349,16 +1349,14 @@ func (d *IOSDevice) StartScreenCapture(config ScreenCaptureConfig) error {
 	}
 
 	// mjpeg is served on the same port as the agent HTTP server at /mjpeg
-	d.mu.Lock()
-	mjpegURL := buildMjpegURL(d.deviceKitClient.BaseURL(), config.FPS, config.Scale)
-	d.mjpegClient = mjpeg.NewDeviceKitMjpegClient(mjpegURL)
-	d.mu.Unlock()
+	mjpegURL := buildMjpegURL(d.agent().BaseURL(), config.FPS, config.Scale)
+	mjpegClient := mjpeg.NewDeviceKitMjpegClient(mjpegURL)
 
 	if config.OnProgress != nil {
 		config.OnProgress("Starting video stream")
 	}
 
-	return d.mjpegClient.StartScreenCapture(config.Format, config.OnData)
+	return mjpegClient.StartScreenCapture(config.Format, config.OnData)
 }
 
 func (d *IOSDevice) DumpSource(opts DumpOptions) ([]ScreenElement, error) {
@@ -1371,11 +1369,11 @@ func (d *IOSDevice) DumpSource(opts DumpOptions) ([]ScreenElement, error) {
 			return elements, nil
 		}
 	}
-	return d.deviceKitClient.GetSourceElements(devicekit.SourceOptions{StatusBar: opts.Full})
+	return d.agent().GetSourceElements(devicekit.SourceOptions{StatusBar: opts.Full})
 }
 
 func (d *IOSDevice) DumpSourceRaw(opts DumpOptions) (any, error) {
-	return d.deviceKitClient.GetSourceRaw(devicekit.SourceOptions{StatusBar: opts.Full})
+	return d.agent().GetSourceRaw(devicekit.SourceOptions{StatusBar: opts.Full})
 }
 
 func (d *IOSDevice) InstallApp(path string) error {
@@ -1455,37 +1453,37 @@ func (d *IOSDevice) UninstallApp(packageName string) (*InstalledAppInfo, error) 
 
 // GetOrientation gets the current device orientation
 func (d *IOSDevice) GetOrientation() (string, error) {
-	return d.deviceKitClient.GetOrientation()
+	return d.agent().GetOrientation()
 }
 
 // SetOrientation sets the device orientation
 func (d *IOSDevice) SetOrientation(orientation string) error {
-	return d.deviceKitClient.SetOrientation(orientation)
+	return d.agent().SetOrientation(orientation)
 }
 
 // SetAppearance switches the device between light and dark mode
 func (d *IOSDevice) SetAppearance(appearance string) error {
-	return d.deviceKitClient.SetAppearance(appearance)
+	return d.agent().SetAppearance(appearance)
 }
 
 // GetVoiceOver reports whether VoiceOver is running (iOS 27+)
 func (d *IOSDevice) GetVoiceOver() (bool, error) {
-	return d.deviceKitClient.GetVoiceOver()
+	return d.agent().GetVoiceOver()
 }
 
 // SetVoiceOver turns VoiceOver on or off (iOS 27+)
 func (d *IOSDevice) SetVoiceOver(enabled bool) error {
-	return d.deviceKitClient.SetVoiceOver(enabled)
+	return d.agent().SetVoiceOver(enabled)
 }
 
 // VoiceOverSpeech returns what VoiceOver speaks for the focused element
 func (d *IOSDevice) VoiceOverSpeech() (string, error) {
-	return d.deviceKitClient.VoiceOverSpeech()
+	return d.agent().VoiceOverSpeech()
 }
 
 // MoveVoiceOver moves the VoiceOver cursor and returns what it speaks
 func (d *IOSDevice) MoveVoiceOver(direction string) (string, error) {
-	return d.deviceKitClient.MoveVoiceOver(direction)
+	return d.agent().MoveVoiceOver(direction)
 }
 
 // DeviceKitInfo contains information about the started DeviceKit session
@@ -1499,7 +1497,7 @@ type DeviceKitInfo struct {
 // LLDB; on the devicekit app that attach succeeds, pauses the app, and takes
 // ~20s, longer than the whole picker timeout. the picker is never Flutter.
 func (d *IOSDevice) dumpBroadcastPickerElements() ([]ScreenElement, error) {
-	return d.deviceKitClient.GetSourceElements(devicekit.SourceOptions{})
+	return d.agent().GetSourceElements(devicekit.SourceOptions{})
 }
 
 // clickStartBroadcastButton polls for the "BroadcastUploadExtension" button, taps it,

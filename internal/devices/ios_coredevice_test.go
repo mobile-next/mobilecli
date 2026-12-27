@@ -249,6 +249,24 @@ func TestDevicekitXctestrun(t *testing.T) {
 	}
 }
 
+func TestDeviceKitReadDuringTunnelChange(t *testing.T) {
+	d := realIPhoneWithNoKeyboardShowing(t)
+	next := deviceKitReportingNoKeyboard(t)
+	done := make(chan struct{})
+	go func() {
+		// Mirror useDeviceKitAt without binding a fixed port on the test host.
+		d.mu.Lock()
+		d.deviceKitClient = next
+		d.mu.Unlock()
+		close(done)
+	}()
+	visible, err := d.IsKeyboardVisible()
+	<-done
+	if err != nil || visible {
+		t.Fatalf("keyboard visible = %v, error = %v", visible, err)
+	}
+}
+
 func TestDeviceKitURLBracketsIPv6(t *testing.T) {
 	if got := deviceKitURL("fd00:1111:2222::1"); got != "http://[fd00:1111:2222::1]:12004" {
 		t.Fatalf("got %q", got)

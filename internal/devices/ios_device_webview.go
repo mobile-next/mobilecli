@@ -27,7 +27,7 @@ func (d *IOSDevice) safariInForeground() (safariWebViews, bool) {
 		utils.Verbose("could not start the device agent to look up the foreground app: %v", err)
 		return safariWebViews{}, false
 	}
-	activeApp, err := d.deviceKitClient.GetActiveAppInfo()
+	activeApp, err := d.agent().GetActiveAppInfo()
 	if err != nil {
 		utils.Verbose("could not look up the foreground app: %v", err)
 		return safariWebViews{}, false

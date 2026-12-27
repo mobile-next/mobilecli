@@ -94,6 +94,10 @@ func getRemoteControllableDevices() []devices.ControllableDevice {
 // DeviceCache provides a simple cache for devices to avoid repeated lookups
 var deviceCache = make(map[string]devices.ControllableDevice)
 
+// A replacement must not reuse a runner its previous owner is still stopping.
+// mu protects this map, but cleanup and waiting happen outside the lock.
+var deviceCleanups = make(map[string]chan struct{})
+
 // shutdownHook holds the shutdown hook for resource cleanup tracking.
 // It is set once at application startup via SetShutdownHook and used by commands
 // to register cleanup functions for graceful shutdown.
@@ -199,26 +203,36 @@ func cachedDevice(deviceID string) (device devices.ControllableDevice, invalidat
 	mu.RLock()
 	device = deviceCache[deviceID]
 	recording := nativeRecorders[deviceID] != nil
+	cleaning := deviceCleanups[deviceID] != nil
 	mu.RUnlock()
 	if device == nil || recording {
-		return device, false
+		return device, cleaning
 	}
 	moved, ok := device.(interface {
 		TransportChanged() bool
 		Cleanup() error
 	})
-	if !ok || !moved.TransportChanged() {
+	if !ok {
 		return device, false
 	}
+	changed := moved.TransportChanged()
 	// Discovery runs outside the lock. A recording may have started or a
 	// concurrent lookup may have replaced this instance in the meantime.
 	mu.Lock()
-	if current := deviceCache[deviceID]; current != device || nativeRecorders[deviceID] != nil {
+	if current := deviceCache[deviceID]; !changed || current != device || nativeRecorders[deviceID] != nil {
 		mu.Unlock()
 		return current, current == nil
 	}
 	delete(deviceCache, deviceID)
+	done := make(chan struct{})
+	deviceCleanups[deviceID] = done
 	mu.Unlock()
+	defer func() {
+		mu.Lock()
+		delete(deviceCleanups, deviceID)
+		close(done)
+		mu.Unlock()
+	}()
 	utils.Verbose("device %s changed transport, reconnecting", deviceID)
 	if err := moved.Cleanup(); err != nil {
 		utils.Verbose("cleanup of %s before reconnecting: %v", deviceID, err)
@@ -231,12 +245,19 @@ func cachedDevice(deviceID string) (device devices.ControllableDevice, invalidat
 // the same instance: a device guards its on-device state with its own mutexes,
 // and those protect nothing if each request holds a different copy.
 func cacheDevice(d devices.ControllableDevice) devices.ControllableDevice {
+	id := d.ID()
 	mu.Lock()
 	defer mu.Unlock()
-	if cached, exists := deviceCache[d.ID()]; exists {
+	for deviceCleanups[id] != nil {
+		done := deviceCleanups[id]
+		mu.Unlock()
+		<-done
+		mu.Lock()
+	}
+	if cached, exists := deviceCache[id]; exists {
 		return cached
 	}
-	deviceCache[d.ID()] = d
+	deviceCache[id] = d
 	return d
 }
 
