@@ -27,8 +27,18 @@ struct OrientationGeometry {
         guard size.width > 0, size.height > 0 else {
             return nil
         }
-        cachedPanelSize = size
+        // iPadOS 15 in landscape answers with a square, which would be wrong after turning back
+        if size.width != size.height {
+            cachedPanelSize = size
+        }
         return size
+    }
+
+    static func springboardSize() -> CGSize {
+        if !isMultiDisplay(), let size = panelSize() {
+            return size
+        }
+        return XCUIApplication(bundleIdentifier: springboardBundleId).frame.size
     }
 
     static func current() -> OrientationGeometry {
@@ -115,7 +125,7 @@ struct OrientationGeometry {
             return nil
         }
 
-        let size = springboardSize ?? XCUIApplication(bundleIdentifier: springboardBundleId).frame.size
+        let size = springboardSize ?? Self.springboardSize()
         guard size.width > 0, size.height > 0 else {
             return nil
         }
