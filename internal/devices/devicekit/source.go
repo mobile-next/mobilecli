@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/mobile-next/mobilecli/internal/types"
 	"github.com/mobile-next/mobilecli/internal/utils"
@@ -62,10 +63,11 @@ var alwaysIncludedSourceTypes = []string{
 
 const elementTypeOther = "Other"
 
-// isScrollBar recognises a scroll bar by its shape, since iOS localizes its
-// label and its percentage ("50%", "%50", "٥٠٪").
+// isScrollBar recognises a scroll bar by its shape and a value without letters,
+// since iOS localizes its label and its percentage ("50%", "%50", "٥٠٪").
 func isScrollBar(source sourceTreeElement) bool {
-	if source.Value == nil || !strings.ContainsAny(*source.Value, "%٪") || len(source.Children) != 1 {
+	if source.Value == nil || !strings.ContainsAny(*source.Value, "%٪") ||
+		strings.ContainsFunc(*source.Value, unicode.IsLetter) || len(source.Children) != 1 {
 		return false
 	}
 

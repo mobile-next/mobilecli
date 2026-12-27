@@ -498,6 +498,18 @@ func TestFilterSourceElementsIncludesLabeledOtherWithAPercentage(t *testing.T) {
 	}
 }
 
+func TestFilterSourceElementsIncludesOtherWithAPercentageInASentence(t *testing.T) {
+	for _, value := range []string{"50% complete", "已完成 50%"} {
+		t.Run(value, func(t *testing.T) {
+			output := filterSourceElements(withValue(labeledOther("Upload", unlabeledOther()), value))
+
+			if len(output) != 1 || elementLabel(output[0]) != "Upload" {
+				t.Fatalf("expected the labeled Other, got %+v", output)
+			}
+		})
+	}
+}
+
 func boolPtr(b bool) *bool {
 	return &b
 }
