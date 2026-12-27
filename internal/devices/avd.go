@@ -63,12 +63,18 @@ func avdDirectory() (string, error) {
 
 // getAVDDetails retrieves AVD information by reading .ini files directly
 func getAVDDetails() (map[string]AVDInfo, error) {
-	avdMap := make(map[string]AVDInfo)
-
 	avdDir, err := avdDirectory()
 	if err != nil {
-		return avdMap, err
+		return make(map[string]AVDInfo), err
 	}
+
+	return readAVDDetails(avdDir)
+}
+
+// readAVDDetails reads the AVDs in avdDir, keyed by their AVD name: the name of their
+// .ini file, which the emulator is started with (-avd) and gives in ro.boot.qemu.avd_name.
+func readAVDDetails(avdDir string) (map[string]AVDInfo, error) {
+	avdMap := make(map[string]AVDInfo)
 
 	// Read the directory literally. A path such as "AVDs [1]" is not a glob.
 	matches, err := fs.Glob(os.DirFS(avdDir), "*.ini")
@@ -102,10 +108,9 @@ func getAVDDetails() (map[string]AVDInfo, error) {
 			continue
 		}
 
+		// Android Studio writes avd.ini.displayname and AvdId, avdmanager writes neither.
+		// Without a display name, the offline device is named after the AVD name.
 		displayName := configData.Section("").Key("avd.ini.displayname").String()
-		if displayName == "" {
-			continue
-		}
 
 		// extract API level from target (e.g., "android-31" -> "31")
 		target := configData.Section("").Key("target").String()
@@ -113,6 +118,9 @@ func getAVDDetails() (map[string]AVDInfo, error) {
 
 		// get AvdId for matching with online devices
 		avdId := configData.Section("").Key("AvdId").String()
+		if avdId == "" {
+			avdId = avdName
+		}
 
 		avdMap[avdName] = AVDInfo{
 			Name:     displayName,
@@ -135,9 +143,12 @@ func getOfflineAndroidEmulators(onlineDeviceIDs map[string]bool) ([]Controllable
 		return offlineDevices, err
 	}
 
-	if len(avdDetails) == 0 {
-		return offlineDevices, nil
-	}
+	return offlineAVDs(avdDetails, onlineDeviceIDs), nil
+}
+
+// offlineAVDs returns a device for every AVD in avdDetails that is not in onlineDeviceIDs
+func offlineAVDs(avdDetails map[string]AVDInfo, onlineDeviceIDs map[string]bool) []ControllableDevice {
+	var offlineDevices []ControllableDevice
 
 	// create offline device entries for AVDs that are not running
 	for avdName, info := range avdDetails {
@@ -169,5 +180,5 @@ func getOfflineAndroidEmulators(onlineDeviceIDs map[string]bool) ([]Controllable
 		}
 	}
 
-	return offlineDevices, nil
+	return offlineDevices
 }
