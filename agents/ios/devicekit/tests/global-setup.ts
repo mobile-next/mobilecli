@@ -19,7 +19,7 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function findBootedSimulatorUdid(): string {
+export function findBootedSimulatorUdid(): string {
   const override = process.env.DEVICEKIT_SIMULATOR_UDID;
   if (override) {
     return override;

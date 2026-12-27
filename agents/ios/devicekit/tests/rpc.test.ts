@@ -1,9 +1,14 @@
+import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdirSync } from "node:fs";
+import { machine } from "node:os";
+import { join } from "node:path";
 import {
   test,
   expect,
   request as playwrightRequest,
   type APIRequestContext,
 } from "@playwright/test";
+import { findBootedSimulatorUdid } from "./global-setup";
 import { EXIF_UPRIGHT, exifOrientationOf, sizeOf, type ImageSize } from "./image";
 
 const BASE_URL = "http://localhost:12004";
@@ -539,6 +544,11 @@ function elementsOfType(element: any, type: string): any[] {
   return own.concat(...children.map((child) => elementsOfType(child, type)));
 }
 
+function labelsIn(element: any): string[] {
+  const children = (element.children ?? []) as any[];
+  return [element.label, ...children.flatMap(labelsIn)].filter(Boolean);
+}
+
 // springboard reports its own elements on the panel's portrait axes, whatever
 // way the home screen is drawn
 test.describe("device.dump.ui on the home screen in landscape", () => {
@@ -585,6 +595,67 @@ test.describe("device.dump.ui on the home screen in landscape", () => {
     const [springboard] = elementsOfType(tree, "XCUIElementTypeApplication");
     expect(springboard, "no application in the ui tree").toBeDefined();
     expect(springboard.rect).toEqual({ x: 0, y: 0, ...screenSize });
+  });
+});
+
+// from iOS 26 the page is drawn by a process of its own, which outlives it
+test.describe("device.dump.ui with an SFSafariViewController page", () => {
+  const PAGE_APP_BUNDLE_ID = "com.mobilenext.safari-page";
+  const SETTINGS_BUNDLE_ID = "com.apple.Preferences";
+  const PAGE_LABELS = ["OK", "Address"];
+
+  const labelsOnScreen = async (request: APIRequestContext): Promise<string[]> =>
+    labelsIn(returnsResult(await rpc(request, "device.dump.ui")));
+
+  test.setTimeout(60_000);
+
+  test.beforeAll(({}, testInfo) => {
+    const app = testInfo.outputPath("SafariPage.app");
+    const source = join(__dirname, "safari-page-app");
+    mkdirSync(app, { recursive: true });
+    copyFileSync(join(source, "Info.plist"), join(app, "Info.plist"));
+    execFileSync("xcrun", [
+      "--sdk", "iphonesimulator", "swiftc", "-parse-as-library",
+      "-target", `${machine()}-apple-ios15.0-simulator`,
+      join(source, "App.swift"), "-o", join(app, "SafariPage"),
+    ]);
+    execFileSync("xcrun", ["simctl", "install", findBootedSimulatorUdid(), app]);
+  });
+
+  test.afterAll(() => {
+    execFileSync("xcrun", ["simctl", "uninstall", findBootedSimulatorUdid(), PAGE_APP_BUNDLE_ID]);
+  });
+
+  test.beforeEach(async ({ request }) => {
+    returnsResult(await rpc(request, "device.apps.launch", { bundleId: PAGE_APP_BUNDLE_ID }));
+    // the first page after a boot takes seconds to load
+    await expect
+      .poll(() => labelsOnScreen(request), { message: "the page is not in the ui tree", timeout: 30_000 })
+      .toEqual(expect.arrayContaining(PAGE_LABELS));
+  });
+
+  test.afterEach(async ({ request }) => {
+    returnsResult(await rpc(request, "device.io.button", { button: "home" }));
+  });
+
+  test("leaves the page out once another app is in front", async ({ request }) => {
+    returnsResult(await rpc(request, "device.apps.launch", { bundleId: SETTINGS_BUNDLE_ID }));
+
+    // leftovers of the page go away by themselves, so only the first tree of settings counts
+    let labels: string[] = [];
+    await expect.poll(async () => (labels = await labelsOnScreen(request))).toContain("General");
+    expect(labels.filter((label) => PAGE_LABELS.includes(label))).toEqual([]);
+  });
+
+  test("leaves the page out while the control center covers it", async ({ request }) => {
+    const x = returnsResult(await rpc(request, "device.info")).screenSize.width - 20;
+    returnsResult(await rpc(request, "device.io.swipe", { x1: x, y1: 0, x2: x, y2: 500, duration: 0.5 }));
+    await expect
+      .poll(async () => returnsResult(await rpc(request, "device.apps.foreground")).bundleId)
+      .toBe("com.apple.springboard");
+
+    const labels = await labelsOnScreen(request);
+    expect(labels.filter((label) => PAGE_LABELS.includes(label))).toEqual([]);
   });
 });
 

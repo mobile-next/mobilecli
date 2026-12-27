@@ -122,7 +122,8 @@ struct DumpUIMethodHandler: RPCMethodHandler {
         includeStatusBar: Bool
     ) throws -> AXElement {
         SystemPermissionManager.handleSystemPermissionAlertIfNeeded(foregroundApp: foregroundApp)
-        var appHierarchy = try getHierarchyWithFallback(foregroundApp)
+        var isPartial = false
+        var appHierarchy = try getHierarchyWithFallback(foregroundApp, isPartial: &isPartial)
 
         // springboard lives on the main display; an app on another display
         // (an unfolded foldable) has nothing to line up with it
@@ -150,7 +151,8 @@ struct DumpUIMethodHandler: RPCMethodHandler {
         }
 
         let safariWebViewHierarchy = logger.measure(message: "Fetch Safari WebView hierarchy") {
-            getSafariWebViewHierarchy()
+            // a partial tree can leave out a page that is on screen
+            isPartial || appHierarchy.hostsAnotherProcess() ? getSafariWebViewHierarchy(isPartial: isPartial) : nil
         }
 
         let appFrame = appHierarchy.frame
@@ -252,7 +254,7 @@ struct DumpUIMethodHandler: RPCMethodHandler {
     /// from a window element instead — a failure that is remembered for the application,
     /// since repeating an attempt that walks the whole hierarchy before failing is what
     /// makes a dump of a heavy screen slow.
-    private func getHierarchyWithFallback(_ element: XCUIElement) throws -> AXElement {
+    private func getHierarchyWithFallback(_ element: XCUIElement, isPartial: inout Bool) throws -> AXElement {
         logger.info("Starting getHierarchyWithFallback for element.")
 
         if let application = element as? XCUIApplication,
@@ -260,7 +262,7 @@ struct DumpUIMethodHandler: RPCMethodHandler {
             logger.info(
                 "Skipping the whole-application snapshot for \(application.bundleID): it failed for this process"
             )
-            return try recoveredHierarchy(element)
+            return try recoveredHierarchy(element, isPartial: &isPartial)
         }
 
         let startedAt = Date()
@@ -271,12 +273,13 @@ struct DumpUIMethodHandler: RPCMethodHandler {
             if hierarchy.depth() < snapshotMaxDepth {
                 return hierarchy
             }
+            isPartial = true
             logger.info("Hierarchy hit the depth limit of \(snapshotMaxDepth), snapshotting children one by one")
             let count = try directChildCount(of: element)
             var children: [AXElement] = []
             for i in 0..<count {
                 let element = element.descendants(matching: .other).element(boundBy: i).firstMatch
-                children.append(try getHierarchyWithFallback(element))
+                children.append(try getHierarchyWithFallback(element, isPartial: &isPartial))
             }
             hierarchy.children = children
             return hierarchy
@@ -291,21 +294,22 @@ struct DumpUIMethodHandler: RPCMethodHandler {
                 WholeAppSnapshotSupport.recordFailure(application)
             }
 
-            return try recoveredHierarchy(element)
+            return try recoveredHierarchy(element, isPartial: &isPartial)
         }
     }
 
     /// Builds the hierarchy without snapshotting `element` as a whole: it starts at the
     /// deepest single-child descendant that still has something below it, and collects the
     /// keyboard, alerts and custom windows that are rooted outside that subtree separately.
-    private func recoveredHierarchy(_ element: XCUIElement) throws -> AXElement {
+    private func recoveredHierarchy(_ element: XCUIElement, isPartial: inout Bool) throws -> AXElement {
+        isPartial = true
         AXClientSwizzler.overwriteDefaultParameters["maxDepth"] = snapshotMaxDepth
 
         let recoveryElement = try logger.measure(message: "Find recovery element") {
             try findRecoveryElement(element.children(matching: .any).firstMatch)
         }
         let hierarchy = try logger.measure(message: "Recovery element hierarchy") {
-            try getHierarchyWithFallback(recoveryElement)
+            try getHierarchyWithFallback(recoveryElement, isPartial: &isPartial)
         }
 
         guard let element = element as? XCUIApplication else {
@@ -384,13 +388,18 @@ struct DumpUIMethodHandler: RPCMethodHandler {
         return found.map(elementHierarchy(snapshot:))
     }
 
-    private func getSafariWebViewHierarchy() -> AXElement? {
+    private func getSafariWebViewHierarchy(isPartial: Bool) -> AXElement? {
         let systemVersion = ProcessInfo.processInfo.operatingSystemVersion
         guard systemVersion.majorVersion >= 26 else { return nil }
 
         let safariWebService = XCUIApplication(bundleIdentifier: "com.apple.SafariViewService")
-        let isRunning = safariWebService.state == .runningForeground || safariWebService.state == .runningBackground
-        guard isRunning else { return nil }
+        guard safariWebService.state == .runningForeground else { return nil }
+
+        if isPartial {
+            // only a complete tree shows that the user left the page; the state lags behind, and reading a page that was left can hang for minutes
+            _ = safariWebService.wait(for: .runningBackground, timeout: 1)
+            guard safariWebService.state == .runningForeground else { return nil }
+        }
 
         let webViewCount = safariWebService.webViews.count
         guard webViewCount > 0 else { return nil }
@@ -400,6 +409,8 @@ struct DumpUIMethodHandler: RPCMethodHandler {
         do {
             AXClientSwizzler.overwriteDefaultParameters["maxDepth"] = snapshotMaxDepth
             let safariHierarchy = try elementHierarchy(xcuiElement: safariWebService)
+            // the state can still say foreground just after the user left the page
+            guard safariWebService.state == .runningForeground else { return nil }
             logger.info("[Done] Safari WebView hierarchy fetched successfully")
             return safariHierarchy
         } catch {
