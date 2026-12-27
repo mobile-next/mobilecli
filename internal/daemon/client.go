@@ -24,6 +24,10 @@ const (
 	NoTimeout = 0
 )
 
+// controlTimeout bounds daemon.status and daemon.shutdown, which the daemon answers at
+// once. Every client start may ask for them, so a stuck daemon must not hold it up.
+var controlTimeout = 5 * time.Second
+
 // Call sends one request and returns the raw result. A daemon-side failure is
 // returned as *RPCError; a connection failure wraps ErrNotRunning.
 func Call(method string, params any) (json.RawMessage, error) {
@@ -135,7 +139,7 @@ func dial(socket string) (net.Conn, error) {
 
 // Status queries a running daemon.
 func Status() (*StatusResult, error) {
-	raw, err := Call(methodStatus, nil)
+	raw, err := CallWithTimeout(context.Background(), methodStatus, nil, controlTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +162,7 @@ func Shutdown() error {
 		pid = running.PID
 	}
 
-	if _, err := Call(methodShutdown, nil); err != nil {
+	if _, err := CallWithTimeout(context.Background(), methodShutdown, nil, controlTimeout); err != nil {
 		return err
 	}
 	if err := waitForSocketGone(paths.Socket, ShutdownGrace); err != nil {

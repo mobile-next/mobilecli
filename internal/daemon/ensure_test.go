@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"net"
 	"os"
 	"testing"
 	"time"
@@ -109,6 +110,30 @@ func TestEnsureRunningReplacesAnotherVersionThatThePidFileHides(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "v2", st.Version)
 	assert.False(t, utils.ProcessExists(old.PID), "old daemon should be gone")
+}
+
+func TestEnsureRunningDoesNotWaitForAStuckDaemon(t *testing.T) {
+	t.Setenv(HomeEnv, shortTempDir(t))
+	limit := controlTimeout
+	controlTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { controlTimeout = limit })
+	paths, err := Paths()
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(paths.Dir, 0o700))
+	// accepts connections, by way of the backlog, and never answers
+	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "unix", paths.Socket)
+	require.NoError(t, err)
+	defer func() { _ = listener.Close() }()
+
+	start := time.Now()
+	_, statusErr := Status()
+	shutdownErr := Shutdown()
+	err = EnsureRunning("v1", spawnArgs)
+
+	require.Error(t, statusErr)
+	require.Error(t, shutdownErr)
+	require.ErrorContains(t, err, "stop outdated daemon")
+	assert.Less(t, time.Since(start), 5*time.Second)
 }
 
 func TestEnsureRunningCleansStalePidFile(t *testing.T) {

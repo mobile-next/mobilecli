@@ -17,13 +17,14 @@ const (
 	startTimeout = 5 * time.Second
 	logTailBytes = 4096
 
-	// spawnLockStale is how old a spawn lock may be before it is treated as
-	// abandoned by a client that died mid-spawn. Replacing a daemon may take
-	// two ShutdownGrace (see Shutdown) and one startTimeout, and breaking the
-	// lock before that lets two clients spawn at once
-	spawnLockStale = 2*ShutdownGrace + 2*startTimeout
-	spawnLockPoll  = 20 * time.Millisecond
+	spawnLockPoll = 20 * time.Millisecond
 )
+
+// spawnLockStale is how old a spawn lock may be before it is treated as
+// abandoned by a client that died mid-spawn. Replacing a daemon may take three
+// controlTimeout, two ShutdownGrace (see Shutdown) and one startTimeout, and
+// breaking the lock before that lets two clients spawn at once
+var spawnLockStale = 3*controlTimeout + 2*ShutdownGrace + 2*startTimeout
 
 // EnsureRunning makes sure a daemon of exactly `version` is listening. It
 // cleans up stale files, replaces a daemon of a different version, and spawns
