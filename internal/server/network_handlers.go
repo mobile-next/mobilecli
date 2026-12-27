@@ -29,12 +29,28 @@ func pollNetwork(ctx context.Context, params json.RawMessage) (any, error) {
 	return resultOf(commands.NetworkPollCommand(ctx, req))
 }
 
-func handleNetworkAnswer(params json.RawMessage) (any, error) {
-	req, err := unmarshal[commands.NetworkAnswerRequest](params)
+func handleNetworkFulfill(params json.RawMessage) (any, error) {
+	req, err := unmarshal[commands.NetworkSessionFulfillRequest](params)
 	if err != nil {
 		return nil, err
 	}
-	return voidOf(commands.NetworkAnswerCommand(req))
+	return voidOf(commands.NetworkSessionFulfillCommand(req))
+}
+
+func handleNetworkContinue(params json.RawMessage) (any, error) {
+	req, err := unmarshal[commands.NetworkSessionContinueRequest](params)
+	if err != nil {
+		return nil, err
+	}
+	return voidOf(commands.NetworkSessionContinueCommand(req))
+}
+
+func handleNetworkAbort(params json.RawMessage) (any, error) {
+	req, err := unmarshal[commands.NetworkSessionAbortRequest](params)
+	if err != nil {
+		return nil, err
+	}
+	return voidOf(commands.NetworkSessionAbortCommand(req))
 }
 
 func handleNetworkDisable(params json.RawMessage) (any, error) {

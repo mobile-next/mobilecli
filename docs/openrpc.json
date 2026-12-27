@@ -2352,7 +2352,7 @@
     {
       "name": "device.network.enable",
       "summary": "Start intercepting an app's network requests",
-      "description": "Attaches to a debuggable app and pauses its HTTP requests until each is answered with device.network.answer. Returns once interception is on. The session stays with this app when a permission dialog covers it, and closes when nobody polls it for 60 seconds. Only one listener can run per device, this one or `mobilecli network listen`. Attaching can take well over 10 seconds on iOS.",
+      "description": "Attaches to a debuggable app and pauses its HTTP requests until each is answered with device.network.fulfill, device.network.continue or device.network.abort. Returns once interception is on. The session stays with this app when a permission dialog covers it, and closes when nobody polls it for 60 seconds. Only one listener can run per device, this one or `mobilecli network listen`. Attaching can take well over 10 seconds on iOS.",
       "params": [
         {
           "name": "deviceId",
@@ -2479,9 +2479,9 @@
       }
     },
     {
-      "name": "device.network.answer",
-      "summary": "Answer a paused network request",
-      "description": "Decides what happens to one paused request. Repeating an answer returns the outcome of the first one, for the last 10,000 requests of the session. The encoded answer can be at most 1 MiB, larger ones are refused and the request stays paused.",
+      "name": "device.network.fulfill",
+      "summary": "Fulfill a paused network request",
+      "description": "Answers a paused request with a response you supply. The request never reaches the server. Repeating the call returns the outcome of the first one, for the last 10,000 requests of the session, and a different answer to the same request is refused. The encoded answer can be at most 1 MiB, larger ones are refused and the request stays paused.",
       "params": [
         {
           "name": "deviceId",
@@ -2508,21 +2508,8 @@
           }
         },
         {
-          "name": "action",
-          "description": "`fulfill` returns a response without reaching the server, `continue` sends the request, `abort` fails it",
-          "required": true,
-          "schema": {
-            "type": "string",
-            "enum": [
-              "fulfill",
-              "continue",
-              "abort"
-            ]
-          }
-        },
-        {
           "name": "status",
-          "description": "fulfill: HTTP status code",
+          "description": "HTTP status code",
           "required": false,
           "schema": {
             "type": "integer",
@@ -2533,7 +2520,7 @@
         },
         {
           "name": "headers",
-          "description": "fulfill: response headers. continue: request headers to add or replace",
+          "description": "Response headers",
           "required": false,
           "schema": {
             "type": "object",
@@ -2544,15 +2531,53 @@
         },
         {
           "name": "body",
-          "description": "fulfill: response body. continue: replaces the request body. Base64, an empty string is an empty body",
+          "description": "Response body, base64-encoded. An empty string is an empty body",
           "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "success",
+        "description": "Operation result",
+        "schema": {
+          "$ref": "#/components/schemas/SuccessResult"
+        }
+      }
+    },
+    {
+      "name": "device.network.continue",
+      "summary": "Continue a paused network request",
+      "description": "Lets a paused request go to the real server, with optional overrides. Repeating the call returns the outcome of the first one, for the last 10,000 requests of the session, and a different answer to the same request is refused. The encoded answer can be at most 1 MiB, larger ones are refused and the request stays paused.",
+      "params": [
+        {
+          "name": "deviceId",
+          "description": "ID of the target device",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "sessionId",
+          "description": "Session ID from device.network.enable",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "requestId",
+          "description": "requestId of the paused request",
+          "required": true,
           "schema": {
             "type": "string"
           }
         },
         {
           "name": "url",
-          "description": "continue: replaces the URL",
+          "description": "Replaces the URL",
           "required": false,
           "schema": {
             "type": "string"
@@ -2560,15 +2585,72 @@
         },
         {
           "name": "method",
-          "description": "continue: replaces the HTTP method",
+          "description": "Replaces the HTTP method",
           "required": false,
           "schema": {
             "type": "string"
           }
         },
         {
+          "name": "headers",
+          "description": "Request headers to add or replace. The others are kept",
+          "required": false,
+          "schema": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "name": "body",
+          "description": "Replaces the request body, base64-encoded. An empty string is an empty body",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "success",
+        "description": "Operation result",
+        "schema": {
+          "$ref": "#/components/schemas/SuccessResult"
+        }
+      }
+    },
+    {
+      "name": "device.network.abort",
+      "summary": "Abort a paused network request",
+      "description": "Makes a paused request fail in the app as a network error. Repeating the call returns the outcome of the first one, for the last 10,000 requests of the session, and a different answer to the same request is refused.",
+      "params": [
+        {
+          "name": "deviceId",
+          "description": "ID of the target device",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "sessionId",
+          "description": "Session ID from device.network.enable",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "requestId",
+          "description": "requestId of the paused request",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
           "name": "errorCode",
-          "description": "abort: kind of failure, such as `timedout` or `connectionrefused`",
+          "description": "Kind of failure, such as `timedout` or `connectionrefused`",
           "required": false,
           "schema": {
             "type": "string"
@@ -2867,7 +2949,7 @@
           },
           "requestId": {
             "type": "string",
-            "description": "Pass to device.network.answer. Unique while the app process lives"
+            "description": "Pass to device.network.fulfill, continue or abort. Unique while the app process lives"
           },
           "method": {
             "type": "string",

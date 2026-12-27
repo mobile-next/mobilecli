@@ -45,9 +45,11 @@ JSON-RPC API for mobile device automation and control
 - [device.location.clear](#devicelocationclear)
 - [device.location.set](#devicelocationset)
 - [device.logs](#devicelogs)
-- [device.network.answer](#devicenetworkanswer)
+- [device.network.abort](#devicenetworkabort)
+- [device.network.continue](#devicenetworkcontinue)
 - [device.network.disable](#devicenetworkdisable)
 - [device.network.enable](#devicenetworkenable)
+- [device.network.fulfill](#devicenetworkfulfill)
 - [device.network.poll](#devicenetworkpoll)
 - [device.reboot](#devicereboot)
 - [device.screencapture](#devicescreencapture)
@@ -1474,11 +1476,11 @@ Log streaming session. Connect to sessionUrl to receive application/x-ndjson, on
 ```
 
 
-### device.network.answer
+### device.network.abort
 
-**Answer a paused network request**
+**Abort a paused network request**
 
-Decides what happens to one paused request. Repeating an answer returns the outcome of the first one, for the last 10,000 requests of the session. The encoded answer can be at most 1 MiB, larger ones are refused and the request stays paused.
+Makes a paused request fail in the app as a network error. Repeating the call returns the outcome of the first one, for the last 10,000 requests of the session, and a different answer to the same request is refused.
 
 #### Parameters
 
@@ -1487,13 +1489,7 @@ Decides what happens to one paused request. Repeating an answer returns the outc
 | `deviceId` | `string` | ✓ | ID of the target device |
 | `sessionId` | `string` | ✓ | Session ID from device.network.enable |
 | `requestId` | `string` | ✓ | requestId of the paused request |
-| `action` | enum: `fulfill, continue, abort` | ✓ | `fulfill` returns a response without reaching the server, `continue` sends the request, `abort` fails it |
-| `status` | `integer` |  | fulfill: HTTP status code |
-| `headers` | `object` |  | fulfill: response headers. continue: request headers to add or replace |
-| `body` | `string` |  | fulfill: response body. continue: replaces the request body. Base64, an empty string is an empty body |
-| `url` | `string` |  | continue: replaces the URL |
-| `method` | `string` |  | continue: replaces the HTTP method |
-| `errorCode` | `string` |  | abort: kind of failure, such as `timedout` or `connectionrefused` |
+| `errorCode` | `string` |  | Kind of failure, such as `timedout` or `connectionrefused` |
 
 #### Response
 
@@ -1506,18 +1502,56 @@ Operation result
 ```json
 {
   "jsonrpc": "2.0",
-  "method": "device.network.answer",
+  "method": "device.network.abort",
   "params": {
     "deviceId": "string",
     "sessionId": "string",
     "requestId": "string",
-    "action": "fulfill",
-    "status": 200,
-    "headers": {},
-    "body": "string",
+    "errorCode": "string"
+  },
+  "id": 1
+}
+```
+
+
+### device.network.continue
+
+**Continue a paused network request**
+
+Lets a paused request go to the real server, with optional overrides. Repeating the call returns the outcome of the first one, for the last 10,000 requests of the session, and a different answer to the same request is refused. The encoded answer can be at most 1 MiB, larger ones are refused and the request stays paused.
+
+#### Parameters
+
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| `deviceId` | `string` | ✓ | ID of the target device |
+| `sessionId` | `string` | ✓ | Session ID from device.network.enable |
+| `requestId` | `string` | ✓ | requestId of the paused request |
+| `url` | `string` |  | Replaces the URL |
+| `method` | `string` |  | Replaces the HTTP method |
+| `headers` | `object` |  | Request headers to add or replace. The others are kept |
+| `body` | `string` |  | Replaces the request body, base64-encoded. An empty string is an empty body |
+
+#### Response
+
+**Type:** [`SuccessResult`](#successresult)
+
+Operation result
+
+#### Example Request
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "device.network.continue",
+  "params": {
+    "deviceId": "string",
+    "sessionId": "string",
+    "requestId": "string",
     "url": "string",
     "method": "string",
-    "errorCode": "string"
+    "headers": {},
+    "body": "string"
   },
   "id": 1
 }
@@ -1562,7 +1596,7 @@ Operation result
 
 **Start intercepting an app's network requests**
 
-Attaches to a debuggable app and pauses its HTTP requests until each is answered with device.network.answer. Returns once interception is on. The session stays with this app when a permission dialog covers it, and closes when nobody polls it for 60 seconds. Only one listener can run per device, this one or `mobilecli network listen`. Attaching can take well over 10 seconds on iOS.
+Attaches to a debuggable app and pauses its HTTP requests until each is answered with device.network.fulfill, device.network.continue or device.network.abort. Returns once interception is on. The session stays with this app when a permission dialog covers it, and closes when nobody polls it for 60 seconds. Only one listener can run per device, this one or `mobilecli network listen`. Attaching can take well over 10 seconds on iOS.
 
 #### Parameters
 
@@ -1593,6 +1627,48 @@ The new session
         "method": "string"
       }
     ]
+  },
+  "id": 1
+}
+```
+
+
+### device.network.fulfill
+
+**Fulfill a paused network request**
+
+Answers a paused request with a response you supply. The request never reaches the server. Repeating the call returns the outcome of the first one, for the last 10,000 requests of the session, and a different answer to the same request is refused. The encoded answer can be at most 1 MiB, larger ones are refused and the request stays paused.
+
+#### Parameters
+
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| `deviceId` | `string` | ✓ | ID of the target device |
+| `sessionId` | `string` | ✓ | Session ID from device.network.enable |
+| `requestId` | `string` | ✓ | requestId of the paused request |
+| `status` | `integer` |  | HTTP status code |
+| `headers` | `object` |  | Response headers |
+| `body` | `string` |  | Response body, base64-encoded. An empty string is an empty body |
+
+#### Response
+
+**Type:** [`SuccessResult`](#successresult)
+
+Operation result
+
+#### Example Request
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "device.network.fulfill",
+  "params": {
+    "deviceId": "string",
+    "sessionId": "string",
+    "requestId": "string",
+    "status": 200,
+    "headers": {},
+    "body": "string"
   },
   "id": 1
 }
@@ -2513,7 +2589,7 @@ An HTTP request an app is waiting on
 | Property | Type | Required | Description |
 |----------|------|----------|-------------|
 | `type` | `string` | ✓ | Always `paused` for now |
-| `requestId` | `string` | ✓ | Pass to device.network.answer. Unique while the app process lives |
+| `requestId` | `string` | ✓ | Pass to device.network.fulfill, continue or abort. Unique while the app process lives |
 | `method` | `string` | ✓ | HTTP method |
 | `url` | `string` | ✓ | Full URL |
 | `headers` | `object` | ✓ | Request headers |

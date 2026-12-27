@@ -326,7 +326,9 @@ test.describe('rpc method validation', () => {
 		{name: 'device.webview.goto without url', method: 'device.webview.goto', params: {id: 'x'}, mentions: 'url'},
 		{name: 'device.network.enable without bundleId', method: 'device.network.enable', params: {}, mentions: 'bundleId'},
 		{name: 'device.network.poll without sessionId', method: 'device.network.poll', params: {}, mentions: 'sessionId'},
-		{name: 'device.network.answer without sessionId', method: 'device.network.answer', params: {}, mentions: 'sessionId'},
+		{name: 'device.network.fulfill without sessionId', method: 'device.network.fulfill', params: {}, mentions: 'sessionId'},
+		{name: 'device.network.continue without sessionId', method: 'device.network.continue', params: {}, mentions: 'sessionId'},
+		{name: 'device.network.abort without sessionId', method: 'device.network.abort', params: {}, mentions: 'sessionId'},
 		{name: 'device.network.disable without sessionId', method: 'device.network.disable', params: {}, mentions: 'sessionId'},
 	];
 
@@ -341,8 +343,10 @@ test.describe('rpc method validation', () => {
 		const session = {deviceId: UNKNOWN_DEVICE_ID, sessionId: 'gone'};
 		const poll = await rpcExpectError('device.network.poll', session);
 		expect(poll.data).toBe('network session not found: gone');
-		const answer = await rpcExpectError('device.network.answer', {...session, requestId: '1', action: 'abort'});
-		expect(answer.data).toBe('network session not found: gone');
+		for (const method of ['fulfill', 'continue', 'abort']) {
+			const error = await rpcExpectError(`device.network.${method}`, {...session, requestId: '1'});
+			expect(error.data).toBe('network session not found: gone');
+		}
 		expect(await rpcExpectResult('device.network.disable', session)).toEqual({status: 'ok'});
 	});
 

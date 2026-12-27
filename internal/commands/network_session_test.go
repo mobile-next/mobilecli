@@ -170,9 +170,34 @@ func (n *networkTest) pollFor(cursor int64, count int) *NetworkPollResponse {
 	return page
 }
 
-func (n *networkTest) answer(req NetworkAnswerRequest) error {
-	req.DeviceID, req.SessionID = n.device, n.session.id
-	response := NetworkAnswerCommand(req)
+func (n *networkTest) paused(id string) NetworkPausedRequest {
+	return NetworkPausedRequest{DeviceID: n.device, SessionID: n.session.id, RequestID: id}
+}
+
+func (n *networkTest) fulfill(id string, req NetworkSessionFulfillRequest) error {
+	req.NetworkPausedRequest = n.paused(id)
+	return errorOf(NetworkSessionFulfillCommand(req))
+}
+
+func (n *networkTest) proceed(id string, req NetworkSessionContinueRequest) error {
+	req.NetworkPausedRequest = n.paused(id)
+	return errorOf(NetworkSessionContinueCommand(req))
+}
+
+func (n *networkTest) abort(id, errorCode string) error {
+	return errorOf(NetworkSessionAbortCommand(NetworkSessionAbortRequest{n.paused(id), errorCode}))
+}
+
+// answerEveryWay calls all three methods, which have to refuse a session alike.
+func (n *networkTest) answerEveryWay(id string) []error {
+	return []error{
+		n.fulfill(id, NetworkSessionFulfillRequest{}),
+		n.proceed(id, NetworkSessionContinueRequest{}),
+		n.abort(id, ""),
+	}
+}
+
+func errorOf(response *CommandResponse) error {
 	if response.Status == "error" {
 		return errors.New(response.Error)
 	}
@@ -275,13 +300,14 @@ func TestNetworkSessionFailsWhenEventsPileUp(t *testing.T) {
 func TestRepeatedNetworkAnswerIsSentOnce(t *testing.T) {
 	n := startNetworkTest(t, newFakeAgent())
 	n.pause("1")
-	abort := NetworkAnswerRequest{RequestID: "1", Action: "abort"}
-	require.NoError(t, n.answer(abort))
-	require.NoError(t, n.answer(abort))
+	require.NoError(t, n.abort("1", ""))
+	require.NoError(t, n.abort("1", ""))
 	assert.Len(t, n.agent.sent(), 1)
 
-	err := n.answer(NetworkAnswerRequest{RequestID: "1", Action: "continue"})
-	require.ErrorContains(t, err, "request already has a different answer: 1")
+	const want = "request already has a different answer: 1"
+	require.EqualError(t, n.abort("1", "timedout"), want)
+	require.EqualError(t, n.proceed("1", NetworkSessionContinueRequest{}), want)
+	require.EqualError(t, n.fulfill("1", NetworkSessionFulfillRequest{}), want)
 	assert.Len(t, n.agent.sent(), 1)
 }
 
@@ -296,7 +322,7 @@ func TestConcurrentNetworkAnswersShareOneOutcome(t *testing.T) {
 
 			results := make(chan error, 5)
 			for range cap(results) {
-				go func() { results <- n.answer(NetworkAnswerRequest{RequestID: "1", Action: "continue"}) }()
+				go func() { results <- n.proceed("1", NetworkSessionContinueRequest{}) }()
 			}
 			require.Eventually(t, func() bool { return len(agent.sent()) == 1 }, 5*time.Second, time.Millisecond)
 			select {
@@ -326,10 +352,10 @@ func TestRememberedNetworkRequestsAreBounded(t *testing.T) {
 		ids[i] = fmt.Sprint(i)
 	}
 	n.pause(ids...)
-	newest := NetworkAnswerRequest{RequestID: ids[len(ids)-1], Action: "continue"}
-	require.NoError(t, n.answer(newest))
-	require.NoError(t, n.answer(newest))
-	require.EqualError(t, n.answer(NetworkAnswerRequest{RequestID: "0", Action: "continue"}), "request is not paused: 0")
+	newest := ids[len(ids)-1]
+	require.NoError(t, n.abort(newest, ""))
+	require.NoError(t, n.abort(newest, ""))
+	require.EqualError(t, n.abort("0", ""), "request is not paused: 0")
 	n.session.mu.Lock()
 	defer n.session.mu.Unlock()
 	assert.Len(t, n.session.answers, networkMaxRequests)
@@ -338,22 +364,21 @@ func TestRememberedNetworkRequestsAreBounded(t *testing.T) {
 
 func TestAnswerToAnUnknownNetworkRequestIsNotRemembered(t *testing.T) {
 	n := startNetworkTest(t, newFakeAgent())
-	abort := NetworkAnswerRequest{RequestID: "1", Action: "abort"}
-	require.EqualError(t, n.answer(abort), "request is not paused: 1")
+	require.EqualError(t, n.abort("1", ""), "request is not paused: 1")
 	assert.Empty(t, n.agent.sent())
 	n.pause("1")
-	require.NoError(t, n.answer(abort))
+	require.NoError(t, n.abort("1", ""))
 }
 
 func TestNetworkAnswerParams(t *testing.T) {
 	n := startNetworkTest(t, newFakeAgent())
 	n.pause("empty", "none", "continue", "abort")
 	empty, status := "", 404
-	require.NoError(t, n.answer(NetworkAnswerRequest{RequestID: "empty", Action: "fulfill", Status: &status, Body: &empty}))
-	require.NoError(t, n.answer(NetworkAnswerRequest{RequestID: "none", Action: "fulfill"}))
-	require.NoError(t, n.answer(NetworkAnswerRequest{RequestID: "continue", Action: "continue", Body: &empty,
+	require.NoError(t, n.fulfill("empty", NetworkSessionFulfillRequest{Status: &status, Body: &empty}))
+	require.NoError(t, n.fulfill("none", NetworkSessionFulfillRequest{}))
+	require.NoError(t, n.proceed("continue", NetworkSessionContinueRequest{Body: &empty,
 		URL: "https://b.example", Method: "PUT", Headers: map[string]string{"A": "1"}}))
-	require.NoError(t, n.answer(NetworkAnswerRequest{RequestID: "abort", Action: "abort", ErrorCode: "timedout"}))
+	require.NoError(t, n.abort("abort", "timedout"))
 	assert.Equal(t, []sentAnswer{
 		{"fulfill", map[string]any{"requestId": "empty", "status": 404, "body": ""}},
 		{"fulfill", map[string]any{"requestId": "none", "status": 200}},
@@ -367,17 +392,17 @@ func TestRejectedNetworkAnswerCanBeCorrected(t *testing.T) {
 	n.pause("1")
 	tooLarge := base64.StdEncoding.EncodeToString(make([]byte, 800_000))
 	notBase64, badStatus := "{}", 0
-	for want, req := range map[string]NetworkAnswerRequest{
-		"answer is too large":                   {Action: "fulfill", Body: &tooLarge},
-		"body must be base64":                   {Action: "fulfill", Body: &notBase64},
-		"status must be an HTTP status code":    {Action: "fulfill", Status: &badStatus},
-		"action must be fulfill, continue or a": {Action: "drop"},
+	for want, err := range map[string]error{
+		"answer is too large":                n.fulfill("1", NetworkSessionFulfillRequest{Body: &tooLarge}),
+		"body must be base64":                n.proceed("1", NetworkSessionContinueRequest{Body: &notBase64}),
+		"status must be an HTTP status code": n.fulfill("1", NetworkSessionFulfillRequest{Status: &badStatus}),
+		"requestId is required":              n.abort("", ""),
 	} {
-		req.RequestID = "1"
-		require.ErrorContains(t, n.answer(req), want)
+		require.ErrorContains(t, err, want)
 	}
+	require.ErrorContains(t, n.abort("1", strings.Repeat("x", 1<<20)), "answer is too large")
 	assert.Empty(t, n.agent.sent())
-	require.NoError(t, n.answer(NetworkAnswerRequest{RequestID: "1", Action: "fulfill"}))
+	require.NoError(t, n.fulfill("1", NetworkSessionFulfillRequest{}))
 	assert.Len(t, n.agent.sent(), 1)
 }
 
@@ -387,7 +412,9 @@ func TestNetworkSessionIsOnlyFoundByItsOwnID(t *testing.T) {
 	n.session = &networkSession{id: "other"}
 	_, err := n.poll(-1, 0)
 	require.EqualError(t, err, "network session not found: other")
-	require.EqualError(t, n.answer(NetworkAnswerRequest{RequestID: "1", Action: "abort"}), "network session not found: other")
+	for _, err := range n.answerEveryWay("1") {
+		require.EqualError(t, err, "network session not found: other")
+	}
 
 	// disabling a session that is not there must not touch the one that is
 	response := NetworkDisableCommand(NetworkDisableRequest{DeviceID: n.device, SessionID: "other"})
@@ -420,7 +447,9 @@ func TestDisableNetworkSessionIsRepeatable(t *testing.T) {
 		assert.Equal(t, "ok", response.Status)
 	}
 	require.EqualError(t, <-waiting, "network session closed")
-	require.EqualError(t, n.answer(NetworkAnswerRequest{RequestID: "1", Action: "abort"}), "network session closed")
+	for _, err := range n.answerEveryWay("1") {
+		require.EqualError(t, err, "network session closed")
+	}
 	assert.Equal(t, 2, n.agent.disables, "one reset before enabling, one release")
 	assert.False(t, HasOpenNetworkSession())
 }
@@ -439,7 +468,7 @@ func TestNetworkSessionExpiresWithoutPolls(t *testing.T) {
 	require.Eventually(t, func() bool { return !n.agent.isEnabled() }, 5*time.Second, 5*time.Millisecond)
 	_, err = n.poll(-1, 0)
 	require.EqualError(t, err, "network session expired: no poll for 200ms")
-	require.EqualError(t, n.answer(NetworkAnswerRequest{RequestID: "1", Action: "abort"}), err.Error())
+	require.EqualError(t, n.abort("1", ""), err.Error())
 }
 
 func TestNetworkSessionFailsWhenContactIsLost(t *testing.T) {
@@ -457,7 +486,7 @@ func TestNetworkSessionFailsWhenContactIsLost(t *testing.T) {
 		n := startNetworkTest(t, agent)
 		n.pause("1")
 		const want = "network session failed: lost contact with the app: connection refused"
-		require.EqualError(t, n.answer(NetworkAnswerRequest{RequestID: "1", Action: "abort"}), want)
+		require.EqualError(t, n.abort("1", ""), want)
 		_, err := n.poll(-1, 0)
 		require.EqualError(t, err, want)
 	})

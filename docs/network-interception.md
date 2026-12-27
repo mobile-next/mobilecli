@@ -146,7 +146,7 @@ done
 
 ## From the JSON-RPC API
 
-A client of `mobilecli server` uses four methods, over WebSocket or HTTP. They
+A client of `mobilecli server` uses six methods, over WebSocket or HTTP. They
 have no stream, so the client opens a session and polls it. All parameters are in
 [openrpc.md](openrpc.md).
 
@@ -154,7 +154,9 @@ have no stream, so the client opens a session and polls it. All parameters are i
 |---|---|---|
 | `device.network.enable` | `{deviceId, bundleId, routes?}` | `{sessionId}` |
 | `device.network.poll` | `{deviceId, sessionId, cursor?, timeout?}` | `{events, cursor}` |
-| `device.network.answer` | `{deviceId, sessionId, requestId, action, ...}` | `{status:"ok"}` |
+| `device.network.fulfill` | `{deviceId, sessionId, requestId, status?, headers?, body?}` | `{status:"ok"}` |
+| `device.network.continue` | `{deviceId, sessionId, requestId, url?, method?, headers?, body?}` | `{status:"ok"}` |
+| `device.network.abort` | `{deviceId, sessionId, requestId, errorCode?}` | `{status:"ok"}` |
 | `device.network.disable` | `{deviceId, sessionId}` | `{status:"ok"}` |
 
 - `enable` returns once interception is on. `bundleId` must be the app in front.
@@ -170,11 +172,11 @@ have no stream, so the client opens a session and polls it. All parameters are i
   poll. Until you do, the same events are returned again, so a poll whose reply was
   lost can be repeated. A reply is at most 8 MiB, and the rest comes with the next
   poll.
-- `answer` takes `action`: `fulfill` (`status`, `headers`, `body`), `continue`
-  (`url`, `method`, `headers`, `body`) or `abort` (`errorCode`). `body` is base64,
-  and `""` is an empty body. Repeating an answer returns the outcome of the first
-  one, for the last 10,000 requests of the session. An answer over 1 MiB once encoded is
-  refused and the request stays paused, so it can still be answered.
+- `fulfill`, `continue` and `abort` answer one paused request, like the commands of the
+  same name. `body` is base64, and `""` is an empty body. `status` is 200 when omitted.
+  Repeating a call returns the outcome of the first one, for the last 10,000 requests of
+  the session. A different answer to the same request is refused. An answer over 1 MiB
+  once encoded is refused too, and the request stays paused, so it can still be answered.
 - `disable` ends the session and lets paused requests continue. It is safe to repeat,
   and also succeeds for a session that is not known. If the app cannot be reached, its
   requests continue by themselves within about 45 seconds.

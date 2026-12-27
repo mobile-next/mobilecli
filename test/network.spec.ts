@@ -343,8 +343,8 @@ class ApiSession {
 		return events[0];
 	}
 
-	async answer(event: PausedEvent, decision: RpcParams): Promise<void> {
-		const response = await this.call('answer', {requestId: event.requestId, ...decision});
+	async answer(event: PausedEvent, method: 'fulfill' | 'continue' | 'abort', params: RpcParams): Promise<void> {
+		const response = await this.call(method, {requestId: event.requestId, ...params});
 		expect(response.result, JSON.stringify(response.error)).toEqual({status: 'ok'});
 	}
 }
@@ -489,12 +489,12 @@ for (const platform of ['android', 'ios'] as const) {
 				await withSession(buttons.get, async (id, session) => {
 					tapButton(id, buttons.get);
 					const event = await session.nextRequest();
-					const decision = {action: 'fulfill', status: 200, body: base64('{"mocked":true}')};
-					await session.answer(event, decision);
+					const response = {status: 200, body: base64('{"mocked":true}')};
+					await session.answer(event, 'fulfill', response);
 					await expectResultToContain(id, 'mocked');
-					// a repeat gets the same outcome, another decision does not
-					await session.answer(event, decision);
-					const other = await session.call('answer', {requestId: event.requestId, action: 'abort'});
+					// a repeat gets the same outcome, another method does not
+					await session.answer(event, 'fulfill', response);
+					const other = await session.call('abort', {requestId: event.requestId});
 					expect(other.error?.data).toBe(`request already has a different answer: ${event.requestId}`);
 				});
 			});
@@ -507,7 +507,7 @@ for (const platform of ['android', 'ios'] as const) {
 					const event = await session.nextRequest();
 					expect(event).toEqual(lost.events[0]);
 					expect((await session.poll({timeout: 0})).events).toEqual([]);
-					await session.answer(event, {action: 'abort', errorCode: 'failed'});
+					await session.answer(event, 'abort', {errorCode: 'failed'});
 					await expectResultToContain(id, 'error');
 				});
 			});
@@ -516,11 +516,11 @@ for (const platform of ['android', 'ios'] as const) {
 				await withSession(buttons.post, async (id, session) => {
 					tapButton(id, buttons.post);
 					const event = await session.nextRequest();
-					const oversized = await session.call('answer', {
-						requestId: event.requestId, action: 'fulfill', body: base64('x'.repeat(1024 * 1024)),
+					const oversized = await session.call('fulfill', {
+						requestId: event.requestId, body: base64('x'.repeat(1024 * 1024)),
 					});
 					expect(oversized.error?.data).toContain('answer is too large');
-					await session.answer(event, {action: 'continue', body: base64('{"title":"overridden","body":"ok","userId":2}')});
+					await session.answer(event, 'continue', {body: base64('{"title":"overridden","body":"ok","userId":2}')});
 					await expectResultToContain(id, 'overridden');
 				});
 			});
@@ -528,7 +528,7 @@ for (const platform of ['android', 'ios'] as const) {
 			test('fulfill with an empty body and a 404', async () => {
 				await withSession(buttons.get, async (id, session) => {
 					tapButton(id, buttons.get);
-					await session.answer(await session.nextRequest(), {action: 'fulfill', status: 404, body: ''});
+					await session.answer(await session.nextRequest(), 'fulfill', {status: 404, body: ''});
 					await expectResultToContain(id, `${buttons.getResult} 404`);
 				});
 			});

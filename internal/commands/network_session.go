@@ -46,6 +46,13 @@ const (
 	networkShutdownWait = 3 * time.Second
 )
 
+// What can happen to a paused request, named like the agent's network.* methods.
+const (
+	networkFulfill  = "fulfill"
+	networkContinue = "continue"
+	networkAbort    = "abort"
+)
+
 // networkSessionLease is how long a session outlives its last poll. A variable for tests.
 var networkSessionLease = 60 * time.Second
 
@@ -86,19 +93,36 @@ type NetworkPollResponse struct {
 	Cursor int64             `json:"cursor"`
 }
 
-// NetworkAnswerRequest are the params for device.network.answer. Body is base64, and
-// a pointer because an empty body is not the same as none.
-type NetworkAnswerRequest struct {
-	DeviceID  string            `json:"deviceId"`
-	SessionID string            `json:"sessionId"`
-	RequestID string            `json:"requestId"`
-	Action    string            `json:"action"`
-	Status    *int              `json:"status,omitempty"`
-	Headers   map[string]string `json:"headers,omitempty"`
-	Body      *string           `json:"body,omitempty"`
-	URL       string            `json:"url,omitempty"`
-	Method    string            `json:"method,omitempty"`
-	ErrorCode string            `json:"errorCode,omitempty"`
+// NetworkPausedRequest names one paused request of a session.
+type NetworkPausedRequest struct {
+	DeviceID  string `json:"deviceId"`
+	SessionID string `json:"sessionId"`
+	RequestID string `json:"requestId"`
+}
+
+// NetworkSessionFulfillRequest are the params for device.network.fulfill. Body is
+// base64, and a pointer because an empty body is not the same as none.
+type NetworkSessionFulfillRequest struct {
+	NetworkPausedRequest
+	Status  *int              `json:"status,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
+	Body    *string           `json:"body,omitempty"`
+}
+
+// NetworkSessionContinueRequest are the params for device.network.continue. Body is as
+// in NetworkSessionFulfillRequest.
+type NetworkSessionContinueRequest struct {
+	NetworkPausedRequest
+	URL     string            `json:"url,omitempty"`
+	Method  string            `json:"method,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
+	Body    *string           `json:"body,omitempty"`
+}
+
+// NetworkSessionAbortRequest are the params for device.network.abort.
+type NetworkSessionAbortRequest struct {
+	NetworkPausedRequest
+	ErrorCode string `json:"errorCode,omitempty"`
 }
 
 // NetworkDisableRequest are the params for device.network.disable.
@@ -309,8 +333,8 @@ func (s *networkSession) nextPage() (*NetworkPollResponse, <-chan struct{}, erro
 	return page, s.changed, nil
 }
 
-// answer sends a decision to the app once. Repeating it, also while the first is still
-// on its way, returns the outcome of the first.
+// answer sends a decision (fulfill, continue or abort) to the app once. Repeating it, also
+// while the first is still on its way, returns the outcome of the first.
 func (s *networkSession) answer(requestID, action string, params map[string]any) error {
 	payload, err := devices.EncodeNetworkAnswer(action, params)
 	if err != nil {
@@ -364,9 +388,9 @@ func (s *networkSession) rememberLocked(requestID string) {
 
 func (s *networkSession) send(action string, params map[string]any) error {
 	switch action {
-	case "continue":
+	case networkContinue:
 		return s.interceptor.NetworkContinue(params)
-	case "fulfill":
+	case networkFulfill:
 		return s.interceptor.NetworkFulfill(params)
 	default:
 		return s.interceptor.NetworkAbort(params)
@@ -569,66 +593,78 @@ func NetworkPollCommand(ctx context.Context, req NetworkPollRequest) *CommandRes
 	return NewSuccessResponse(page)
 }
 
-// NetworkAnswerCommand decides what happens to one paused request.
-func NetworkAnswerCommand(req NetworkAnswerRequest) *CommandResponse {
-	session, err := findNetworkSession(req.DeviceID, req.SessionID)
+// The three commands below check everything the agent would reject, because a decision
+// that reached the agent cannot be corrected.
+
+// NetworkSessionFulfillCommand answers a paused request with a synthetic response.
+func NetworkSessionFulfillCommand(req NetworkSessionFulfillRequest) *CommandResponse {
+	status := 200
+	if req.Status != nil {
+		status = *req.Status
+	}
+	if status < 100 || status > 599 {
+		return NewErrorResponse(fmt.Errorf("status must be an HTTP status code"))
+	}
+	params := map[string]any{"status": status}
+	if err := addHeadersAndBody(params, req.Headers, req.Body); err != nil {
+		return NewErrorResponse(err)
+	}
+	return answerNetworkRequest(req.NetworkPausedRequest, networkFulfill, params)
+}
+
+// NetworkSessionContinueCommand lets a paused request proceed, with optional overrides.
+func NetworkSessionContinueCommand(req NetworkSessionContinueRequest) *CommandResponse {
+	params := map[string]any{}
+	if req.URL != "" {
+		params["url"] = req.URL
+	}
+	if req.Method != "" {
+		params["method"] = req.Method
+	}
+	if err := addHeadersAndBody(params, req.Headers, req.Body); err != nil {
+		return NewErrorResponse(err)
+	}
+	return answerNetworkRequest(req.NetworkPausedRequest, networkContinue, params)
+}
+
+// NetworkSessionAbortCommand fails a paused request.
+func NetworkSessionAbortCommand(req NetworkSessionAbortRequest) *CommandResponse {
+	params := map[string]any{}
+	if req.ErrorCode != "" {
+		params["errorCode"] = req.ErrorCode
+	}
+	return answerNetworkRequest(req.NetworkPausedRequest, networkAbort, params)
+}
+
+func addHeadersAndBody(params map[string]any, headers map[string]string, body *string) error {
+	if len(headers) > 0 {
+		params["headers"] = headers
+	}
+	if body == nil {
+		return nil
+	}
+	decoded, err := base64.StdEncoding.DecodeString(*body)
+	if err != nil {
+		return fmt.Errorf("body must be base64")
+	}
+	// go accepts line breaks, the iOS agent does not
+	params["body"] = base64.StdEncoding.EncodeToString(decoded)
+	return nil
+}
+
+func answerNetworkRequest(paused NetworkPausedRequest, action string, params map[string]any) *CommandResponse {
+	session, err := findNetworkSession(paused.DeviceID, paused.SessionID)
 	if err != nil {
 		return NewErrorResponse(err)
 	}
-	params, err := networkAnswerParams(req)
-	if err != nil {
-		return NewErrorResponse(err)
+	if paused.RequestID == "" {
+		return NewErrorResponse(fmt.Errorf("requestId is required"))
 	}
-	if err := session.answer(req.RequestID, req.Action, params); err != nil {
+	params[networkRequestIDParam] = paused.RequestID
+	if err := session.answer(paused.RequestID, action, params); err != nil {
 		return NewErrorResponse(err)
 	}
 	return NewSuccessResponse(OK)
-}
-
-// networkAnswerParams builds what the agent is sent. It checks everything the agent
-// would reject, because an answer that reached the agent cannot be corrected.
-func networkAnswerParams(req NetworkAnswerRequest) (map[string]any, error) {
-	if req.RequestID == "" {
-		return nil, fmt.Errorf("requestId is required")
-	}
-	params := map[string]any{networkRequestIDParam: req.RequestID}
-	switch req.Action {
-	case "abort":
-		if req.ErrorCode != "" {
-			params["errorCode"] = req.ErrorCode
-		}
-		return params, nil
-	case "fulfill":
-		status := 200
-		if req.Status != nil {
-			status = *req.Status
-		}
-		if status < 100 || status > 599 {
-			return nil, fmt.Errorf("status must be an HTTP status code")
-		}
-		params["status"] = status
-	case "continue":
-		if req.URL != "" {
-			params["url"] = req.URL
-		}
-		if req.Method != "" {
-			params["method"] = req.Method
-		}
-	default:
-		return nil, fmt.Errorf("action must be fulfill, continue or abort")
-	}
-	if len(req.Headers) > 0 {
-		params["headers"] = req.Headers
-	}
-	if req.Body != nil {
-		body, err := base64.StdEncoding.DecodeString(*req.Body)
-		if err != nil {
-			return nil, fmt.Errorf("body must be base64")
-		}
-		// go accepts line breaks, the iOS agent does not
-		params["body"] = base64.StdEncoding.EncodeToString(body)
-	}
-	return params, nil
 }
 
 // NetworkDisableCommand ends a session and releases its paused requests. A session that
