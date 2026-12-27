@@ -656,11 +656,12 @@ static NSURLSessionConfiguration *forwardConfiguration(void) {
 
 - (void)startWithRequest:(NSURLRequest *)request {
     NSMutableURLRequest *marked = applyOverrides(request, self.params);
+    NSString *url = self.params[@"url"];
+    self.params = nil; // the request has the body now, and this object outlives it
     if (!marked.URL) {
-        [MobileNetwork failFetch:self message:[NSString stringWithFormat:@"invalid url: %@", self.params[@"url"]]];
+        [MobileNetwork failFetch:self message:[NSString stringWithFormat:@"invalid url: %@", url]];
         return;
     }
-    self.params = nil; // the request has the body now, and this object outlives it
     [NSURLProtocol setProperty:@YES forKey:kHandledKey inRequest:marked];
     _body = [NSMutableData data];
     // The session retains self as its delegate until it is invalidated, on completion or
