@@ -1,8 +1,16 @@
 package cli
 
 import (
+	"context"
+	"encoding/json"
+	"os"
+	"runtime"
 	"testing"
+	"time"
 
+	"github.com/mobile-next/mobilecli/internal/commands"
+	"github.com/mobile-next/mobilecli/internal/daemon"
+	"github.com/mobile-next/mobilecli/internal/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -59,4 +67,49 @@ func TestADragThatDoesNotNameExactlyTwoPointsIsRejected(t *testing.T) {
 
 		assert.Error(t, err, "expected %q to be rejected", arg)
 	}
+}
+
+func startRecordingDaemon(t *testing.T) *[]string {
+	t.Helper()
+	root := ""
+	if runtime.GOOS == "darwin" {
+		root = "/tmp"
+	}
+	dir, err := os.MkdirTemp(root, "mcli-cli")
+	require.NoError(t, err)
+	t.Setenv(daemon.HomeEnv, dir)
+	paths, err := daemon.Paths()
+	require.NoError(t, err)
+
+	var sent []string
+	record := func(_ context.Context, _ string, params json.RawMessage, _ func(any) error) (any, error) {
+		sent = append(sent, string(params))
+		return commands.NewSuccessResponse(nil), nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- daemon.Run(ctx, daemon.Options{Paths: paths, Version: utils.Version, Dispatch: record})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		_ = os.RemoveAll(dir)
+	})
+	require.NoError(t, daemon.WaitForSocket(paths.Socket, 5*time.Second))
+	return &sent
+}
+
+func TestPinchSendsCoordinatesAsGivenAndNullWhenOmitted(t *testing.T) {
+	sent := startRecordingDaemon(t)
+
+	require.NoError(t, ioPinchCmd.RunE(ioPinchCmd, nil))
+	require.NoError(t, ioPinchCmd.RunE(ioPinchCmd, []string{"0,0"}))
+	require.NoError(t, ioPinchCmd.RunE(ioPinchCmd, []string{"180,300"}))
+
+	require.Len(t, *sent, 3)
+	assert.Contains(t, (*sent)[0], `"x":null,"y":null`)
+	assert.Contains(t, (*sent)[1], `"x":0,"y":0`)
+	assert.Contains(t, (*sent)[2], `"x":180,"y":300`)
 }

@@ -1007,7 +1007,7 @@ Performs a custom gesture with multiple actions on the device
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `deviceId` | `string` | ✓ | ID of the target device |
-| `actions` | Array<`object`> | ✓ | List of gesture actions to perform: pointerMove, pointerDown, pointerUp and pause (ms), each with a button (finger index). A pause before a finger's pointerDown delays its touch-down, so a second finger can tap after the first lifts (double tap) |
+| `actions` | Array<`object`> | ✓ | List of gesture actions to perform: pointerMove, pointerDown, pointerUp and pause (ms), each with a button (finger index). A pause before a finger's pointerDown delays its touch-down, so a second finger can tap after the first lifts (double tap). List each finger's actions together. A pointerMove needs x and y. A pointerDown right after a pointerMove made with no finger down presses there; any other needs x and y |
 
 #### Response
 
@@ -1222,8 +1222,8 @@ Performs a two-finger pinch centered at (x, y) on the device screen. Direction "
 |------|------|----------|-------------|
 | `deviceId` | `string` | ✓ | ID of the target device |
 | `direction` | enum: `in, out` | ✓ | "in" to zoom out or "out" to zoom in |
-| `x` | `integer` |  | X coordinate of the pinch center, defaults to the screen center |
-| `y` | `integer` |  | Y coordinate of the pinch center, defaults to the screen center |
+| `x` | `integer` |  | X coordinate of the pinch center. Give both x and y, or omit both for the screen center |
+| `y` | `integer` |  | Y coordinate of the pinch center. Give both x and y, or omit both for the screen center |
 | `distance` | `integer` |  | Pixels each finger travels, defaults to 200 |
 | `duration` | `integer` |  | Duration of the finger movement in milliseconds, defaults to 300 |
 
@@ -1242,7 +1242,7 @@ Operation result
   "params": {
     "deviceId": "string",
     "direction": "in",
-    "x": 0,
+    "x": 50,
     "y": 0,
     "distance": 0,
     "duration": 0

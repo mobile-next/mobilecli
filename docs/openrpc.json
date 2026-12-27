@@ -547,7 +547,7 @@
         },
         {
           "name": "actions",
-          "description": "List of gesture actions to perform: pointerMove, pointerDown, pointerUp and pause (ms), each with a button (finger index). A pause before a finger's pointerDown delays its touch-down, so a second finger can tap after the first lifts (double tap)",
+          "description": "List of gesture actions to perform: pointerMove, pointerDown, pointerUp and pause (ms), each with a button (finger index). A pause before a finger's pointerDown delays its touch-down, so a second finger can tap after the first lifts (double tap). List each finger's actions together. A pointerMove needs x and y. A pointerDown right after a pointerMove made with no finger down presses there; any other needs x and y",
           "required": true,
           "schema": {
             "type": "array",
@@ -768,15 +768,16 @@
         },
         {
           "name": "x",
-          "description": "X coordinate of the pinch center, defaults to the screen center",
+          "description": "X coordinate of the pinch center. Give both x and y, or omit both for the screen center",
           "required": false,
           "schema": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 50
           }
         },
         {
           "name": "y",
-          "description": "Y coordinate of the pinch center, defaults to the screen center",
+          "description": "Y coordinate of the pinch center. Give both x and y, or omit both for the screen center",
           "required": false,
           "schema": {
             "type": "integer"

@@ -86,11 +86,11 @@ type DragRequest struct {
 }
 
 // PinchRequest represents the parameters for a pinch command. X,Y is the
-// center of the pinch; both zero means the center of the screen.
+// center of the pinch; both nil means the center of the screen.
 type PinchRequest struct {
 	DeviceID  string `json:"deviceId"`
-	X         int    `json:"x"`
-	Y         int    `json:"y"`
+	X         *int   `json:"x"`
+	Y         *int   `json:"y"`
 	Direction string `json:"direction"`
 	Distance  int    `json:"distance"`
 	Duration  int    `json:"duration"`
@@ -526,14 +526,22 @@ func PinchCommand(req PinchRequest) *CommandResponse {
 	if req.Direction != PinchDirectionIn && req.Direction != PinchDirectionOut {
 		return NewErrorResponse(fmt.Errorf("direction must be %q or %q, got %q", PinchDirectionIn, PinchDirectionOut, req.Direction))
 	}
+	if req.X == nil && req.Y != nil {
+		return NewErrorResponse(fmt.Errorf("'x' is required"))
+	}
+	if req.X != nil && req.Y == nil {
+		return NewErrorResponse(fmt.Errorf("'y' is required"))
+	}
 
 	targetDevice, err := FindDeviceWithAgent(req.DeviceID)
 	if err != nil {
 		return NewErrorResponse(err)
 	}
 
-	x, y := req.X, req.Y
-	if x == 0 && y == 0 {
+	var x, y int
+	if req.X != nil {
+		x, y = *req.X, *req.Y
+	} else {
 		x, y, err = screenCenter(targetDevice)
 		if err != nil {
 			return NewErrorResponse(err)
