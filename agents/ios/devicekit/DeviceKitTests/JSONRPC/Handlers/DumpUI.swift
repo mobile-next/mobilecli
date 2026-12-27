@@ -46,6 +46,9 @@ private enum DumpUIFormat: String {
 struct DumpUIMethodHandler: RPCMethodHandler {
     static let methodName = "device.dump.ui"
 
+    // by identifier, from earlier dumps: with a folder open nothing else leads to a page behind it that has no lit icon
+    private static var litIcons: [String: XCUIElementSnapshot] = [:]
+
     private let springboardApplication = XCUIApplication(
         bundleIdentifier: "com.apple.springboard"
     )
@@ -124,9 +127,10 @@ struct DumpUIMethodHandler: RPCMethodHandler {
         SystemPermissionManager.handleSystemPermissionAlertIfNeeded(foregroundApp: foregroundApp)
         var appHierarchy = try getHierarchyWithFallback(foregroundApp)
 
-        // springboard lives on the main display; an app on another display
+        // springboard's frame is the cover display's; an app on another display
         // (an unfolded foldable) has nothing to line up with it
-        let isOnSecondaryDisplay = OrientationGeometry.secondaryDisplayID(of: foregroundApp) != nil
+        let secondaryDisplay = OrientationGeometry.secondaryDisplay(of: foregroundApp)
+        let isOnSecondaryDisplay = secondaryDisplay != nil
 
         // springboard owns the status bars and the device frame. Every query into
         // it costs a snapshot of springboard (about 20 ms on a simulator), and
@@ -139,11 +143,18 @@ struct DumpUIMethodHandler: RPCMethodHandler {
 
         // only springboard's own elements are laid out on the panel's axes
         let isSpringboardInFront = foregroundApp.bundleID == "com.apple.springboard"
-        if !isOnSecondaryDisplay, isSpringboardInFront || !statusBars.isEmpty {
-            let springboardToInterface = OrientationGeometry.springboardToInterface(
+        if isSpringboardInFront || !statusBars.isEmpty {
+            let springboardToInterface = secondaryDisplay ?? OrientationGeometry.springboardToInterface(
                 springboardSize: springboard?.frame.size
             )
             if isSpringboardInFront {
+                // springboard also keeps a copy of the home screen on the cover, which is off
+                if let secondaryDisplay {
+                    appHierarchy.children?.removeAll {
+                        $0.displayID != 0 && UInt64($0.displayID) != secondaryDisplay.displayID
+                    }
+                    appHierarchy = replacingCoverIcons(in: appHierarchy, springboard: springboard)
+                }
                 appHierarchy = springboardAppInInterfaceSpace(appHierarchy, springboardToInterface)
             }
             statusBars = statusBars.map { inInterfaceSpace($0, springboardToInterface) }
@@ -194,6 +205,56 @@ struct DumpUIMethodHandler: RPCMethodHandler {
         }
         let (screenWidth, screenHeight) = (Double(screen.width), Double(screen.height))
         return (width == screenWidth && height == screenHeight) || (width == screenHeight && height == screenWidth)
+    }
+
+    // the element of a home screen page can list the icon views of the cover, which is off;
+    // their window context is the cover's
+    private func replacingCoverIcons(in app: AXElement, springboard: XCUIElementSnapshot?) -> AXElement {
+        let litWindows = Set((app.children ?? []).map(\.windowContextID))
+        let windows = (springboard ?? (try? springboardApplication.snapshot()))?.children ?? []
+        let mixedPages = windows
+            .filter { litWindows.contains(windowContextID(of: $0)) }
+            .flatMap { pages(in: $0, withIconsOutside: litWindows) }
+        guard let coverIcon = mixedPages.first?.first(where: { !litWindows.contains(windowContextID(of: $0)) }),
+              let litPages = AXClientProxy.sharedClient().litHomeScreenPages(for: coverIcon) else {
+            return app
+        }
+        for icon in litPages.children.flatMap(\.children) where icon.elementType == .icon {
+            Self.litIcons[icon.identifier] = icon
+        }
+        var pages = elementHierarchy(snapshot: litPages).children?.map(\.icons) ?? []
+        for icons in mixedPages where !pages.contains(where: { $0.map(\.identifier) == icons.map(\.identifier) }) {
+            // with a folder open litPages are the folder's; a page behind it is only reached from its own lit icons
+            let litIcon = icons.first { litWindows.contains(windowContextID(of: $0)) }
+            for icon in litIcon.map({ [$0] }) ?? icons.compactMap({ Self.litIcons[$0.identifier] }) {
+                guard let snapshot = AXClientProxy.sharedClient().homeScreenPage(for: icon) else { continue }
+                let page = elementHierarchy(snapshot: snapshot).icons
+                // a remembered icon can have moved to another page
+                if page.map(\.identifier) == icons.map(\.identifier),
+                   page.allSatisfy({ litWindows.contains($0.windowContextID) }) {
+                    pages.append(page)
+                    break
+                }
+            }
+        }
+        return app.replacingIcons(outside: litWindows, with: pages)
+    }
+
+    // the icons of each page that has some outside `windows`
+    private func pages(in element: XCUIElementSnapshot, withIconsOutside windows: Set<Double>) -> [[XCUIElementSnapshot]] {
+        let icons = element.children.filter { $0.elementType == .icon && windowContextID(of: $0) != 0 }
+        guard icons.allSatisfy({ windows.contains(windowContextID(of: $0)) }) else {
+            return [icons]
+        }
+        return element.children.flatMap { pages(in: $0, withIconsOutside: windows) }
+    }
+
+    private func windowContextID(of element: XCUIElementSnapshot) -> Double {
+        guard let object = element as? NSObject,
+              object.responds(to: NSSelectorFromString("windowContextID")) else {
+            return 0
+        }
+        return object.value(forKey: "windowContextID") as? Double ?? 0
     }
 
     // springboard's application element already reports the rotated screen;

@@ -104,6 +104,45 @@ NS_ASSUME_NONNULL_BEGIN
     NS_SWIFT_NAME(label(forProcessIdentifier:));
 
 /**
+ * Returns the id of the display the active window of an application is on, or
+ * nil when it can't be read.
+ *
+ * SpringBoard keeps windows on both displays of a foldable; the active one is
+ * on the display that is on. It is asked for each time, while the windows in a
+ * snapshot of SpringBoard can still be the ones from before the last fold.
+ *
+ * @param pid Process id of the application to inspect.
+ * @return The display id, or nil.
+ */
+- (nullable NSNumber *)activeWindowDisplayIDForProcessIdentifier:(int)pid
+    NS_SWIFT_NAME(activeWindowDisplayID(forProcessIdentifier:));
+
+/**
+ * Returns a snapshot of the home screen pages on the display that is on, or
+ * nil when they can't be read.
+ *
+ * A foldable has every page twice, once per display, but SpringBoard answers
+ * for both with one element per page, whose icons can be the ones of the
+ * display that is off. The way up from such an icon leads to the lit pages, or
+ * with a folder open, only to the folder's.
+ *
+ * @param icon Snapshot of an icon on a home screen page, of either display.
+ * @return Snapshot with the pages as its children, or nil.
+ */
+- (nullable id<XCUIElementSnapshot>)litHomeScreenPagesForIcon:(id<XCUIElementSnapshot>)icon
+    NS_SWIFT_NAME(litHomeScreenPages(for:));
+
+/**
+ * Returns a snapshot of the home screen page an icon is on, on the same
+ * display as the icon, or nil when it can't be read.
+ *
+ * @param icon Snapshot of an icon on a home screen page.
+ * @return Snapshot with the icons of the page as its children, or nil.
+ */
+- (nullable id<XCUIElementSnapshot>)homeScreenPageForIcon:(id<XCUIElementSnapshot>)icon
+    NS_SWIFT_NAME(homeScreenPage(for:));
+
+/**
  * Calls reply once the main run loop of the application has been idle and no
  * animations are running, the two waits of XCTest's quiescence wait before an
  * event (XCTestPatches turns that wait off).

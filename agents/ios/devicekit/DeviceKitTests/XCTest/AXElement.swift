@@ -232,6 +232,30 @@ struct AXElement: Codable {
         try container.encode(self.displayID, forKey: .displayID)
     }
 
+    // the icons of a home screen page; the page itself is an icon element without a window
+    var icons: [AXElement] {
+        children?.filter(\.isIconInWindow) ?? []
+    }
+
+    private var isIconInWindow: Bool {
+        elementType == XCUIElement.ElementType.icon.rawValue && windowContextID != 0
+    }
+
+    // takes the icons outside `windows` from the same page in `pages`. A page that isn't there is not
+    // loaded on the lit display or can't be reached behind an open folder, so its icons have no known place
+    func replacingIcons(outside windows: Set<Double>, with pages: [[AXElement]]) -> AXElement {
+        var replaced = self
+        if !icons.contains(where: { !windows.contains($0.windowContextID) }) {
+            replaced.children = children?.map { $0.replacingIcons(outside: windows, with: pages) }
+        } else if let page = pages.first(where: { $0.map(\.identifier) == icons.map(\.identifier) }) {
+            var pageIcons = page.makeIterator()
+            replaced.children = children?.map { $0.isIconInWindow ? pageIcons.next() ?? $0 : $0 }
+        } else {
+            replaced.children?.removeAll { $0.isIconInWindow && !windows.contains($0.windowContextID) }
+        }
+        return replaced
+    }
+
     func mappingFrames(_ transform: (AXFrame) -> AXFrame) -> AXElement {
         AXElement(
             identifier: identifier,

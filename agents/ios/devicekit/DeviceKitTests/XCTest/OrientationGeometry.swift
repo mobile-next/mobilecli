@@ -1,18 +1,12 @@
 import XCTest
 
-struct AppWindow {
-    // 0 when the window is on the main display
-    let displayID: UInt64
-    let size: CGSize
-}
-
 // maps screen points, as seen in screenshots, onto the touch space of the
 // display the foreground app is on
 struct OrientationGeometry {
     let portraitWidth: CGFloat
     let portraitHeight: CGFloat
     let orientation: UIDeviceOrientation
-    // nil when the app is on the main display
+    // nil when the app is on the cover or only display
     let displayID: UInt64?
 
     private static let springboardBundleId = "com.apple.springboard"
@@ -54,28 +48,21 @@ struct OrientationGeometry {
             return geometry
         }
 
+        if let secondaryDisplay = secondaryDisplay(of: app) {
+            return secondaryDisplay
+        }
+
         var size = app.frame.size
         if size.width <= 0 || size.height <= 0 {
             NSLog("Foreground app has no frame, falling back to SpringBoard.")
             size = XCUIApplication(bundleIdentifier: springboardBundleId).frame.size
         }
 
-        let windows = isMultiDisplay() ? appWindows(of: app) : []
-        let displayID = secondaryDisplayID(of: app, windows: windows)
-
-        // springboard reports the cover display's frame even when unfolded
-        if let displayID {
-            let displaySizes = windows.filter { $0.displayID == displayID }.map(\.size)
-            if !displaySizes.contains(size), let displaySize = mostCommon(displaySizes) {
-                size = displaySize
-            }
-        }
-
         return OrientationGeometry(
             portraitWidth: min(size.width, size.height),
             portraitHeight: max(size.width, size.height),
             orientation: orientation,
-            displayID: displayID
+            displayID: nil
         )
     }
 
@@ -173,29 +160,49 @@ struct OrientationGeometry {
     }
 
     // foldables show the unfolded app on a secondary display; events without
-    // a display id go to the main one and never reach the app. single-display
+    // a display id go to the cover and never reach the app. single-display
     // devices skip the snapshot this needs
-    static func secondaryDisplayID(of app: XCUIApplication) -> UInt64? {
+    static func secondaryDisplay(of app: XCUIApplication) -> OrientationGeometry? {
         guard isMultiDisplay() else {
             return nil
         }
-        return secondaryDisplayID(of: app, windows: appWindows(of: app))
-    }
 
-    private static func secondaryDisplayID(of app: XCUIApplication, windows: [AppWindow]) -> UInt64? {
-        let mainDisplayID = displayID(of: XCUIScreen.main)
-        let isOnMainDisplay = windows.contains { $0.displayID == 0 || $0.displayID == mainDisplayID }
-
-        // springboard keeps windows on both displays of a foldable, lit or
-        // not; it draws in landscape only on the unfolded inner display
-        if isOnMainDisplay, !touchOrientation(of: app).isLandscape {
+        guard let displayID = secondaryDisplayID(of: app) else {
             return nil
         }
-        return windows.first { $0.displayID != 0 && $0.displayID != mainDisplayID }?.displayID
+
+        // an app can be smaller than the display
+        let size = displaySize(displayID) ?? app.frame.size
+        return OrientationGeometry(
+            portraitWidth: min(size.width, size.height),
+            portraitHeight: max(size.width, size.height),
+            orientation: touchOrientation(of: app),
+            displayID: displayID
+        )
     }
 
-    // portrait size of the unfolded inner display, nil when the app is on the
-    // main display. single-display devices skip the foreground app lookup
+    private static func secondaryDisplayID(of app: XCUIApplication) -> UInt64? {
+        // XCUIScreen.main is no help: it can stay on the inner display after folding
+        let coverDisplayID = XCUIScreen.screens.compactMap(displayID(of:)).min()
+
+        // springboard keeps windows on both displays, and its snapshot can be from before the last fold
+        if app.bundleID == springboardBundleId,
+           let activeDisplayID = AXClientProxy.sharedClient()
+               .activeWindowDisplayID(forProcessIdentifier: app.processID)?.uint64Value,
+           activeDisplayID != 0 {
+            return activeDisplayID == coverDisplayID ? nil : activeDisplayID
+        }
+
+        let windowDisplayIDs = windowDisplayIDs(of: app)
+        let innerDisplayIDs = windowDisplayIDs.filter { $0 != 0 && $0 != coverDisplayID }
+        guard innerDisplayIDs.count > windowDisplayIDs.count - innerDisplayIDs.count else {
+            return nil
+        }
+        return innerDisplayIDs.first
+    }
+
+    // size of the unfolded inner display as the app is turned, nil when the app is
+    // on the cover. single-display devices skip the foreground app lookup
     static func secondaryDisplaySize() -> CGSize? {
         guard isMultiDisplay() else {
             return nil
@@ -204,6 +211,9 @@ struct OrientationGeometry {
         let geometry = current()
         guard geometry.displayID != nil else {
             return nil
+        }
+        if geometry.orientation.isLandscape {
+            return CGSize(width: geometry.portraitHeight, height: geometry.portraitWidth)
         }
         return CGSize(width: geometry.portraitWidth, height: geometry.portraitHeight)
     }
@@ -219,14 +229,22 @@ struct OrientationGeometry {
         return (screen.value(forKey: "displayID") as? NSNumber)?.uint64Value
     }
 
-    private static func mostCommon(_ sizes: [CGSize]) -> CGSize? {
-        let counts = Dictionary(grouping: sizes, by: { "\($0.width)x\($0.height)" })
-        return counts.values.max { $0.count < $1.count }?.first
+    // in points; the screen reports its pixels, whichever way it is turned
+    private static func displaySize(_ displayID: UInt64) -> CGSize? {
+        guard let screen = XCUIScreen.screens.first(where: { self.displayID(of: $0) == displayID }),
+              screen.responds(to: NSSelectorFromString("bounds")),
+              screen.responds(to: NSSelectorFromString("scale")),
+              let pixels = (screen.value(forKey: "bounds") as? CGRect)?.size,
+              let scale = screen.value(forKey: "scale") as? CGFloat,
+              pixels.width > 0, pixels.height > 0, scale > 0 else {
+            return nil
+        }
+        return CGSize(width: pixels.width / scale, height: pixels.height / scale)
     }
 
     // the application element reports display 0; its windows carry the real
-    // display id, so a snapshot two levels deep is enough
-    private static func appWindows(of app: XCUIApplication) -> [AppWindow] {
+    // display id, 0 on the only display, so a snapshot two levels deep is enough
+    private static func windowDisplayIDs(of app: XCUIApplication) -> [UInt64] {
         let previousMaxDepth = AXClientSwizzler.overwriteDefaultParameters["maxDepth"]
         AXClientSwizzler.overwriteDefaultParameters["maxDepth"] = 2
         defer {
@@ -238,16 +256,8 @@ struct OrientationGeometry {
         }
 
         let displayKey = XCUIElement.AttributeName(rawValue: "displayID")
-        let frameKey = XCUIElement.AttributeName(rawValue: "frame")
         let childrenKey = XCUIElement.AttributeName(rawValue: "children")
         let windows = root[childrenKey] as? [[XCUIElement.AttributeName: Any]] ?? []
-        return windows.compactMap { window in
-            guard let displayID = window[displayKey] as? Int,
-                  let frame = window[frameKey] as? AXFrame,
-                  let width = frame["Width"], let height = frame["Height"] else {
-                return nil
-            }
-            return AppWindow(displayID: UInt64(displayID), size: CGSize(width: width, height: height))
-        }
+        return windows.compactMap { ($0[displayKey] as? Int).map(UInt64.init) }
     }
 }
