@@ -502,8 +502,11 @@ for (const platform of ['android', 'ios'] as const) {
 			});
 
 			test('fulfill answers the first request after enable, once', async () => {
-				// with no earlier result on screen, a request that was missed cannot look like a dropped tap
-				runMobilecli(['apps', 'terminate', PLAYGROUND_PACKAGE, '--device', deviceOrSkip()]);
+				// with no earlier result on screen, a request that was missed cannot look like a dropped
+				// tap. the app is opened first because ios cannot terminate one that is not running
+				const deviceId = deviceOrSkip();
+				await showNetworkScreen(deviceId, buttons.get);
+				runMobilecli(['apps', 'terminate', PLAYGROUND_PACKAGE, '--device', deviceId]);
 				await withSession(buttons.get, async (id, session) => {
 					await tapForRequest(id, buttons.get, session);
 					const event = await session.nextRequest();
