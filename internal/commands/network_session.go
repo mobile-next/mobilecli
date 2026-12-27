@@ -33,7 +33,8 @@ const (
 	networkBufferMaxBytes = 128 << 20
 
 	// networkMaxRequests bounds the requests a session remembers with their outcomes. A
-	// forgotten one can no longer be answered, but the agent only holds the newest 256.
+	// forgotten one can no longer be answered. That takes 10,000 newer requests within the
+	// 60 seconds the agent keeps one paused.
 	networkMaxRequests = 10_000
 
 	// networkEmptyPollMinWait tells a quiet app from one that no longer intercepts: the
@@ -428,7 +429,7 @@ func (s *networkSession) release() {
 	s.releaseOnce.Do(func() {
 		s.stopPolling()
 		// if this fails the app is gone or suspended. the agent lets every request
-		// continue once nobody has polled it for 15 seconds
+		// continue 15 seconds after its last poll ended, which can take 30 seconds
 		if err := s.interceptor.NetworkDisable(); err != nil {
 			utils.Info("network session %s: disable interception: %v", s.id, err)
 		}

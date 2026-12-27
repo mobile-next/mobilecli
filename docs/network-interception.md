@@ -159,7 +159,8 @@ have no stream, so the client opens a session and polls it. All parameters are i
 
 - `enable` returns once interception is on. `bundleId` must be the app in front.
   After that the session stays with that app, also when a permission dialog or
-  another app covers it. `routes` are the `{url, method?}` patterns described
+  another app covers it. An app left in the background is suspended by the system,
+  and the session then fails, on iOS after about half a minute. `routes` are the `{url, method?}` patterns described
   above; without them every request is paused.
 - `poll` waits up to 20 seconds (`timeout`, in milliseconds) for a
   [paused event](#the-paused-event). Pass the `cursor` of each reply to the next
@@ -169,11 +170,11 @@ have no stream, so the client opens a session and polls it. All parameters are i
 - `answer` takes `action`: `fulfill` (`status`, `headers`, `body`), `continue`
   (`url`, `method`, `headers`, `body`) or `abort` (`errorCode`). `body` is base64,
   and `""` is an empty body. Repeating an answer returns the outcome of the first
-  one. An answer over 1 MiB once encoded is refused and the request stays paused, so
-  it can still be answered.
+  one, for the last 10,000 requests of the session. An answer over 1 MiB once encoded is
+  refused and the request stays paused, so it can still be answered.
 - `disable` ends the session and lets paused requests continue. It is safe to repeat,
   and also succeeds for a session that is not known. If the app cannot be reached, its
-  requests continue by themselves within 15 seconds.
+  requests continue by themselves within about 45 seconds.
 
 Keep polling, even while answering: 60 seconds without a poll ends the session.
 Starting a session is refused while another one, or a `network listen`, is running on

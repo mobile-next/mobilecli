@@ -1478,7 +1478,7 @@ Log streaming session. Connect to sessionUrl to receive application/x-ndjson, on
 
 **Answer a paused network request**
 
-Decides what happens to one paused request. Repeating an answer returns the outcome of the first one. The encoded answer can be at most 1 MiB, larger ones are refused and the request stays paused.
+Decides what happens to one paused request. Repeating an answer returns the outcome of the first one, for the last 10,000 requests of the session. The encoded answer can be at most 1 MiB, larger ones are refused and the request stays paused.
 
 #### Parameters
 
