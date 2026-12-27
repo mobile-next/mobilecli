@@ -171,7 +171,9 @@ have no stream, so the client opens a session and polls it. All parameters are i
   and `""` is an empty body. Repeating an answer returns the outcome of the first
   one. An answer over 1 MiB once encoded is refused and the request stays paused, so
   it can still be answered.
-- `disable` ends the session and lets paused requests continue. It is safe to repeat.
+- `disable` ends the session and lets paused requests continue. It is safe to repeat,
+  and also succeeds for a session that is not known. If the app cannot be reached, its
+  requests continue by themselves within 15 seconds.
 
 Keep polling, even while answering: 60 seconds without a poll ends the session.
 Starting a session is refused while another one, or a `network listen`, is running on

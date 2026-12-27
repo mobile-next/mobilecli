@@ -28,8 +28,12 @@ var secretParams = []string{"p12Password", "headers", "body"}
 // encoding/json does when it fills the request, which ignores case.
 func withoutSecrets(params json.RawMessage) json.RawMessage {
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(params, &fields); err != nil {
+	if len(params) == 0 {
 		return params
+	}
+	if err := json.Unmarshal(params, &fields); err != nil {
+		// no method takes these, and there is no telling what is in them
+		return json.RawMessage(`"***"`)
 	}
 	found := false
 	for name := range fields {

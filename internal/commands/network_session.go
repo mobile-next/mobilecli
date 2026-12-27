@@ -32,9 +32,9 @@ const (
 	// most 256 requests paused, each with up to 256 KiB of body, and all of them fit.
 	networkBufferMaxBytes = 128 << 20
 
-	// networkMaxAnswers bounds the remembered outcomes, well above the 256 requests the
-	// agent can have paused.
-	networkMaxAnswers = 1024
+	// networkMaxRequests bounds the requests a session remembers with their outcomes. A
+	// forgotten one can no longer be answered, but the agent only holds the newest 256.
+	networkMaxRequests = 10_000
 
 	// networkEmptyPollMinWait tells a quiet app from one that no longer intercepts: the
 	// agent holds a poll for about 30 seconds, but answers at once when it is disabled,
@@ -128,19 +128,19 @@ type networkSession struct {
 	releaseOnce sync.Once
 	lease       time.Duration
 
-	mu          sync.Mutex
-	endErr      error         // why the session is over; nil while it is open
-	changed     chan struct{} // closed and replaced when an event arrives, closed at the end
-	events      []networkEvent
-	eventBytes  int
-	lastSeq     int64 // newest event buffered
-	delivered   int64 // newest event returned by a poll
-	acked       int64 // newest event acknowledged, and dropped
-	polls       int   // client polls in progress
-	idleSince   time.Time
-	leaseTimer  *time.Timer
-	answers     map[string]*networkAnswer
-	answerOrder []string // oldest first
+	mu           sync.Mutex
+	endErr       error         // why the session is over; nil while it is open
+	changed      chan struct{} // closed and replaced when an event arrives, closed at the end
+	events       []networkEvent
+	eventBytes   int
+	lastSeq      int64 // newest event buffered
+	delivered    int64 // newest event returned by a poll
+	acked        int64 // newest event acknowledged, and dropped
+	polls        int   // client polls in progress
+	idleSince    time.Time
+	leaseTimer   *time.Timer
+	answers      map[string]*networkAnswer // by id of every request seen, nil until answered
+	requestOrder []string                  // oldest first
 }
 
 // startNetworkSession takes over an interceptor that is already enabled. unclaim gives
@@ -201,6 +201,12 @@ func (s *networkSession) buffer(event json.RawMessage) error {
 	if len(data) > networkPageMaxBytes {
 		return fmt.Errorf("an event of %d bytes is too large to return", len(data))
 	}
+	var request struct {
+		ID string `json:"requestId"`
+	}
+	if err := json.Unmarshal(data, &request); err != nil {
+		return fmt.Errorf("invalid event from the app: %w", err)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.endErr != nil {
@@ -212,6 +218,7 @@ func (s *networkSession) buffer(event json.RawMessage) error {
 	s.lastSeq++
 	s.events = append(s.events, networkEvent{seq: s.lastSeq, data: data})
 	s.eventBytes += len(data)
+	s.rememberLocked(request.ID)
 	close(s.changed)
 	s.changed = make(chan struct{})
 	return nil
@@ -315,7 +322,13 @@ func (s *networkSession) answer(requestID, action string, params map[string]any)
 		s.mu.Unlock()
 		return s.endErr
 	}
-	if previous, ok := s.answers[requestID]; ok {
+	previous, seen := s.answers[requestID]
+	if !seen {
+		s.mu.Unlock()
+		// not sent and not remembered, because the app may use this id later
+		return fmt.Errorf("request is not paused: %s", requestID)
+	}
+	if previous != nil {
 		s.mu.Unlock()
 		<-previous.done
 		if previous.err == nil && previous.decision != decision {
@@ -324,7 +337,7 @@ func (s *networkSession) answer(requestID, action string, params map[string]any)
 		return previous.err
 	}
 	answer := &networkAnswer{decision: decision, done: make(chan struct{})}
-	s.rememberLocked(requestID, answer)
+	s.answers[requestID] = answer
 	s.mu.Unlock()
 
 	defer close(answer.done)
@@ -337,18 +350,14 @@ func (s *networkSession) answer(requestID, action string, params map[string]any)
 	return answer.err
 }
 
-func (s *networkSession) rememberLocked(requestID string, answer *networkAnswer) {
-	s.answers[requestID] = answer
-	s.answerOrder = append(s.answerOrder, requestID)
-	for len(s.answerOrder) > networkMaxAnswers {
-		oldest := s.answerOrder[0]
-		select {
-		case <-s.answers[oldest].done:
-		default:
-			return // still on its way, a repeat has to find it
-		}
-		delete(s.answers, oldest)
-		s.answerOrder = s.answerOrder[1:]
+// rememberLocked lets a request be answered, and forgets the oldest one when there are
+// too many.
+func (s *networkSession) rememberLocked(requestID string) {
+	s.answers[requestID] = nil
+	s.requestOrder = append(s.requestOrder, requestID)
+	if len(s.requestOrder) > networkMaxRequests {
+		delete(s.answers, s.requestOrder[0])
+		s.requestOrder = s.requestOrder[1:]
 	}
 }
 
@@ -408,7 +417,7 @@ func (s *networkSession) endLocked(reason error) {
 	s.events = nil
 	s.eventBytes = 0
 	s.answers = nil
-	s.answerOrder = nil
+	s.requestOrder = nil
 	s.leaseTimer.Stop()
 	close(s.changed)
 }
@@ -418,9 +427,10 @@ func (s *networkSession) endLocked(reason error) {
 func (s *networkSession) release() {
 	s.releaseOnce.Do(func() {
 		s.stopPolling()
-		// if this fails the app is gone, or continues by itself once nobody polls it
+		// if this fails the app is gone or suspended. the agent lets every request
+		// continue once nobody has polled it for 15 seconds
 		if err := s.interceptor.NetworkDisable(); err != nil {
-			utils.Verbose("network session %s: disable interception: %v", s.id, err)
+			utils.Info("network session %s: disable interception: %v", s.id, err)
 		}
 		s.unclaim()
 	})
@@ -518,6 +528,12 @@ func openNetworkSession(provider devices.NetworkInterceptorProvider, deviceID st
 	if err != nil {
 		unclaim()
 		return nil, err
+	}
+	// a daemon that was killed leaves a poll waiting in the app, which would take the
+	// first events. disabling ends it
+	if err := interceptor.NetworkDisable(); err != nil {
+		unclaim()
+		return nil, fmt.Errorf("reset network interception: %w", err)
 	}
 	if err := interceptor.NetworkEnable(req.Routes); err != nil {
 		// it may have been turned on even though the reply was lost
