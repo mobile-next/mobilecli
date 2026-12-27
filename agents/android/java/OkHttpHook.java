@@ -5,12 +5,17 @@ import android.util.Log;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.HashMap;
 import java.util.Iterator;
+import java.util.Locale;
+import java.util.Map;
 
 /** Reflective OkHttp interceptor so the injected dex has no OkHttp dependency. */
 final class OkHttpHook {
@@ -82,7 +87,15 @@ final class OkHttpHook {
 			// not declare isOneShot would then send nothing. Send the captured bytes.
 			request = withBody(request, body);
 		}
-		Network.Verdict verdict = Network.await(method, url, headers, body);
+		Network.Pause pause = Network.pause(method, url, headers, body, isRepeatable(request));
+		if (pause == null) {
+			return call(chain, "proceed", request);
+		}
+		Network.Verdict verdict = Network.await(pause);
+		while (verdict instanceof Network.Fetch) {
+			fetch(chain, request, (Network.Fetch) verdict);
+			verdict = Network.await(pause);
+		}
 		switch (verdict.action) {
 			case "fulfill":
 				return failOpenToIO(request, verdict, true);
@@ -95,9 +108,76 @@ final class OkHttpHook {
 					request = failOpenToIO(request, verdict, false);
 				}
 				return call(chain, "proceed", request);
+			case "lost":
+				throw new IOException("mobilecli network: " + Network.ENDED);
+			case "cancelled":
+				throw new IOException("Canceled");
 			default:
 				throw new IOException("unknown network decision: " + verdict.action);
 		}
+	}
+
+	/**
+	 * Sends the request on the thread of the app, so that its cookies, authentication and
+	 * certificate pinning apply, and reports the response or the error.
+	 */
+	private static void fetch(Object chain, Object request, Network.Fetch fetch) throws Throwable {
+		Object okHttpCall = okHttpCall(chain);
+		if (okHttpCall != null) {
+			Thread watcher = new Thread(() -> Network.watch(fetch, () -> cancel(okHttpCall)), "mobilecli-fetch");
+			watcher.setDaemon(true);
+			watcher.start();
+		}
+		try {
+			Object response = call(chain, "proceed", overrideRequest(request, fetch.params));
+			byte[] body;
+			try {
+				body = readBody(fetch, (InputStream) call(call(response, "body"), "byteStream"));
+			} finally {
+				// OkHttp refuses the next proceed while a response is open
+				call(response, "close");
+			}
+			Network.endFetch(fetch, new JSONObject()
+				.put("url", call(call(response, "request"), "url").toString())
+				.put("status", call(response, "code"))
+				.put("statusText", call(response, "message"))
+				.put("headers", responseHeadersToJson(call(response, "headers"))), body);
+		} catch (Throwable e) {
+			// everything ends up in the event, also what OkHttp throws for a bad override
+			if (okHttpCall != null && Boolean.TRUE.equals(call(okHttpCall, "isCanceled"))) {
+				Network.failFetch(fetch, "the app cancelled the request or stopped waiting for it", true);
+			} else {
+				Network.failFetch(fetch, e.getMessage() == null ? e.toString() : e.getMessage(), false);
+			}
+		}
+	}
+
+	/** The call a chain belongs to, or null before OkHttp 3.9, where it cannot be cancelled from here. */
+	private static Object okHttpCall(Object chain) throws Throwable {
+		try {
+			return call(chain, "call");
+		} catch (NoSuchMethodException e) {
+			return null;
+		}
+	}
+
+	private static void cancel(Object okHttpCall) {
+		try {
+			call(okHttpCall, "cancel");
+		} catch (Throwable e) {
+			Log.w(TAG, "could not cancel a fetch", e);
+		}
+	}
+
+	private static byte[] readBody(Network.Fetch fetch, InputStream stream) throws IOException {
+		ByteArrayOutputStream body = new ByteArrayOutputStream();
+		byte[] buffer = new byte[64 * 1024];
+		int count;
+		while ((count = stream.read(buffer)) != -1) {
+			Network.hold(fetch, count);
+			body.write(buffer, 0, count);
+		}
+		return body.toByteArray();
 	}
 
 	// A malformed host verdict (bad url/method/headers, GET with a body) makes the
@@ -127,6 +207,52 @@ final class OkHttpHook {
 		return result;
 	}
 
+	/**
+	 * Like headersToJson, but keeps every value of a repeated header. Cookies are separated by
+	 * a line break, because a comma can be part of one.
+	 */
+	private static JSONObject responseHeadersToJson(Object headers) throws Throwable {
+		JSONObject result = new JSONObject();
+		Map<String, String> names = new HashMap<>();
+		int size = ((Number) call(headers, "size")).intValue();
+		for (int i = 0; i < size; i++) {
+			String name = (String) call(headers, "name", i);
+			String value = (String) call(headers, "value", i);
+			String first = names.get(name.toLowerCase(Locale.ROOT));
+			if (first == null) {
+				names.put(name.toLowerCase(Locale.ROOT), name);
+				result.put(name, value);
+			} else {
+				String separator = isSetCookie(name) ? "\n" : ", ";
+				result.put(first, result.getString(first) + separator + value);
+			}
+		}
+		return result;
+	}
+
+	private static boolean isSetCookie(String name) {
+		return "set-cookie".equalsIgnoreCase(name);
+	}
+
+	/** False when the body can be written only once, or when there is no telling. */
+	private static boolean isRepeatable(Object request) {
+		try {
+			Object body = call(request, "body");
+			return body == null || !(isTrue(body, "isOneShot") || isTrue(body, "isDuplex"));
+		} catch (Throwable e) {
+			return false;
+		}
+	}
+
+	/** False too when this OkHttp version does not have the method. */
+	private static boolean isTrue(Object target, String name) throws Throwable {
+		try {
+			return Boolean.TRUE.equals(call(target, name));
+		} catch (NoSuchMethodException e) {
+			return false;
+		}
+	}
+
 	private static byte[] requestBodyBytes(Object request) {
 		try {
 			Object body = call(request, "body");
@@ -137,17 +263,8 @@ final class OkHttpHook {
 			if (length < 0 || length > 256 * 1024) {
 				return null;
 			}
-			try {
-				if (Boolean.TRUE.equals(call(body, "isOneShot"))) {
-					return null;
-				}
-			} catch (NoSuchMethodException ignored) {
-			}
-			try {
-				if (Boolean.TRUE.equals(call(body, "isDuplex"))) {
-					return null;
-				}
-			} catch (NoSuchMethodException ignored) {
+			if (isTrue(body, "isOneShot") || isTrue(body, "isDuplex")) {
+				return null;
 			}
 			ClassLoader loader = body.getClass().getClassLoader();
 			Class<?> bufferClass = Class.forName("okio.Buffer", true, loader);
@@ -220,7 +337,11 @@ final class OkHttpHook {
 			Iterator<String> names = headers.keys();
 			while (names.hasNext()) {
 				String name = names.next();
-				call(builder, "addHeader", name, headers.getString(name));
+				String value = headers.getString(name);
+				// OkHttp allows no line break in a header, and a cookie is one header each
+				for (String single : isSetCookie(name) ? value.split("\n") : new String[]{value}) {
+					call(builder, "addHeader", name, single);
+				}
 			}
 		}
 		byte[] bytes = params.has("body") ? Base64.decode(params.getString("body"), Base64.DEFAULT) : new byte[0];
@@ -263,6 +384,8 @@ final class OkHttpHook {
 				}
 			}
 			if (fits) {
+				// the class can be private to OkHttp even though the method is public
+				method.setAccessible(true);
 				return invoke(method, target, args);
 			}
 		}

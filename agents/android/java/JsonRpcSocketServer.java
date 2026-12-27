@@ -6,9 +6,10 @@ import android.util.Log;
 
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStreamReader;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 
@@ -53,7 +54,7 @@ class JsonRpcSocketServer {
 
 	// A larger body is rejected before allocation, and a stalled peer can't pin
 	// the accept thread past the read timeout.
-	private static final int MAX_CONTENT_LENGTH = 1 << 20; // 1 MiB
+	private static final int MAX_CONTENT_LENGTH = 6 << 20; // 6 MiB, the daemon knows it as maxNetworkAnswerBytes
 	private static final int READ_TIMEOUT_MS = 5_000;
 
 	private final String socketName;
@@ -141,7 +142,8 @@ class JsonRpcSocketServer {
 	private void serveConnection(LocalSocket conn) {
 		try {
 			handleConnection(conn);
-		} catch (Exception e) {
+		} catch (Exception | OutOfMemoryError e) {
+			// a message can take several times its size, and must not take the app down with it
 			Log.e(TAG, "Error handling connection", e);
 		} finally {
 			try { conn.close(); } catch (Exception ignored) { }
@@ -171,13 +173,13 @@ class JsonRpcSocketServer {
 
 	private void handleConnection(LocalSocket conn) throws Exception {
 		conn.setSoTimeout(READ_TIMEOUT_MS);
-		BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.ISO_8859_1));
+		InputStream in = new BufferedInputStream(conn.getInputStream());
 
-		if (reader.readLine() == null) return; // request line
+		if (readLine(in) == null) return; // request line
 
 		int contentLength = 0;
 		String line;
-		while ((line = reader.readLine()) != null && !line.isEmpty()) {
+		while ((line = readLine(in)) != null && !line.isEmpty()) {
 			if (line.toLowerCase().startsWith(CONTENT_LENGTH_PREFIX)) {
 				try {
 					contentLength = Integer.parseInt(line.substring(CONTENT_LENGTH_PREFIX.length()).trim());
@@ -192,10 +194,10 @@ class JsonRpcSocketServer {
 			return;
 		}
 
-		char[] body = new char[contentLength];
+		byte[] body = new byte[contentLength];
 		int offset = 0;
 		while (offset < contentLength) {
-			int n = reader.read(body, offset, contentLength - offset);
+			int n = in.read(body, offset, contentLength - offset);
 			if (n == -1) break;
 			offset += n;
 		}
@@ -204,10 +206,24 @@ class JsonRpcSocketServer {
 			return;
 		}
 
-		// the reader is ISO-8859-1 so Content-Length (bytes) maps 1:1 to chars;
-		// recover the original UTF-8 bytes before parsing
-		byte[] raw = new String(body, 0, offset).getBytes(StandardCharsets.ISO_8859_1);
-		writeResponse(conn, handleJsonRpc(new String(raw, StandardCharsets.UTF_8)));
+		writeResponse(conn, handleJsonRpc(new String(body, StandardCharsets.UTF_8)));
+	}
+
+	/** One header line without its line break, or null at the end of the stream. */
+	private static String readLine(InputStream in) throws IOException {
+		ByteArrayOutputStream line = new ByteArrayOutputStream();
+		int b = in.read();
+		if (b == -1) return null;
+		while (b != -1 && b != '\n') {
+			if (b != '\r') line.write(b);
+			b = in.read();
+		}
+		return line.toString("ISO-8859-1");
+	}
+
+	/** JSONObject writes every slash as \/, which can double the size of a base64 body. */
+	static String encode(JSONObject json) {
+		return json.toString().replace("\\/", "/");
 	}
 
 	// A null body is a notification: acknowledged at the HTTP layer with no content.
@@ -262,11 +278,10 @@ class JsonRpcSocketServer {
 
 	private static String result(Object id, Object result) {
 		try {
-			return new JSONObject()
+			return encode(new JSONObject()
 					.put("jsonrpc", JSONRPC_VERSION)
 					.put("id", id == null ? JSONObject.NULL : id)
-					.put("result", result)
-					.toString();
+					.put("result", result));
 		} catch (Exception e) {
 			return error(id, RpcException.INTERNAL_ERROR, "could not serialize result");
 		}

@@ -2390,8 +2390,8 @@
     },
     {
       "name": "device.network.poll",
-      "summary": "Wait for paused network requests",
-      "description": "Returns the paused requests that were not acknowledged yet, waiting for one if there are none. Pass the cursor of each reply to the next call. Events are returned again until then, so a lost reply can be asked for again. A reply is at most 8 MiB, the rest comes with the next call. Fails with an error whose data starts with `network session` when the session is over.",
+      "summary": "Wait for paused network requests and fetched responses",
+      "description": "Returns the events that were not acknowledged yet, waiting for one if there are none: a request that was paused, or the result of a device.network.fetch. Pass the cursor of each reply to the next call. Events are returned again until then, so a lost reply can be asked for again. A reply is at most 8 MiB, the rest comes with the next call. Fails with an error whose data starts with `network session` when the session is over.",
       "params": [
         {
           "name": "deviceId",
@@ -2432,7 +2432,7 @@
       ],
       "result": {
         "name": "page",
-        "description": "Paused requests, oldest first. Empty when none came in time",
+        "description": "Events, oldest first. Empty when none came in time",
         "schema": {
           "type": "object",
           "required": [
@@ -2443,7 +2443,14 @@
             "events": {
               "type": "array",
               "items": {
-                "$ref": "#/components/schemas/NetworkEvent"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/NetworkEvent"
+                  },
+                  {
+                    "$ref": "#/components/schemas/NetworkFetchedEvent"
+                  }
+                ]
               }
             },
             "cursor": {
@@ -2457,7 +2464,7 @@
     {
       "name": "device.network.fulfill",
       "summary": "Fulfill a paused network request",
-      "description": "Answers a paused request with a response you supply. The request never reaches the server. Repeating the call returns the outcome of the first one, for the last 10,000 requests of the session, and a different answer to the same request is refused. The encoded answer can be at most 1 MiB, larger ones are refused and the request stays paused.",
+      "description": "Answers a paused request with a response you supply. The request never reaches the server. Repeating the call returns the outcome of the first one, for the last 10,000 requests of the session, and a different answer to the same request is refused. The body can be at most 4 MiB and the encoded answer 6 MiB, larger ones are refused and the request stays paused.",
       "params": [
         {
           "name": "deviceId",
@@ -2525,7 +2532,7 @@
     {
       "name": "device.network.continue",
       "summary": "Continue a paused network request",
-      "description": "Lets a paused request go to the real server, with optional overrides. Repeating the call returns the outcome of the first one, for the last 10,000 requests of the session, and a different answer to the same request is refused. The encoded answer can be at most 1 MiB, larger ones are refused and the request stays paused.",
+      "description": "Lets a paused request go to the real server, with optional overrides, also when it was fetched already. Repeating the call returns the outcome of the first one, for the last 10,000 requests of the session, and a different answer to the same request is refused. The body can be at most 4 MiB and the encoded answer 6 MiB, larger ones are refused and the request stays paused.",
       "params": [
         {
           "name": "deviceId",
@@ -2642,9 +2649,90 @@
       }
     },
     {
+      "name": "device.network.fetch",
+      "summary": "Get the real response of a paused network request",
+      "description": "Makes the app send a paused request, with optional overrides, and gives the response to the client instead of the app. Returns at once, and the response or the error comes as a `fetched` event of device.network.poll. The request stays paused, to be answered or fetched again. It is never sent again by itself: if the session ends or no answer comes, it fails in the app. Repeating a call with the same fetchId does not send the request again. Refused while another fetch of the request is running, and once the request is answered.",
+      "params": [
+        {
+          "name": "deviceId",
+          "description": "ID of the target device",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "sessionId",
+          "description": "Session ID from device.network.enable",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "requestId",
+          "description": "requestId of the paused request",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "fetchId",
+          "description": "ID chosen by the client for this fetch, which its event carries. Unique for the request",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "url",
+          "description": "Replaces the URL",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "method",
+          "description": "Replaces the HTTP method",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "headers",
+          "description": "Request headers to add or replace. The others are kept",
+          "required": false,
+          "schema": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "name": "body",
+          "description": "Replaces the request body, base64-encoded. An empty string is an empty body",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "success",
+        "description": "Operation result",
+        "schema": {
+          "$ref": "#/components/schemas/SuccessResult"
+        }
+      }
+    },
+    {
       "name": "device.network.disable",
       "summary": "Stop intercepting an app's network requests",
-      "description": "Ends the session. Requests that are still paused continue unchanged. Safe to repeat.",
+      "description": "Ends the session. Requests that are still paused continue unchanged, or fail when they were fetched. Safe to repeat.",
       "params": [
         {
           "name": "deviceId",
@@ -2921,11 +3009,11 @@
         "properties": {
           "type": {
             "type": "string",
-            "description": "Always `paused` for now"
+            "description": "Always `paused`"
           },
           "requestId": {
             "type": "string",
-            "description": "Pass to device.network.fulfill, continue or abort. Unique while the app process lives"
+            "description": "Pass to device.network.fulfill, continue, abort or fetch. Unique while the app process lives"
           },
           "method": {
             "type": "string",
@@ -2960,6 +3048,60 @@
           "stack": {
             "type": "string",
             "description": "Which hook caught the request: `okhttp` or `urlsession`"
+          }
+        }
+      },
+      "NetworkFetchedEvent": {
+        "type": "object",
+        "description": "The result of a device.network.fetch: a response, or an error and then none of the response fields",
+        "required": [
+          "type",
+          "requestId",
+          "fetchId"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `fetched`"
+          },
+          "requestId": {
+            "type": "string",
+            "description": "The paused request"
+          },
+          "fetchId": {
+            "type": "string",
+            "description": "fetchId of the call"
+          },
+          "url": {
+            "type": "string",
+            "description": "URL of the response, after redirects"
+          },
+          "status": {
+            "type": "integer",
+            "description": "HTTP status code"
+          },
+          "statusText": {
+            "type": "string",
+            "description": "Reason phrase of the status line. Empty with HTTP/2, and on iOS"
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Response headers. Repeated ones are joined with a comma, and `set-cookie` with a line break, except on iOS"
+          },
+          "body": {
+            "type": "string",
+            "description": "Response body, base64-encoded"
+          },
+          "error": {
+            "type": "string",
+            "description": "Why there is no response"
+          },
+          "canceled": {
+            "type": "boolean",
+            "description": "true when the app cancelled the request or stopped waiting for it. It cannot be answered any more"
           }
         }
       },

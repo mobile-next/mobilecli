@@ -58,18 +58,28 @@ func (a agentNetwork) NetworkAbort(params map[string]any) error {
 	return err
 }
 
+func (a agentNetwork) NetworkFetch(params map[string]any) error {
+	_, err := agentRequest(a.port, "network.fetch", params)
+	return err
+}
+
 func (a agentNetwork) NetworkDisable() error {
 	_, err := agentRequest(a.port, "network.disable", map[string]any{})
 	return err
 }
 
-// maxNetworkAnswerBytes is the largest message the Android agent accepts (see
-// JsonRpcSocketServer). The same limit applies on iOS, so an answer that works on
-// one platform works on the other.
-const maxNetworkAnswerBytes = 1 << 20
+// maxNetworkAnswerBytes is the largest message the agents accept (see
+// JsonRpcSocketServer.java and server.m). It has room for a base64 body of
+// MaxNetworkBodyBytes and the headers.
+const maxNetworkAnswerBytes = 6 << 20
+
+// MaxNetworkBodyBytes is the largest body of a fetched or fulfilled response. The
+// agents have the same limit for what they fetch (see Network.java and network.m).
+const MaxNetworkBodyBytes = 4 << 20
 
 // EncodeNetworkAnswer returns the message an answer is sent to the agent as, or an
-// error when it is over the size the agent accepts. action is continue, fulfill or abort.
+// error when it is over the size the agent accepts. action is continue, fulfill, abort
+// or fetch.
 func EncodeNetworkAnswer(action string, params map[string]any) ([]byte, error) {
 	payload, err := json.Marshal(jsonRPCRequest{JSONRPC: jsonRPCVersion, ID: "1", Method: "network." + action, Params: params})
 	if err != nil {
