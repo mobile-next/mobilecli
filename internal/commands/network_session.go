@@ -38,8 +38,11 @@ const (
 
 	// networkMaxRequests bounds the requests a session remembers with their outcomes. A
 	// forgotten one can no longer be answered. That takes 10,000 newer requests within the
-	// 60 seconds the agent keeps one paused.
+	// 60 seconds the agent keeps one paused, which start again when a fetch ends.
 	networkMaxRequests = 10_000
+
+	// networkMaxFetchIDBytes keeps the error of a fetch, which carries the id, small.
+	networkMaxFetchIDBytes = 256
 
 	// networkEmptyPollMinWait tells a quiet app from one that no longer intercepts: the
 	// agent holds a poll for about 30 seconds, but answers at once when it is disabled,
@@ -474,12 +477,17 @@ func (s *networkSession) fetch(requestID, fetchID string, params map[string]any)
 	return fetch.err
 }
 
-// fetchEndedLocked lets the request be fetched again. The event of a fetch can come in
-// before the reply to the call that started it.
+// fetchEndedLocked lets the request be fetched again, and counts it as a new one, because
+// the time to answer it starts again. The event of a fetch can come in before the reply to
+// the call that started it.
 func (s *networkSession) fetchEndedLocked(requestID, fetchID string) {
-	if request := s.requests[requestID]; request != nil && request.fetching == fetchID {
-		request.fetching = ""
+	request := s.requests[requestID]
+	if request == nil || request.fetching != fetchID {
+		return
 	}
+	request.fetching = ""
+	oldest := slices.Index(s.requestOrder, requestID)
+	s.requestOrder = append(slices.Delete(s.requestOrder, oldest, oldest+1), requestID)
 }
 
 // deliver sends a call to the agent and settles it.
@@ -494,13 +502,17 @@ func (s *networkSession) deliver(call *networkCall, action string, params map[st
 }
 
 // rememberLocked lets a request be answered, and forgets the oldest one when there are
-// too many.
+// too many. One that is being fetched stays: that can take longer than any answer.
 func (s *networkSession) rememberLocked(requestID string) {
 	s.requests[requestID] = &networkRequest{}
 	s.requestOrder = append(s.requestOrder, requestID)
 	if len(s.requestOrder) > networkMaxRequests {
-		delete(s.requests, s.requestOrder[0])
-		s.requestOrder = s.requestOrder[1:]
+		oldest := slices.IndexFunc(s.requestOrder, func(id string) bool {
+			request := s.requests[id]
+			return request == nil || request.fetching == ""
+		})
+		delete(s.requests, s.requestOrder[oldest])
+		s.requestOrder = slices.Delete(s.requestOrder, oldest, oldest+1)
 	}
 }
 
@@ -792,6 +804,9 @@ func (req NetworkSessionContinueRequest) agentParams() (map[string]any, error) {
 func (req NetworkSessionFetchRequest) agentParams() (map[string]any, error) {
 	if req.FetchID == "" {
 		return nil, fmt.Errorf("fetchId is required")
+	}
+	if len(req.FetchID) > networkMaxFetchIDBytes {
+		return nil, fmt.Errorf("fetchId is too long: %d bytes, the limit is %d", len(req.FetchID), networkMaxFetchIDBytes)
 	}
 	params, err := requestOverrides(req.URL, req.Method, req.Headers, req.Body)
 	params["fetchId"] = req.FetchID

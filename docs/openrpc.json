@@ -2679,7 +2679,7 @@
         },
         {
           "name": "fetchId",
-          "description": "ID chosen by the client for this fetch, which its event carries. Unique for the request",
+          "description": "ID chosen by the client for this fetch, which its event carries. Unique for the request, at most 256 bytes",
           "required": true,
           "schema": {
             "type": "string"

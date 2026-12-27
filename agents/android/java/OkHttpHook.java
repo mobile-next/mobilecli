@@ -137,14 +137,18 @@ final class OkHttpHook {
 				// OkHttp refuses the next proceed while a response is open
 				call(response, "close");
 			}
-			Network.endFetch(fetch, new JSONObject()
+			JSONObject result = new JSONObject()
 				.put("url", call(call(response, "request"), "url").toString())
 				.put("status", call(response, "code"))
 				.put("statusText", call(response, "message"))
-				.put("headers", responseHeadersToJson(call(response, "headers"))), body);
+				.put("headers", responseHeadersToJson(call(response, "headers")));
+			if (isCanceled(okHttpCall)) {
+				throw new IOException("Canceled");
+			}
+			Network.endFetch(fetch, result, body);
 		} catch (Throwable e) {
 			// everything ends up in the event, also what OkHttp throws for a bad override
-			if (okHttpCall != null && Boolean.TRUE.equals(call(okHttpCall, "isCanceled"))) {
+			if (isCanceled(okHttpCall)) {
 				Network.failFetch(fetch, "the app cancelled the request or stopped waiting for it", true);
 			} else {
 				Network.failFetch(fetch, e.getMessage() == null ? e.toString() : e.getMessage(), false);
@@ -159,6 +163,10 @@ final class OkHttpHook {
 		} catch (NoSuchMethodException e) {
 			return null;
 		}
+	}
+
+	private static boolean isCanceled(Object okHttpCall) throws Throwable {
+		return okHttpCall != null && isTrue(okHttpCall, "isCanceled");
 	}
 
 	private static void cancel(Object okHttpCall) {

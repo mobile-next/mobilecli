@@ -394,6 +394,21 @@ func TestRememberedNetworkRequestsAreBounded(t *testing.T) {
 	assert.Len(t, n.session.requestOrder, networkMaxRequests)
 }
 
+func TestRequestIsRememberedDuringAndAfterAFetch(t *testing.T) {
+	n := startNetworkTest(t, newFakeAgent())
+	n.pause("slow")
+	require.NoError(t, n.fetch("slow", "a", NetworkSessionFetchRequest{}))
+	ids := make([]string, networkMaxRequests)
+	for i := range ids {
+		ids[i] = fmt.Sprint(i)
+	}
+	n.pause(ids...)
+	n.agent.fetched("slow", "a")
+	n.pause("next")
+	require.NoError(t, n.abort("slow", ""))
+	require.EqualError(t, n.abort("0", ""), "request is not paused: 0")
+}
+
 func TestAnswerToAnUnknownNetworkRequestIsNotRemembered(t *testing.T) {
 	n := startNetworkTest(t, newFakeAgent())
 	require.EqualError(t, n.abort("1", ""), "request is not paused: 1")
@@ -449,6 +464,7 @@ func TestNetworkFetchParams(t *testing.T) {
 	require.NoError(t, n.fetch("2", "a", NetworkSessionFetchRequest{Body: &empty,
 		URL: "https://b.example", Method: "PUT", Headers: map[string]string{"A": "1"}}))
 	require.EqualError(t, n.fetch("1", "", NetworkSessionFetchRequest{}), "fetchId is required")
+	require.EqualError(t, n.fetch("1", strings.Repeat("x", 257), NetworkSessionFetchRequest{}), "fetchId is too long: 257 bytes, the limit is 256")
 	require.EqualError(t, n.fetch("1", "b", NetworkSessionFetchRequest{Body: &notBase64}), "body must be base64")
 	require.EqualError(t, n.fetch("3", "a", NetworkSessionFetchRequest{}), "request is not paused: 3")
 	assert.Equal(t, []sentAnswer{

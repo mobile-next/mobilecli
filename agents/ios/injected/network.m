@@ -512,10 +512,10 @@ static NSURLSession *interceptClone(NSURLSession *session) {
             [stateLock waitUntilDate:deadline];
         }
         NSMutableArray *batch = [NSMutableArray array];
-        NSUInteger bytes = 0;
+        NSUInteger bytes = 1024; // for what goes around the events
         while (generation == started && events.count) {
             MobileEvent *event = events.firstObject;
-            bytes += event.encodedBytes;
+            bytes += event.encodedBytes + 1; // the comma
             if (bytes > kMaxPollBytes && batch.count) {
                 break; // the rest goes to the next poll
             }
@@ -696,6 +696,9 @@ static NSURLSessionConfiguration *forwardConfiguration(void) {
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
     [session finishTasksAndInvalidate];
+    // this object lives as long as the request, and the body is only counted until here
+    NSData *body = _body;
+    _body = nil;
     NSString *problem = _problem ?: error.localizedDescription;
     if (!problem && !_response) {
         problem = @"not an HTTP response";
@@ -717,8 +720,7 @@ static NSURLSessionConfiguration *forwardConfiguration(void) {
         @"status": @(_response.statusCode),
         @"statusText": @"", // Foundation does not say what the server sent
         @"headers": headers,
-    } body:_body];
-    _body = nil; // the event has it now
+    } body:body];
 }
 @end
 

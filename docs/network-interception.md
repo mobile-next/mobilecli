@@ -235,7 +235,7 @@ A fetch without a response gives an error instead:
 | `error` | Why there is no response. Then only the IDs and `canceled` come with it. |
 | `canceled` | Present and `true` when the app cancelled the request, or stopped waiting for it, during the fetch. The request is over then and cannot be answered. |
 
-- You choose the `fetchId`. Repeating a call with the same `fetchId` never sends the
+- You choose the `fetchId`, at most 256 bytes. Repeating a call with the same `fetchId` never sends the
   request again, and one with other content is refused. Use a new `fetchId` to fetch the
   request once more, after the event of the previous fetch.
 - Every fetch gives one event, unless you answer the request before it, or the session ends.
@@ -251,7 +251,8 @@ A fetch without a response gives an error instead:
   most 16 MiB of response bodies that were not polled yet. Past a limit the fetch gives
   an error, and the request can still be answered.
 - A request body that can only be sent once cannot be fetched, unless you pass another
-  `body`. On iOS that is every body that the app sends as a stream, or over 256 KiB.
+  `body`. On iOS that is one that reaches the agent as a stream with no known length or
+  over 256 KiB, and `URLSession` hands on most bodies as a stream.
 - iOS decompresses the body, and removes `content-encoding` and `content-length`. OkHttp
   does the same, except when the app or your `headers` set `accept-encoding`: then the body
   is as the server sent it, and `content-encoding` says how.

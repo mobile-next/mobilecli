@@ -1640,7 +1640,7 @@ Makes the app send a paused request, with optional overrides, and gives the resp
 | `deviceId` | `string` | ✓ | ID of the target device |
 | `sessionId` | `string` | ✓ | Session ID from device.network.enable |
 | `requestId` | `string` | ✓ | requestId of the paused request |
-| `fetchId` | `string` | ✓ | ID chosen by the client for this fetch, which its event carries. Unique for the request |
+| `fetchId` | `string` | ✓ | ID chosen by the client for this fetch, which its event carries. Unique for the request, at most 256 bytes |
 | `url` | `string` |  | Replaces the URL |
 | `method` | `string` |  | Replaces the HTTP method |
 | `headers` | `object` |  | Request headers to add or replace. The others are kept |

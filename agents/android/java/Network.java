@@ -169,9 +169,9 @@ final class Network {
 						break;
 					}
 				}
-				int bytes = 0;
+				int bytes = 1024; // for what goes around the events
 				while (generation == started && !EVENTS.isEmpty()) {
-					bytes += EVENTS.getFirst().encodedBytes;
+					bytes += EVENTS.getFirst().encodedBytes + 1; // the comma
 					if (bytes > MAX_POLL_BYTES && batch.length() > 0) {
 						break; // the rest goes to the next poll
 					}
@@ -271,7 +271,10 @@ final class Network {
 				}
 				try { LOCK.wait(Math.min(pause.deadline - now, 1000)); } catch (InterruptedException e) {
 					Thread.currentThread().interrupt();
-					endUnansweredLocked(pause);
+					// something may have come in while this thread waited for the lock
+					if (pause.verdict == null && pause.fetch == null) {
+						endUnansweredLocked(pause);
+					}
 				}
 			}
 			if (pause.verdict == null) {
