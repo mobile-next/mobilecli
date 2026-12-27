@@ -971,15 +971,15 @@ test.describe('Android emulator discovery', () => {
 	test('lists every running emulator once, by its avd name', ({deviceType}) => {
 		test.skip(deviceType !== 'emulator', 'only an emulator has an avd');
 
-		// what adb sees, so an emulator that discovery leaves out fails the test
+		// what adb sees, so an emulator that discovery leaves out fails the test. An
+		// emulator that gives no avd name at all is listed under its serial.
 		const serials = runningEmulatorSerials();
 		test.skip(serials.length === 0, 'No running Android emulator found');
-		const expected = serials.map(avdNameOf).sort();
+		const expected = serials.map(serial => avdNameOf(serial) || serial).sort();
 
 		const devices: Device[] = mobilecli(['devices', '--platform', 'android', '--type', 'emulator', '--include-offline']).devices;
 		const running = devices.filter(device => device.state === 'online').map(device => device.id).sort();
 
-		expect(running).not.toContainEqual(expect.stringMatching(/^emulator-\d+$/));
 		expect(running).toEqual(expected);
 		const ids = devices.map(device => device.id);
 		expect(new Set(ids).size).toBe(ids.length);
