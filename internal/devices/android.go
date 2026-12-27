@@ -508,15 +508,16 @@ func (d *AndroidDevice) LaunchApp(bundleID string, opts LaunchOptions) error {
 	return startAndroidActivity(bundleID, component, d.isAppRunning(bundleID), extras, d.runAdbShell)
 }
 
+var launchAccessDenied = regexp.MustCompile(`(?m)Permission Denial: starting Intent.* (?:not exported from uid |requires \w+(?:\.\w+)+\r?$)`)
+
 func startAndroidActivity(bundleID, explicit string, running bool, extras []string, shell func(...string) ([]byte, error)) error {
-	start := func(component string) (notExported bool, err error) {
+	start := func(component string) (denied bool, err error) {
 		output, err := shell(launchArgs(component, running, extras)...)
-		notExported = bytes.Contains(output, []byte("Permission Denial: starting Intent")) &&
-			bytes.Contains(output, []byte(" not exported from uid "))
+		denied = launchAccessDenied.Match(output)
 		if err != nil {
-			return notExported, fmt.Errorf("failed to launch app %s: %w\nOutput: %s", bundleID, err, string(output))
+			return denied, fmt.Errorf("failed to launch app %s: %w\nOutput: %s", bundleID, err, string(output))
 		}
-		if notExported {
+		if denied {
 			return true, fmt.Errorf("failed to launch app %s: %s", bundleID, output)
 		}
 		if reason := amStartError(string(output)); reason != "" {
@@ -546,7 +547,7 @@ func startAndroidActivity(bundleID, explicit string, running bool, extras []stri
 		lastErr = err
 	}
 
-	// We got the system chooser or Android rejected a preferred private alias.
+	// We got the system chooser or Android denied access to the preferred activity.
 	// Keep Package Manager order and never retry an ambiguous failure.
 	output, err = shell("cmd", "package", "query-activities", "--components",
 		"-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", bundleID)

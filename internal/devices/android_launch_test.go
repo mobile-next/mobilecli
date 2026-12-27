@@ -72,6 +72,7 @@ func TestStartAndroidActivity(t *testing.T) {
 	const chooser = "priority=0 preferredOrder=0 match=0x0 specificIndex=-1 isDefault=false\r\nandroid/com.android.internal.app.ResolverActivity\r\n"
 	const both = first + "\r\n" + second + "\r\n"
 	const denied = "java.lang.SecurityException: Permission Denial: starting Intent { cmp=com.example/.Home$Alias } not exported from uid 10132"
+	const restricted = "java.lang.SecurityException: Permission Denial: starting Intent { cmp=com.example/.Home$Alias } from null (pid=1692, uid=2000) requires com.example.OWNER\r\n"
 	failed := errors.New("exit status 255")
 	for _, tt := range []struct {
 		name, explicit, resolved, activities string
@@ -82,6 +83,9 @@ func TestStartAndroidActivity(t *testing.T) {
 	}{
 		{name: "preferred activity", resolved: second, wantStarts: []string{second}},
 		{name: "private preferred alias", resolved: first, activities: both, output: denied, err: failed, wantStarts: []string{first, second}},
+		{name: "preferred alias requires permission", resolved: first, activities: both, output: restricted, err: failed, wantStarts: []string{first, second}},
+		{name: "restricted alias with zero exit", resolved: chooser, activities: both, output: restricted, wantStarts: []string{first, second}},
+		{name: "explicit restricted alias", explicit: first, output: restricted, err: failed, wantErr: true, wantStarts: []string{first}},
 		{name: "explicit private alias", explicit: first, output: denied, err: failed, wantErr: true, wantStarts: []string{first}},
 		{name: "only private alias", resolved: first, activities: first, output: denied, wantErr: true, wantStarts: []string{first}},
 		{name: "preserves package manager order", resolved: chooser, activities: both, wantStarts: []string{first}},
