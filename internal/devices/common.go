@@ -390,9 +390,10 @@ type AppLinksApprovable interface {
 // NetworkInterceptorProvider is implemented by devices that can attach a network
 // interceptor to the debuggable foreground app. Resolving the interceptor
 // injects/locates the in-app agent, so it can fail when no debuggable app is in
-// front; callers resolve it once per operation.
+// front; callers resolve it once per operation. A non-empty bundleID requires
+// that app to be the one in front; empty accepts any app.
 type NetworkInterceptorProvider interface {
-	NetworkInterceptor() (NetworkInterceptable, error)
+	NetworkInterceptor(bundleID string) (NetworkInterceptable, error)
 }
 
 // NetworkInterceptable observes and intercepts the HTTP traffic of the app the

@@ -26,8 +26,8 @@ static NSString *const kErrorDomain = @"mobilecli.network";
 
 @interface MobileNetwork (Internals)
 + (BOOL)matches:(NSURLRequest *)request;
-+ (nullable NSString *)pauseRequest:(NSURLRequest *)request;
-+ (NSDictionary *)waitFor:(NSString *)requestId;
++ (nullable MobilePause *)pauseRequest:(NSURLRequest *)request;
++ (NSDictionary *)waitFor:(MobilePause *)pause;
 + (void)cancel:(nullable NSString *)requestId;
 @end
 
@@ -36,6 +36,8 @@ static NSMutableArray<NSDictionary *> *routes;
 static NSMutableArray<NSDictionary *> *events;
 static NSMutableDictionary<NSString *, MobilePause *> *paused;
 static BOOL enabled;
+// Counts enable and disable calls, so that a poll from before one leaves later events alone.
+static NSUInteger generation;
 static NSUInteger sequence;
 static NSInteger pollers;
 static NSDate *lastPollEnd;
@@ -224,7 +226,7 @@ static NSURLSession *interceptClone(NSURLSession *session) {
     return match;
 }
 
-+ (nullable NSString *)pauseRequest:(NSURLRequest *)request {
++ (nullable MobilePause *)pauseRequest:(NSURLRequest *)request {
     [stateLock lock];
     if (!matchesLocked(request) || paused.count >= kMaxPaused) {
         [stateLock unlock];
@@ -250,14 +252,15 @@ static NSURLSession *interceptClone(NSURLSession *session) {
     [events addObject:event];
     [stateLock broadcast];
     [stateLock unlock];
-    return requestId;
+    return pause;
 }
 
-+ (NSDictionary *)waitFor:(NSString *)requestId {
+// Takes the pause itself: by the time this runs it may be answered and, when interception
+// was turned off right after, no longer be in `paused`.
++ (NSDictionary *)waitFor:(MobilePause *)pause {
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:kDecisionTimeout];
     [stateLock lock];
-    MobilePause *pause = paused[requestId];
-    while (pause && !pause.verdict) {
+    while (!pause.verdict) {
         NSDate *now = [NSDate date];
         if (!enabled || [now compare:deadline] != NSOrderedAscending ||
             (pollers == 0 && [now timeIntervalSinceDate:lastPollEnd] >= kPollGrace)) {
@@ -266,11 +269,9 @@ static NSURLSession *interceptClone(NSURLSession *session) {
         }
         [stateLock waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:1]];
     }
-    NSDictionary *verdict = pause.verdict ?: @{@"action": @"continue"};
-    [paused removeObjectForKey:requestId];
-    if (pause.event) {
-        [events removeObject:pause.event];
-    }
+    NSDictionary *verdict = pause.verdict;
+    [paused removeObjectForKey:pause.event[@"requestId"]];
+    [events removeObject:pause.event];
     [stateLock unlock];
     return verdict;
 }
@@ -330,6 +331,7 @@ static NSURLSession *interceptClone(NSURLSession *session) {
         [events removeAllObjects];
         routes = next;
         enabled = YES;
+        generation++;
         lastPollEnd = [NSDate date];
         [stateLock broadcast];
         [stateLock unlock];
@@ -338,12 +340,16 @@ static NSURLSession *interceptClone(NSURLSession *session) {
     if ([method isEqualToString:@"network.poll"]) {
         NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:kPollTimeout];
         [stateLock lock];
+        NSUInteger started = generation;
         pollers++;
-        while (enabled && !events.count && [[NSDate date] compare:deadline] == NSOrderedAscending) {
+        while (enabled && generation == started && !events.count && [[NSDate date] compare:deadline] == NSOrderedAscending) {
             [stateLock waitUntilDate:deadline];
         }
-        NSArray *batch = [events copy];
-        [events removeAllObjects];
+        NSArray *batch = @[];
+        if (generation == started) {
+            batch = [events copy];
+            [events removeAllObjects];
+        }
         pollers--;
         lastPollEnd = [NSDate date];
         [stateLock unlock];
@@ -352,6 +358,7 @@ static NSURLSession *interceptClone(NSURLSession *session) {
     if ([method isEqualToString:@"network.disable"]) {
         [stateLock lock];
         enabled = NO;
+        generation++;
         [routes removeAllObjects];
         [events removeAllObjects];
         releaseAllLocked();
@@ -488,13 +495,14 @@ static NSURLRequest *materializeSmallBody(NSURLRequest *request) {
     _clientModes = mode && ![mode isEqualToString:NSDefaultRunLoopMode]
         ? @[NSDefaultRunLoopMode, mode] : @[NSDefaultRunLoopMode];
     _sourceRequest = materializeSmallBody(self.request);
-    _requestId = [MobileNetwork pauseRequest:_sourceRequest];
-    if (!_requestId) {
+    MobilePause *pause = [MobileNetwork pauseRequest:_sourceRequest];
+    if (!pause) {
         [self forward:_sourceRequest];
         return;
     }
+    _requestId = pause.event[@"requestId"];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSDictionary *verdict = [MobileNetwork waitFor:self->_requestId];
+        NSDictionary *verdict = [MobileNetwork waitFor:pause];
         [self onClientThread:^{
             [self applyVerdict:verdict];
         }];
