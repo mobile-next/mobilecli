@@ -122,12 +122,7 @@ func TestStartAndroidActivity(t *testing.T) {
 					return []byte(tt.activities), nil
 				}
 				component := args[len(args)-1]
-				want := []string{"am", "start", "--display", defaultDisplayID}
-				if tt.explicit == "" {
-					want = append(want, "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER")
-				}
-				want = append(want, "--es", "key", "value", "-n", component)
-				if !slices.Equal(args, want) {
+				if !slices.Equal(args, []string{"am", "start", "--display", defaultDisplayID, "--es", "key", "value", "-n", component}) {
 					t.Fatalf("unexpected command: %q", args)
 				}
 				starts = append(starts, component)
@@ -139,6 +134,41 @@ func TestStartAndroidActivity(t *testing.T) {
 			err := startAndroidActivity(pkg, tt.explicit, true, []string{"--es", "key", "value"}, shell)
 			if (err != nil) != tt.wantErr || !slices.Equal(starts, tt.wantStarts) || queried != (tt.activities != "") {
 				t.Fatalf("started %v, queried %v, err = %v", starts, queried, err)
+			}
+		})
+	}
+}
+
+func TestStartAndroidActivityLaunchIntent(t *testing.T) {
+	const component = "com.example/.Main"
+	launcher := []string{"-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER"}
+	extras := []string{"--es", "flag", "on"}
+	for _, tt := range []struct {
+		name     string
+		explicit string
+		running  bool
+		extras   []string
+		want     []string
+	}{
+		{name: "resume from home", running: true, want: launcher},
+		{name: "explicit activity", explicit: component, running: true},
+		{name: "new arguments for running app", running: true, extras: extras, want: extras},
+		{name: "cold start with arguments", extras: extras, want: slices.Concat([]string{"--activity-clear-task"}, launcher, extras)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var started []string
+			shell := func(args ...string) ([]byte, error) {
+				if args[0] == "cmd" {
+					return []byte(component), nil
+				}
+				started = args
+				return nil, nil
+			}
+			err := startAndroidActivity("com.example", tt.explicit, tt.running, tt.extras, shell)
+			want := append([]string{"am", "start", "--display", defaultDisplayID}, tt.want...)
+			want = append(want, "-n", component)
+			if err != nil || !slices.Equal(started, want) {
+				t.Fatalf("got %q, err = %v, want %q", started, err, want)
 			}
 		})
 	}

@@ -511,10 +511,11 @@ func (d *AndroidDevice) LaunchApp(bundleID string, opts LaunchOptions) error {
 var launchAccessDenied = regexp.MustCompile(`(?m)Permission Denial: starting Intent.* (?:not exported from uid |requires \w+(?:\.\w+)+\r?$)`)
 
 func startAndroidActivity(bundleID, explicit string, running bool, extras []string, shell func(...string) ([]byte, error)) error {
-	// Match the home screen's intent. A bare component can reopen the
-	// root activity instead of resuming the screen the user left.
+	// Use the home screen's intent for cold starts and plain resumes so
+	// Android keeps the current screen. When passing new extras to a running
+	// app, matching the home intent can silently reuse the previous values.
 	intent := extras
-	if explicit == "" {
+	if explicit == "" && (!running || len(extras) == 0) {
 		intent = append([]string{"-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER"}, extras...)
 	}
 	start := func(component string) (denied bool, err error) {
