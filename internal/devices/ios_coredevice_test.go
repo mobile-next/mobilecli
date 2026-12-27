@@ -4,10 +4,12 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +22,7 @@ import (
 	"time"
 
 	"github.com/mobile-next/mobilecli/internal/devices/devicekit"
+	"github.com/mobile-next/mobilecli/internal/utils"
 	"howett.net/plist"
 )
 
@@ -91,6 +94,58 @@ func TestParseDevicectlOutputReturnsDevicectlError(t *testing.T) {
 	_, err = parseDevicectlOutput(data)
 	if err == nil || err.Error() != "The specified device was not found. (Name: 00000000-BAD)" {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestCoreDeviceLaunchDiagnostics(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX xcrun stub")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	const stub = `#!/bin/sh
+printf '%s\n' "$@" > "$ARGS_FILE"
+printf '%s' "$OUTPUT"
+printf 'launch failed: %s\n' "$*" >&2
+exit "$STATUS"
+`
+	if err := os.WriteFile(filepath.Join(dir, "xcrun"), []byte(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	argsFile := filepath.Join(dir, "args")
+	t.Setenv("ARGS_FILE", argsFile)
+	var logs bytes.Buffer
+	defer log.SetOutput(log.Writer())
+	defer utils.SetVerbose(utils.IsVerbose())
+	log.SetOutput(&logs)
+	utils.SetVerbose(true)
+
+	const failure = `{"info":{"outcome":"failed"},"error":{"userInfo":{"NSLocalizedDescription":{"string":"device locked: sample-value"}}}}`
+	for _, tc := range []struct{ status, output, reason string }{
+		{"1", failure, "device locked"},
+		{"0", failure, "device locked"},
+		{"1", "", "launch failed"},
+	} {
+		t.Setenv("OUTPUT", tc.output)
+		t.Setenv("STATUS", tc.status)
+		logs.Reset()
+		d := &IOSDevice{Udid: "phone"}
+		opts := LaunchOptions{Env: map[string]string{"DEMO": "sample-value"}, Arguments: []string{"-flag"}}
+		err := d.launchAppOverCoreDevice("example.app", opts)
+		if err == nil || !strings.Contains(err.Error(), tc.reason) {
+			t.Fatalf("want %q in error, got %v", tc.reason, err)
+		}
+		var exit *exec.ExitError
+		if tc.status != "0" && !errors.As(err, &exit) {
+			t.Fatalf("missing process error: %v", err)
+		}
+		if !strings.Contains(logs.String(), "device process launch") || strings.Contains(logs.String()+err.Error(), "sample-value") {
+			t.Fatalf("unexpected diagnostics: %s / %v", logs.String(), err)
+		}
+		args, err := os.ReadFile(argsFile)
+		if err != nil || !strings.Contains(string(args), "--environment-variables\n{\"DEMO\":\"sample-value\"}\nexample.app\n--json-output\n-\n-q\n--\n-flag\n") {
+			t.Fatalf("xcrun received %q: %v", args, err)
+		}
 	}
 }
 

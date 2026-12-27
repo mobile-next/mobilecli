@@ -30,6 +30,9 @@ const (
 	// iosTransportEnv=coredevice reaches every real iOS device over CoreDevice,
 	// even one usbmuxd has on USB, and never calls usbmuxd.
 	iosTransportEnv = "MOBILECLI_IOS_TRANSPORT"
+
+	// Discovery and runner persistence both depend on Apple's host tools.
+	coreDeviceSupported = runtime.GOOS == "darwin"
 )
 
 func coreDeviceForced() bool {
@@ -90,20 +93,59 @@ func runDevicectl(args ...string) (json.RawMessage, error) {
 		args, rest = args[:i], args[i:]
 	}
 	full = append(append(append(full, args...), "--json-output", "-", "-q"), rest...)
-	utils.Verbose("[%s] xcrun %s", IOSTransportCoreDevice, strings.Join(full, " "))
+
+	// Only the subprocess gets the launch environment and application arguments.
+	var env string
+	if i := slices.Index(args, "--environment-variables"); i >= 0 && i+1 < len(args) {
+		env = args[i+1]
+		args = slices.Clone(args)
+		args[i+1] = "[redacted]"
+	}
+	command := "devicectl " + strings.Join(args, " ")
+	utils.Verbose("[%s] xcrun %s", IOSTransportCoreDevice, command)
 	cmd := exec.CommandContext(context.Background(), "xcrun", full...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, runErr := cmd.Output()
 	result, err := parseDevicectlOutput(out)
-	if err != nil && runErr != nil {
-		return nil, fmt.Errorf("devicectl %s: %w: %s", strings.Join(args, " "), runErr, strings.TrimSpace(stderr.String()))
+	if failure, ok := err.(devicectlFailure); ok {
+		err = devicectlFailure(redactDevicectlDetail(failure.Error(), env))
+		if runErr != nil {
+			err = fmt.Errorf("%w: %w", err, runErr)
+		}
+	} else if runErr != nil {
+		err = runErr
+		if detail := strings.TrimSpace(stderr.String()); detail != "" {
+			err = fmt.Errorf("%w: %s", runErr, redactDevicectlDetail(detail, env))
+		}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("devicectl %s: %w", strings.Join(args, " "), err)
+		return nil, fmt.Errorf("%s: %w", command, err)
 	}
 	return result, nil
 }
+
+// devicectl can echo the original arguments or a single value in an error.
+func redactDevicectlDetail(detail, env string) string {
+	if env == "" {
+		return detail
+	}
+	detail = strings.ReplaceAll(detail, env, "[redacted]")
+	var values map[string]string
+	if json.Unmarshal([]byte(env), &values) == nil {
+		for _, value := range values {
+			if value != "" {
+				detail = strings.ReplaceAll(detail, value, "[redacted]")
+			}
+		}
+	}
+	return detail
+}
+
+// A device-specific failure is more informative than stderr or an exit code.
+type devicectlFailure string
+
+func (e devicectlFailure) Error() string { return string(e) }
 
 // parseDevicectlOutput returns the result of a devicectl --json-output document,
 // or devicectl's own error message when the command failed.
@@ -126,7 +168,7 @@ func parseDevicectlOutput(data []byte) (json.RawMessage, error) {
 	}
 	if out.Info.Outcome != "success" {
 		if out.Error != nil && out.Error.UserInfo.Description.String != "" {
-			return nil, fmt.Errorf("%s", out.Error.UserInfo.Description.String)
+			return nil, devicectlFailure(out.Error.UserInfo.Description.String)
 		}
 		return nil, fmt.Errorf("devicectl outcome %q", out.Info.Outcome)
 	}
@@ -197,7 +239,7 @@ func parseDevicectlTunnelIP(result json.RawMessage) (string, error) {
 // listCoreDevices returns the physical devices CoreDevice can reach, or none
 // where devicectl is missing.
 func listCoreDevices() []coreDevice {
-	if runtime.GOOS != "darwin" {
+	if !coreDeviceSupported {
 		return nil
 	}
 	result, err := runDevicectl("list", "devices")

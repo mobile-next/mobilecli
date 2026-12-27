@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -49,7 +48,7 @@ func iosAgentDir(udid string) (string, error) {
 // SaveIOSAgentRunner keeps the signed runner on macOS, even for USB installs,
 // so the phone can later switch to CoreDevice. Other hosts need only the IPA.
 func SaveIOSAgentRunner(udid, ipaPath string) error {
-	if runtime.GOOS != "darwin" {
+	if !coreDeviceSupported {
 		return nil
 	}
 	dir, err := iosAgentDir(udid)
