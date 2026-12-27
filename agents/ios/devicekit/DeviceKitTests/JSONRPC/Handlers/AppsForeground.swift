@@ -36,7 +36,7 @@ struct AppsForegroundMethodHandler: RPCMethodHandler {
         }
 
         guard let bundleId = foregroundApp.bundleID else {
-            throw RPCMethodError.internalError("No bundleID in apps_foreground found")
+            throw RPCMethodError.internalError("No bundleID in device.apps.foreground found")
         }
 
         let pid = foregroundApp.processID
