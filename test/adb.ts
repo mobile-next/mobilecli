@@ -10,13 +10,30 @@ export function adbSerialOf(device: Device): string {
 		return device.id;
 	}
 	const serials = adb([], ['devices']).split('\n')
-		.filter(line => line.startsWith('emulator-'))
-		.map(line => line.split('\t')[0]);
-	const serial = serials.find(candidate => adb(['-s', candidate], ['emu', 'avd', 'name']).split('\n')[0].trim() === device.id);
-	if (!serial) {
-		throw new Error(`no running emulator is the avd ${device.id} (emulators: ${serials.join(', ')})`);
+		.map(line => line.trim().split('\t'))
+		.filter(([serial, state]) => serial.startsWith('emulator-') && state === 'device')
+		.map(([serial]) => serial);
+	const avds = serials.map(serial => ({serial, avd: avdNameOf(serial)}));
+	const match = avds.find(({avd}) => avd === device.id);
+	if (!match) {
+		const running = avds.map(({serial, avd}) => `${serial} is ${avd || 'an unnamed avd'}`).join(', ');
+		throw new Error(`no running emulator is the avd ${device.id} (${running || 'no emulator is running'})`);
 	}
-	return serial;
+	return match.serial;
+}
+
+// the avd name, read as mobilecli reads it (readAVDName in internal/devices/android.go):
+// newer images give it in ro.boot.qemu.avd_name, Android 11 (api 30) only in
+// ro.kernel.qemu.avd_name. 'adb emu avd name' is not used: adb 37 sends the command
+// to the emulator console but prints none of its reply.
+function avdNameOf(serial: string): string {
+	for (const property of ['ro.boot.qemu.avd_name', 'ro.kernel.qemu.avd_name']) {
+		const name = adb(['-s', serial], ['shell', 'getprop', property]).trim();
+		if (name) {
+			return name;
+		}
+	}
+	return '';
 }
 
 function adbPath(): string {
