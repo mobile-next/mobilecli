@@ -152,7 +152,7 @@ have no stream, so the client opens a session and polls it. All parameters are i
 
 | Method | Params | Returns |
 |---|---|---|
-| `device.network.enable` | `{deviceId, bundleId, routes?}` | `{sessionId}` |
+| `device.network.enable` | `{deviceId, bundleId}` | `{sessionId}` |
 | `device.network.poll` | `{deviceId, sessionId, cursor?, timeout?}` | `{events, cursor}` |
 | `device.network.fulfill` | `{deviceId, sessionId, requestId, status?, headers?, body?}` | `{status:"ok"}` |
 | `device.network.continue` | `{deviceId, sessionId, requestId, url?, method?, headers?, body?}` | `{status:"ok"}` |
@@ -160,9 +160,10 @@ have no stream, so the client opens a session and polls it. All parameters are i
 | `device.network.disable` | `{deviceId, sessionId}` | `{status:"ok"}` |
 
 - `enable` returns once interception is on. `bundleId` must be the app in front.
-  After that the session stays with that app, also when a permission dialog covers
-  it. `routes` are the `{url, method?}` patterns described above; without them every
-  request is paused.
+  After that the session stays with that app, also when a permission dialog covers it.
+- Every request the app makes is paused, and the client decides what happens to each
+  one. It has to `continue` the ones it does not care about. The API has no URL
+  patterns: `--pause` belongs to `network listen`.
 - Another app in front is different: the system may suspend the one behind it, on iOS
   within seconds. A short visit is fine, but the session fails if the app stays
   suspended for more than about 30 seconds, or if you answer one of its requests

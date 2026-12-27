@@ -65,12 +65,10 @@ var (
 
 // ─── Request types ────────────────────────────────────────────
 
-// NetworkEnableRequest are the params for device.network.enable. No routes means
-// every request is paused.
+// NetworkEnableRequest are the params for device.network.enable.
 type NetworkEnableRequest struct {
-	DeviceID string                 `json:"deviceId"`
-	BundleID string                 `json:"bundleId"`
-	Routes   []devices.NetworkRoute `json:"routes,omitempty"`
+	DeviceID string `json:"deviceId"`
+	BundleID string `json:"bundleId"`
 }
 
 // NetworkEnableResponse identifies the session for the other device.network.* methods.
@@ -565,7 +563,8 @@ func openNetworkSession(provider devices.NetworkInterceptorProvider, deviceID st
 		unclaim()
 		return nil, fmt.Errorf("reset network interception: %w", err)
 	}
-	if err := interceptor.NetworkEnable(req.Routes); err != nil {
+	// no routes: every request is paused, and which ones matter is up to the client
+	if err := interceptor.NetworkEnable(nil); err != nil {
 		// it may have been turned on even though the reply was lost
 		_ = interceptor.NetworkDisable()
 		unclaim()

@@ -318,6 +318,15 @@ async function startRpcClient(): Promise<RpcClient> {
 	}
 }
 
+type PolledRequests = {
+	events: PausedEvent[];
+	cursor: number;
+};
+
+function isButtonRequest(event: PausedEvent): boolean {
+	return /\/(todos|posts)(\/|$)/.test(new URL(event.url).pathname);
+}
+
 // one device.network session, calling the api methods the way a client does
 class ApiSession {
 	private cursor?: number;
@@ -328,11 +337,24 @@ class ApiSession {
 		return this.rpc.call(`device.network.${method}`, {deviceId: this.deviceId, sessionId: this.sessionId, ...params});
 	}
 
-	// returns what is not acknowledged yet, without keeping the new cursor
-	async poll(params: RpcParams = {}): Promise<{events: PausedEvent[]; cursor: number}> {
-		const response = await this.call('poll', {cursor: this.cursor, ...params});
-		expect(response.error).toBeUndefined();
-		return response.result;
+	// waits up to timeout ms for the requests the playground buttons send, and returns the
+	// ones not acknowledged yet, without keeping the new cursor. the api pauses every
+	// request the app makes, so this lets all others continue.
+	async poll(timeout = 20000): Promise<PolledRequests> {
+		const deadline = Date.now() + timeout;
+		for (;;) {
+			const response = await this.call('poll', {cursor: this.cursor, timeout: Math.max(deadline - Date.now(), 0)});
+			expect(response.error).toBeUndefined();
+			const polled: PolledRequests = response.result;
+			for (const event of polled.events.filter(event => !isButtonRequest(event))) {
+				await this.answer(event, 'continue', {});
+			}
+			const events = polled.events.filter(isButtonRequest);
+			if (events.length > 0 || Date.now() >= deadline) {
+				return {events, cursor: polled.cursor};
+			}
+			this.cursor = polled.cursor;
+		}
 	}
 
 	// returns the next request, which the poll after this one acknowledges
@@ -354,9 +376,7 @@ class ApiSession {
 async function enableNetwork(rpc: RpcClient, deviceId: string): Promise<ApiSession> {
 	const retryUntil = Date.now() + 10000;
 	for (;;) {
-		const response = await rpc.call('device.network.enable', {
-			deviceId, bundleId: PLAYGROUND_PACKAGE, routes: [{url: TODOS}, {url: '**/posts', method: 'POST'}],
-		});
+		const response = await rpc.call('device.network.enable', {deviceId, bundleId: PLAYGROUND_PACKAGE});
 		if (response.result) {
 			return new ApiSession(rpc, deviceId, response.result.sessionId);
 		}
@@ -376,7 +396,7 @@ async function tapForRequest(deviceId: string, button: string, session: ApiSessi
 	const before = readNetworkResult(deviceId);
 	for (let attempt = 0; attempt < 3; attempt++) {
 		tapButton(deviceId, button);
-		if ((await session.poll({timeout: 5000})).events.length > 0) {
+		if ((await session.poll(5000)).events.length > 0) {
 			return;
 		}
 		expect(readNetworkResult(deviceId), `${button} was not intercepted`).toBe(before);
@@ -527,7 +547,7 @@ for (const platform of ['android', 'ios'] as const) {
 					expect(lost.events).toHaveLength(1);
 					const event = await session.nextRequest();
 					expect(event).toEqual(lost.events[0]);
-					expect((await session.poll({timeout: 0})).events).toEqual([]);
+					expect((await session.poll(0)).events).toEqual([]);
 					await session.answer(event, 'abort', {errorCode: 'failed'});
 					await expectResultToContain(id, 'error');
 				});

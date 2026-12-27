@@ -30,6 +30,7 @@ type fakeAgent struct {
 
 	mu       sync.Mutex
 	inFront  string
+	routes   []devices.NetworkRoute
 	answers  []sentAnswer
 	enabled  bool
 	disables int
@@ -42,9 +43,10 @@ func (f *fakeAgent) NetworkInterceptor(bundleID string) (devices.NetworkIntercep
 	return f, nil
 }
 
-func (f *fakeAgent) NetworkEnable([]devices.NetworkRoute) error {
+func (f *fakeAgent) NetworkEnable(routes []devices.NetworkRoute) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.routes = routes
 	f.enabled = true
 	return nil
 }
@@ -94,7 +96,7 @@ func (f *fakeAgent) isEnabled() bool {
 	return f.enabled
 }
 
-// pause makes the app send a request that matches a route.
+// pause makes the app send requests.
 func (f *fakeAgent) pause(ids ...string) {
 	for _, id := range ids {
 		f.events <- json.RawMessage(fmt.Sprintf(`{"requestId":%q}`, id))
@@ -218,6 +220,11 @@ func requestIDs(t *testing.T, page *NetworkPollResponse) []string {
 		ids = append(ids, event.RequestID)
 	}
 	return ids
+}
+
+func TestNetworkSessionPausesEveryRequest(t *testing.T) {
+	n := startNetworkTest(t, newFakeAgent())
+	assert.Empty(t, n.agent.routes)
 }
 
 func TestNetworkPollReplaysEventsUntilTheyAreAcknowledged(t *testing.T) {
