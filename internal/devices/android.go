@@ -511,8 +511,14 @@ func (d *AndroidDevice) LaunchApp(bundleID string, opts LaunchOptions) error {
 var launchAccessDenied = regexp.MustCompile(`(?m)Permission Denial: starting Intent.* (?:not exported from uid |requires \w+(?:\.\w+)+\r?$)`)
 
 func startAndroidActivity(bundleID, explicit string, running bool, extras []string, shell func(...string) ([]byte, error)) error {
+	// Match the home screen's intent. A bare component can reopen the
+	// root activity instead of resuming the screen the user left.
+	intent := extras
+	if explicit == "" {
+		intent = append([]string{"-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER"}, extras...)
+	}
 	start := func(component string) (denied bool, err error) {
-		output, err := shell(launchArgs(component, running, extras)...)
+		output, err := shell(launchArgs(component, running, intent)...)
 		denied = launchAccessDenied.Match(output)
 		if err != nil {
 			return denied, fmt.Errorf("failed to launch app %s: %w\nOutput: %s", bundleID, err, string(output))
@@ -576,12 +582,12 @@ func startAndroidActivity(bundleID, explicit string, running bool, extras []stri
 // permission prompt, stays on top: a plain start just resumes it. When the app isn't
 // running, clear the task so the launch shows the app. When it is running, keep the
 // task so launching brings the app to the front as it was.
-func launchArgs(component string, isRunning bool, extras []string) []string {
+func launchArgs(component string, isRunning bool, intent []string) []string {
 	args := []string{"am", "start", "--display", defaultDisplayID}
 	if !isRunning {
 		args = append(args, "--activity-clear-task")
 	}
-	args = append(args, extras...)
+	args = append(args, intent...)
 	return append(args, "-n", component)
 }
 

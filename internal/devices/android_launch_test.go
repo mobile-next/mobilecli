@@ -122,7 +122,12 @@ func TestStartAndroidActivity(t *testing.T) {
 					return []byte(tt.activities), nil
 				}
 				component := args[len(args)-1]
-				if !slices.Equal(args, []string{"am", "start", "--display", defaultDisplayID, "--es", "key", "value", "-n", component}) {
+				want := []string{"am", "start", "--display", defaultDisplayID}
+				if tt.explicit == "" {
+					want = append(want, "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER")
+				}
+				want = append(want, "--es", "key", "value", "-n", component)
+				if !slices.Equal(args, want) {
 					t.Fatalf("unexpected command: %q", args)
 				}
 				starts = append(starts, component)
