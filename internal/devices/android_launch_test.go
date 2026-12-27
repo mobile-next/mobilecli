@@ -271,3 +271,20 @@ func Test_launchExtras(t *testing.T) {
 		}
 	}
 }
+
+func TestHasAppProcess(t *testing.T) {
+	for _, tt := range []struct {
+		names string
+		want  bool
+	}{
+		{"NAME\ncom.example.app\n", true},
+		{"NAME\r\n  com.example.app:ui  \r\nother\r\n", true},
+		{"NAME\ncom.example.application:ui\ncom.example.app.other\n", false},
+		{"NAME\nother:com.example.app\n", false},
+		{"", false},
+	} {
+		if got := hasAppProcess(tt.names, "com.example.app"); got != tt.want {
+			t.Errorf("hasAppProcess(%q) = %v, want %v", tt.names, got, tt.want)
+		}
+	}
+}

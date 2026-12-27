@@ -599,11 +599,26 @@ func launchExtras(arguments []string) ([]string, error) {
 	return extras, nil
 }
 
-// isAppRunning reports whether the package has a live process. pidof exits non-zero
-// when there is none.
+// isAppRunning reports whether the package has a live process. Try the default process first.
 func (d *AndroidDevice) isAppRunning(bundleID string) bool {
 	output, err := d.runAdbShell("pidof", bundleID)
-	return err == nil && strings.TrimSpace(string(output)) != ""
+	if err == nil && strings.TrimSpace(string(output)) != "" {
+		return true
+	}
+	// An activity with android:process=":ui" can be alive without a
+	// process named exactly after its package. Keep its task on relaunch.
+	output, err = d.runAdbShell("ps", "-A", "-o", "NAME")
+	return err == nil && hasAppProcess(string(output), bundleID)
+}
+
+func hasAppProcess(names, bundleID string) bool {
+	for line := range strings.Lines(names) {
+		name := strings.TrimSpace(line)
+		if name == bundleID || strings.HasPrefix(name, bundleID+":") {
+			return true
+		}
+	}
+	return false
 }
 
 // TerminateApp stops an app. `am force-stop` succeeds for any package name, so a
