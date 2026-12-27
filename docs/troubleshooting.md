@@ -17,3 +17,14 @@ Turn multitasking off before you automate an iPad, on real devices and simulator
 & Multitasking). Turn off **Stage Manager** and **Allow Multiple Apps**.
 
 See [#428](https://github.com/mobile-next/mobilecli/issues/428).
+
+## iOS simulator: "macOS does not allow control of this app"
+
+`device settings apply --animations`, `network listen` and the webview commands
+work inside the app in front, so macOS must let mobilecli control it.
+
+- Apple's own apps, such as Settings, can never be controlled. Use an app that you
+  installed.
+- For any other app, check that developer tools may control other processes, with
+  `DevToolsSecurity -status`. It is usually on already where Xcode is used. If it is
+  off, turn it on once per Mac with `sudo DevToolsSecurity -enable`.

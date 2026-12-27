@@ -86,3 +86,25 @@ func TestLLDBIsTriedWhenTheToolCannotStart(t *testing.T) {
 	_, err := runSimHelperFrom(t.TempDir(), []byte("#!/no/such/interpreter\n"), "animations", "1", "off")
 	require.True(t, shouldFallBackToLLDB(err), "got: %v", err)
 }
+
+func TestAnimationsOfAppleAppsAreSkippedWhenRefused(t *testing.T) {
+	require.NoError(t, animationsError(errAppControlRefused, "com.apple.Preferences", "off"))
+}
+
+func TestAnimationsOfOtherAppsFailWhenRefused(t *testing.T) {
+	err := animationsError(errAppControlRefused, "com.example.app", "off")
+	require.ErrorIs(t, err, errAppControlRefused)
+	require.ErrorContains(t, err, "com.example.app")
+}
+
+func TestOtherAnimationFailuresAreReported(t *testing.T) {
+	require.NoError(t, animationsError(nil, "com.example.app", "off"))
+
+	err := animationsError(errors.New("the app exited"), "com.apple.Preferences", "off")
+	require.ErrorContains(t, err, "the app exited")
+}
+
+func TestLoadingTheAgentSaysWhenControlIsRefused(t *testing.T) {
+	_, err := portFromInjectOutput(lldbOutputWhenAppIsProtected)
+	require.ErrorIs(t, err, errAppControlRefused)
+}

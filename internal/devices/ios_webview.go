@@ -231,6 +231,9 @@ func portFromInjectOutput(out string) (int, error) {
 	if m := dlerrorFromLLDB.FindStringSubmatch(out); m != nil {
 		return 0, fmt.Errorf("could not load the agent into the app: %s", m[1])
 	}
+	if lldbAttachRefused.MatchString(out) {
+		return 0, errAppControlRefused
+	}
 	return 0, fmt.Errorf("could not parse port from lldb output:\n%s", out)
 }
 

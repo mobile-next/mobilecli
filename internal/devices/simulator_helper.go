@@ -104,14 +104,20 @@ func (s *SimulatorDevice) SetAnimationsEnabled(enabled bool) error {
 		state = "on"
 	}
 	err := setAppAnimations(app.pid, state)
-	if errors.Is(err, errAppControlRefused) {
-		utils.Verbose("animations of %s are not changed: %v", app.bundleID, err)
+	return animationsError(err, app.bundleID, state)
+}
+
+// animationsError skips Apple's own apps, which can never be controlled. For any other
+// app a refusal is an error, or the user would think that the animations changed.
+func animationsError(err error, bundleID, state string) error {
+	if err == nil {
 		return nil
 	}
-	if err != nil {
-		return fmt.Errorf("failed to turn animations %s in %s: %w", state, app.bundleID, err)
+	if errors.Is(err, errAppControlRefused) && strings.HasPrefix(bundleID, "com.apple.") {
+		utils.Verbose("animations of %s are not changed: %v", bundleID, err)
+		return nil
 	}
-	return nil
+	return fmt.Errorf("failed to turn animations %s in %s: %w", state, bundleID, err)
 }
 
 func setAppAnimations(pid int, state string) error {

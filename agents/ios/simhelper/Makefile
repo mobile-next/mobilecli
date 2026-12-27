@@ -6,6 +6,9 @@ OUTPUT := $(OUTPUT_DIR)/simhelper
 
 .PHONY: all clean
 
+# or a tool that could not be signed would be left, and embedded by the next build
+.DELETE_ON_ERROR:
+
 all: $(OUTPUT)
 
 # without the debugger entitlement, macOS does not let the tool control an app

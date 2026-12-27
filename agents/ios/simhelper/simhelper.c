@@ -526,6 +526,7 @@ static void startCallThread(uint64_t scratch) {
     check(mach_port_extract_right(task, name, MACH_MSG_TYPE_COPY_SEND, &worker, &type), "find the new thread");
 
     check(thread_terminate(callThread), "end the first thread");
+    mach_port_deallocate(task, (mach_port_name_t)threadSelf); // mach_thread_self() added it
     callThread = MACH_PORT_NULL;
     hasPendingFault = false;
 
