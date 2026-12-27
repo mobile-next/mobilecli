@@ -1,9 +1,12 @@
 package com.mobilenext.mobilecli;
 
 import android.content.ClipData;
+import android.content.ClipDescription;
 import android.os.IBinder;
+import android.os.PersistableBundle;
 
 import java.lang.reflect.Method;
+import java.util.UUID;
 
 /**
  * System clipboard via the IClipboard binder service, so it works from an
@@ -18,11 +21,36 @@ public class Clipboard {
 
 	// The clipboard service attributes the call to this caller; shell's package.
 	private static final String CALLING_PACKAGE = "com.android.shell";
+	private static final String PASTE_ID = "com.mobilenext.mobilecli.PASTE_ID";
 	private static final int USER_ID = 0;
 	private static final int DEVICE_ID = 0; // Context.DEVICE_ID_DEFAULT
 
 	static void setText(String text) throws Exception {
+		setClip(ClipData.newPlainText("mobilecli", text));
+	}
+
+	static String setPasteText(String text) throws Exception {
+		String id = UUID.randomUUID().toString();
 		ClipData clip = ClipData.newPlainText("mobilecli", text);
+		PersistableBundle extras = new PersistableBundle();
+		extras.putString(PASTE_ID, id);
+		clip.getDescription().setExtras(extras);
+		setClip(clip);
+		return id;
+	}
+
+	// An app may copy even the same text while we wait for the editor.
+	// Check the marker without reading the new clip's contents.
+	static void clearPaste(String id) throws Exception {
+		Method method = findMethod("getPrimaryClipDescription");
+		ClipDescription description = (ClipDescription) method.invoke(clipboard(), buildArgs(method, null));
+		PersistableBundle extras = description == null ? null : description.getExtras();
+		if (extras != null && id.equals(extras.getString(PASTE_ID))) {
+			clear();
+		}
+	}
+
+	private static void setClip(ClipData clip) throws Exception {
 		Method method = findMethod("setPrimaryClip", ClipData.class);
 		method.invoke(clipboard(), buildArgs(method, clip));
 	}

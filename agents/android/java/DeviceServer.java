@@ -192,12 +192,12 @@ public class DeviceServer {
 	// The server handles one request at a time. Keep the clipboard write,
 	// Ctrl+V and cleanup together so another paste cannot get in between.
 	private static JSONObject paste(UiAutomation automation, String text) throws Exception {
-		Clipboard.setText(text);
+		String pasteId = Clipboard.setPasteText(text);
 		try {
 			return pasteAndWaitForTextChange(automation);
 		} finally {
 			try {
-				Clipboard.clear();
+				Clipboard.clearPaste(pasteId);
 			} catch (Exception e) {
 				// The text may already be in the field. Do not invite a retry.
 				System.err.println("Failed to clear clipboard after paste: " + e.getMessage());
