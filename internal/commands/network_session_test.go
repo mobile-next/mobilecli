@@ -190,10 +190,15 @@ func (n *networkTest) abort(id, errorCode string) error {
 
 // answerEveryWay calls all three methods, which have to refuse a session alike.
 func (n *networkTest) answerEveryWay(id string) []error {
+	badStatus, notBase64 := 0, "{}"
 	return []error{
 		n.fulfill(id, NetworkSessionFulfillRequest{}),
 		n.proceed(id, NetworkSessionContinueRequest{}),
 		n.abort(id, ""),
+		// the session comes first, also when the rest is wrong
+		n.fulfill(id, NetworkSessionFulfillRequest{Status: &badStatus}),
+		n.proceed(id, NetworkSessionContinueRequest{Body: &notBase64}),
+		n.abort("", ""),
 	}
 }
 

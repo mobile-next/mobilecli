@@ -397,10 +397,15 @@ func (s *networkSession) send(action string, params map[string]any) error {
 	}
 }
 
-func (s *networkSession) isOpen() bool {
+// ended returns why the session is over, or nil while it is open.
+func (s *networkSession) ended() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.endErr == nil
+	return s.endErr
+}
+
+func (s *networkSession) isOpen() bool {
+	return s.ended() == nil
 }
 
 // expire ends the session unless a poll came in after the lease timer fired.
@@ -608,12 +613,15 @@ func NetworkSessionAbortCommand(req NetworkSessionAbortRequest) *CommandResponse
 	return answerNetworkRequest(req.NetworkPausedRequest, networkAbort, req.agentParams)
 }
 
-// answerNetworkRequest looks the session up before anything else, so that a client always
+// answerNetworkRequest checks the session before anything else, so that a client always
 // learns that its session is over. agentParams reports everything the agent would reject,
 // because a decision that reached the agent cannot be corrected.
 func answerNetworkRequest(paused NetworkPausedRequest, action string, agentParams func() (map[string]any, error)) *CommandResponse {
 	session, err := findNetworkSession(paused.DeviceID, paused.SessionID)
 	if err != nil {
+		return NewErrorResponse(err)
+	}
+	if err := session.ended(); err != nil {
 		return NewErrorResponse(err)
 	}
 	if paused.RequestID == "" {
