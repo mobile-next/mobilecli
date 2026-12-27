@@ -368,6 +368,22 @@ async function enableNetwork(rpc: RpcClient, deviceId: string): Promise<ApiSessi
 	}
 }
 
+// taps the button until its request is paused, and leaves the event for the next poll.
+// attaching pauses the app, and a tap right after that is sometimes dropped by ios. only
+// a tap that changed nothing on screen is repeated: a new result there means the request
+// ran without being intercepted.
+async function tapForRequest(deviceId: string, button: string, session: ApiSession): Promise<void> {
+	const before = readNetworkResult(deviceId);
+	for (let attempt = 0; attempt < 3; attempt++) {
+		tapButton(deviceId, button);
+		if ((await session.poll({timeout: 5000})).events.length > 0) {
+			return;
+		}
+		expect(readNetworkResult(deviceId), `${button} was not intercepted`).toBe(before);
+	}
+	throw new Error(`${button} sent no request after 3 taps`);
+}
+
 function base64(text: string): string {
 	return Buffer.from(text).toString('base64');
 }
@@ -487,7 +503,7 @@ for (const platform of ['android', 'ios'] as const) {
 
 			test('fulfill answers the first request after enable, once', async () => {
 				await withSession(buttons.get, async (id, session) => {
-					tapButton(id, buttons.get);
+					await tapForRequest(id, buttons.get, session);
 					const event = await session.nextRequest();
 					const response = {status: 200, body: base64('{"mocked":true}')};
 					await session.answer(event, 'fulfill', response);
@@ -501,7 +517,7 @@ for (const platform of ['android', 'ios'] as const) {
 
 			test('poll returns an event again until its cursor comes back', async () => {
 				await withSession(buttons.get, async (id, session) => {
-					tapButton(id, buttons.get);
+					await tapForRequest(id, buttons.get, session);
 					const lost = await session.poll();
 					expect(lost.events).toHaveLength(1);
 					const event = await session.nextRequest();
@@ -514,7 +530,7 @@ for (const platform of ['android', 'ios'] as const) {
 
 			test('continue replaces the body, and an oversized answer can be corrected', async () => {
 				await withSession(buttons.post, async (id, session) => {
-					tapButton(id, buttons.post);
+					await tapForRequest(id, buttons.post, session);
 					const event = await session.nextRequest();
 					const oversized = await session.call('fulfill', {
 						requestId: event.requestId, body: base64('x'.repeat(1024 * 1024)),
@@ -527,7 +543,7 @@ for (const platform of ['android', 'ios'] as const) {
 
 			test('fulfill with an empty body and a 404', async () => {
 				await withSession(buttons.get, async (id, session) => {
-					tapButton(id, buttons.get);
+					await tapForRequest(id, buttons.get, session);
 					await session.answer(await session.nextRequest(), 'fulfill', {status: 404, body: ''});
 					await expectResultToContain(id, `${buttons.getResult} 404`);
 				});
@@ -535,7 +551,7 @@ for (const platform of ['android', 'ios'] as const) {
 
 			test('disable releases a paused request and can be repeated', async () => {
 				await withSession(buttons.get, async (id, session) => {
-					tapButton(id, buttons.get);
+					await tapForRequest(id, buttons.get, session);
 					await session.nextRequest();
 					for (let i = 0; i < 2; i++) {
 						expect((await session.call('disable')).result).toEqual({status: 'ok'});
