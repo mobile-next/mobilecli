@@ -614,6 +614,53 @@ test.describe("device.clipboard", () => {
     expect(result.text).toBe(text);
   });
 
+  const calls = [
+    ["device.clipboard.set", { text: "devicekit" }],
+    ["device.clipboard.get", {}],
+  ] as const;
+
+  for (const [method, params] of calls) {
+    test(`the home screen is back when ${method} returns`, async ({ request }) => {
+      await returnToPortraitHomeScreen(request);
+      await sleep(3000);
+
+      returnsResult(await rpc(request, method, params));
+
+      const { bundleId } = returnsResult(await rpc(request, "device.apps.foreground"));
+      expect(bundleId).toBe("com.apple.springboard");
+    });
+
+    test(`a tap right after ${method} reaches the app in front`, async ({ request }) => {
+      // so that a lost tap fails on the keyboard, not on the time limit
+      test.setTimeout(60_000);
+      await rpc(request, "device.apps.terminate", { bundleId: SAFARI_BUNDLE_ID });
+      await sleep(1000);
+      returnsResult(await rpc(request, "device.apps.launch", { bundleId: SAFARI_BUNDLE_ID }));
+
+      try {
+        let addressField: any;
+        await expect
+          .poll(async () => {
+            const tree = returnsResult(await rpc(request, "device.dump.ui"));
+            addressField = elementsOfType(tree, "XCUIElementTypeTextField").find((field) => field.rect.width > 0);
+            return addressField;
+          }, { message: "no address field in Safari", timeout: 15_000 })
+          .toBeDefined();
+        await sleep(1000);
+        const { x, y, width, height } = addressField.rect;
+
+        returnsResult(await rpc(request, method, params));
+        returnsResult(await rpc(request, "device.io.tap", { x: x + width / 2, y: y + height / 2 }));
+
+        await expect
+          .poll(async () => returnsResult(await rpc(request, "device.io.keyboard.status")).visible, { message: "the keyboard never came up" })
+          .toBe(true);
+      } finally {
+        await rpc(request, "device.apps.terminate", { bundleId: SAFARI_BUNDLE_ID });
+      }
+    });
+  }
+
   test("returns empty text after setting an empty clipboard", async ({ request }) => {
     returnsResult(await rpc(request, "device.clipboard.set", { text: "" }));
     const result = returnsResult(await rpc(request, "device.clipboard.get"));
