@@ -1596,7 +1596,7 @@ Operation result
 
 **Start intercepting an app's network requests**
 
-Attaches to a debuggable app and pauses every HTTP request it makes until each is answered with device.network.fulfill, device.network.continue or device.network.abort. There is no filter: the client continues the requests it does not care about. Returns once interception is on. The session stays with this app when a permission dialog covers it, and closes when nobody polls it for 60 seconds. Only one listener can run per device, this one or `mobilecli network listen`. Attaching can take well over 10 seconds on iOS.
+Attaches to a debuggable app and pauses every HTTP request it can intercept until each is answered with device.network.fulfill, device.network.continue or device.network.abort. There is no filter: the client continues the requests it does not care about. Returns once interception is on. The session stays with this app when a permission dialog covers it, and closes when nobody polls it for 60 seconds. Only one listener can run per device, this one or `mobilecli network listen`. Attaching can take well over 10 seconds on iOS.
 
 #### Parameters
 

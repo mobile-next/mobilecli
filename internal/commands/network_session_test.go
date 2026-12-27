@@ -223,8 +223,14 @@ func requestIDs(t *testing.T, page *NetworkPollResponse) []string {
 }
 
 func TestNetworkSessionPausesEveryRequest(t *testing.T) {
-	n := startNetworkTest(t, newFakeAgent())
-	assert.Empty(t, n.agent.routes)
+	// routes are for the client to match, also when it sends some
+	var req NetworkEnableRequest
+	require.NoError(t, json.Unmarshal([]byte(`{"bundleId":"`+testApp+`","routes":[{"url":"**/never-match/**"}]}`), &req))
+	agent := newFakeAgent()
+	session, err := openNetworkSession(agent, t.Name(), req)
+	require.NoError(t, err)
+	defer session.close()
+	assert.Empty(t, agent.routes)
 }
 
 func TestNetworkPollReplaysEventsUntilTheyAreAcknowledged(t *testing.T) {

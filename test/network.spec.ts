@@ -324,7 +324,9 @@ type PolledRequests = {
 };
 
 function isButtonRequest(event: PausedEvent): boolean {
-	return /\/(todos|posts)(\/|$)/.test(new URL(event.url).pathname);
+	const {hostname, pathname} = new URL(event.url);
+	const endpoint = `${event.method} ${pathname}`;
+	return hostname === 'jsonplaceholder.typicode.com' && (endpoint === 'GET /todos/1' || endpoint === 'POST /posts');
 }
 
 // one device.network session, calling the api methods the way a client does
@@ -601,7 +603,12 @@ for (const platform of ['android', 'ios'] as const) {
 			test('poll reports that the app was closed', async () => {
 				await withSession(buttons.get, async (id, session) => {
 					runMobilecli(['apps', 'terminate', PLAYGROUND_PACKAGE, '--device', id]);
-					expect((await session.call('poll')).error?.data).toContain('network session failed: ');
+					// events from before the app was closed may still come first
+					let response = await session.call('poll');
+					for (let i = 0; i < 5 && !response.error; i++) {
+						response = await session.call('poll', {cursor: response.result.cursor});
+					}
+					expect(response.error?.data).toContain('network session failed: ');
 				});
 			});
 		});
