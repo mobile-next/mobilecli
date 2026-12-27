@@ -783,7 +783,28 @@ func findGetpropValue(dump, property string) (string, bool) {
 
 // getAVDName returns the AVD name for an emulator, or empty string if not an emulator
 func getAVDName(transportID string) (string, error) {
-	return getAndroidProperty(transportID, "ro.boot.qemu.avd_name")
+	return readAVDName(func(property string) (string, error) {
+		return getAndroidProperty(transportID, property)
+	})
+}
+
+// readAVDName reads the AVD name with getprop. Newer emulator images give it in
+// ro.boot.qemu.avd_name. Older ones, such as Android 11 (API 30), leave that empty
+// and give it only in ro.kernel.qemu.avd_name, so that one is read when the first
+// is empty. A failure to read the second keeps the name empty, as before, so the
+// emulator is still listed under its serial.
+func readAVDName(getprop func(property string) (string, error)) (string, error) {
+	name, err := getprop("ro.boot.qemu.avd_name")
+	if err != nil || name != "" {
+		return name, err
+	}
+
+	name, err = getprop("ro.kernel.qemu.avd_name")
+	if err != nil {
+		utils.Verbose("Failed to read ro.kernel.qemu.avd_name: %v", err)
+		return "", nil
+	}
+	return name, nil
 }
 
 func getAndroidDeviceName(deviceID, avdName, model string) string {

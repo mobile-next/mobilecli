@@ -961,6 +961,26 @@ test.describe('Android Tests', () => {
 	});
 });
 
+// apart from 'Android Tests', whose beforeAll needs the adb serial of the device:
+// this only asks mobilecli, so it also runs when that lookup fails
+test.describe('Android emulator discovery', () => {
+	// mobilecli names an emulator by its avd. A running emulator listed under its adb
+	// serial (emulator-5554) is also listed as an offline avd, and 'device boot' never
+	// finds the emulator it started. Android 11 (api 30) images give the avd name only
+	// in ro.kernel.qemu.avd_name, not in ro.boot.qemu.avd_name.
+	test('lists every running emulator once, by its avd name', ({deviceType}) => {
+		test.skip(deviceType !== 'emulator', 'only an emulator has an avd');
+
+		const devices: Device[] = mobilecli(['devices', '--platform', 'android', '--type', 'emulator', '--include-offline']).devices;
+		const running = devices.filter(device => device.state === 'online');
+		test.skip(running.length === 0, 'No running Android emulator found');
+
+		expect(running.map(device => device.id)).not.toContainEqual(expect.stringMatching(/^emulator-\d+$/));
+		const ids = devices.map(device => device.id);
+		expect(new Set(ids).size).toBe(ids.length);
+	});
+});
+
 // every command routed through here answers with a json envelope; asserting it
 // centrally means a change to the output format fails these tests instead of
 // silently passing because only the exit code was checked

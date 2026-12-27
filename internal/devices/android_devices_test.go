@@ -1,6 +1,10 @@
 package devices
 
-import "testing"
+import (
+	"errors"
+	"slices"
+	"testing"
+)
 
 func TestSplitAdbDevicesLine(t *testing.T) {
 	tests := []struct {
@@ -65,6 +69,84 @@ func TestFindGetpropValue(t *testing.T) {
 			value, found := findGetpropValue(tt.dump, tt.property)
 			if found != tt.found || value != tt.value {
 				t.Fatalf("got (%q, %v), want (%q, %v)", value, found, tt.value, tt.found)
+			}
+		})
+	}
+}
+
+func TestReadAVDName(t *testing.T) {
+	const bootProperty = "ro.boot.qemu.avd_name"
+	const kernelProperty = "ro.kernel.qemu.avd_name"
+	errGetprop := errors.New("getprop failed")
+
+	tests := []struct {
+		name       string
+		properties map[string]string
+		failing    string
+		want       string
+		wantErr    error
+		read       []string
+	}{
+		{
+			name:       "a newer image gives it in ro.boot, and ro.kernel is not read",
+			properties: map[string]string{bootProperty: "Pixel_9_API_37_0"},
+			want:       "Pixel_9_API_37_0",
+			read:       []string{bootProperty},
+		},
+		{
+			name:       "an Android 11 image gives it only in ro.kernel",
+			properties: map[string]string{kernelProperty: "Android_11_API_30"},
+			want:       "Android_11_API_30",
+			read:       []string{bootProperty, kernelProperty},
+		},
+		{
+			name:       "ro.boot wins when both are set",
+			properties: map[string]string{bootProperty: "Pixel_9_API_37_0", kernelProperty: "other"},
+			want:       "Pixel_9_API_37_0",
+			read:       []string{bootProperty},
+		},
+		{
+			name:       "neither is set",
+			properties: map[string]string{},
+			want:       "",
+			read:       []string{bootProperty, kernelProperty},
+		},
+		{
+			name:       "a failure to read ro.boot is returned, and ro.kernel is not read",
+			properties: map[string]string{kernelProperty: "Android_11_API_30"},
+			failing:    bootProperty,
+			wantErr:    errGetprop,
+			read:       []string{bootProperty},
+		},
+		{
+			name:       "a failure to read ro.kernel keeps the name empty",
+			properties: map[string]string{},
+			failing:    kernelProperty,
+			want:       "",
+			read:       []string{bootProperty, kernelProperty},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var read []string
+			getprop := func(property string) (string, error) {
+				read = append(read, property)
+				if property == tt.failing {
+					return "", errGetprop
+				}
+				return tt.properties[property], nil
+			}
+
+			got, err := readAVDName(getprop)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Fatalf("got %q, want %q", got, tt.want)
+			}
+			if !slices.Equal(read, tt.read) {
+				t.Fatalf("read %v, want %v", read, tt.read)
 			}
 		})
 	}
