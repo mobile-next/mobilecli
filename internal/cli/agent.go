@@ -28,6 +28,8 @@ var agentInstallCmd = &cobra.Command{
 			DeviceID:            deviceId,
 			Force:               agentForce,
 			ProvisioningProfile: absLocalPath(agentProvisioningProfile),
+			P12:                 absLocalPath(agentP12),
+			P12Password:         p12Password(agentP12),
 		})
 	},
 }
@@ -53,4 +55,5 @@ func init() {
 	agentUninstallCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to uninstall the agent from")
 	agentInstallCmd.Flags().BoolVar(&agentForce, "force", false, "force install even if agent is already installed")
 	agentInstallCmd.Flags().StringVar(&agentProvisioningProfile, "provisioning-profile", "", "path to a .mobileprovision file to use for re-signing (required for real iOS devices)")
+	agentInstallCmd.Flags().StringVar(&agentP12, "p12", "", p12FlagUsage)
 }

@@ -339,6 +339,38 @@ func (d *AndroidDevice) serverRequest(method string, params any) (json.RawMessag
 	return agentRequest(port, method, params)
 }
 
+// foregroundPackage is the app in front, as the DeviceServer sees it.
+type foregroundPackage struct {
+	// "" while one app hands over to the next, or when the app is too busy to answer
+	Name       string `json:"packageName"`
+	Debuggable bool   `json:"debuggable"`
+	// when this build was installed, in ms since the epoch, 0 if unknown
+	InstalledAt int64 `json:"installedAt"`
+}
+
+// foregroundPackage asks the DeviceServer for the app in front: one request,
+// where GetForegroundApp and isAppDebuggable take several adb round trips. They
+// answer instead when the server is unavailable or sees no app in front.
+func (d *AndroidDevice) foregroundPackage() (foregroundPackage, error) {
+	raw, err := d.serverRequest("device.apps.foreground", nil)
+	if err == nil {
+		var app foregroundPackage
+		if err = json.Unmarshal(raw, &app); err == nil && app.Name != "" {
+			return app, nil
+		}
+	}
+	utils.Verbose("device server does not know the app in front, asking adb: %v", err)
+
+	foreground, err := d.GetForegroundApp()
+	if err != nil {
+		return foregroundPackage{}, err
+	}
+	return foregroundPackage{
+		Name:       foreground.PackageName,
+		Debuggable: d.isAppDebuggable(foreground.PackageName),
+	}, nil
+}
+
 // dumpUiNodes fetches the UI hierarchy from the DeviceServer. Callers fall back
 // to uiautomator when it's unavailable.
 func (d *AndroidDevice) dumpUiNodes(opts DumpOptions) ([]uiNode, error) {

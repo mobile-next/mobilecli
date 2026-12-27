@@ -23,6 +23,18 @@ export function shutdownSimulator(simulatorId: string): void {
 	}
 }
 
+export function terminateSimulatorApp(simulatorId: string, bundleId: string): void {
+	execSync(`xcrun simctl terminate "${simulatorId}" "${bundleId}"`, {encoding: 'utf8'});
+}
+
+// undefined when the app is not running. reads `launchctl list` rather than asking
+// mobilecli, which would start the agent
+export function simulatorAppPid(simulatorId: string, bundleId: string): number | undefined {
+	const processes = execSync(`xcrun simctl spawn "${simulatorId}" launchctl list`, {encoding: 'utf8'}).split('\n');
+	const pid = processes.find(line => line.includes(`UIKitApplication:${bundleId}[`))?.split('\t')[0];
+	return pid && pid !== '-' ? Number(pid) : undefined;
+}
+
 export function grantPrivacyPermission(simulatorId: string, service: string, bundleId: string): void {
 	execSync(`xcrun simctl privacy "${simulatorId}" grant ${service} "${bundleId}"`, {encoding: 'utf8'});
 }

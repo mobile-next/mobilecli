@@ -126,10 +126,22 @@ func filterSourceElements(source sourceTreeElement) []types.ScreenElement {
 	return []types.ScreenElement{element}
 }
 
-func (c *DeviceKitClient) GetSourceRaw() (any, error) {
+// SourceOptions selects what the agent puts in a ui dump.
+type SourceOptions struct {
+	// StatusBar includes springboard's status bars (clock, signal, battery).
+	// Reading them costs the agent about as much as the app itself.
+	StatusBar bool
+}
+
+type dumpUIParams struct {
+	Format    string `json:"format"`
+	StatusBar bool   `json:"statusBar"`
+}
+
+func (c *DeviceKitClient) GetSourceRaw(opts SourceOptions) (any, error) {
 	startTime := time.Now()
 
-	result, err := c.CallRPCWithTimeout("device.dump.ui", map[string]string{"format": "raw"}, dumpUITimeout)
+	result, err := c.CallRPCWithTimeout("device.dump.ui", dumpUIParams{Format: "raw", StatusBar: opts.StatusBar}, dumpUITimeout)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get source: %w", err)
 	}
@@ -145,10 +157,10 @@ func (c *DeviceKitClient) GetSourceRaw() (any, error) {
 	return value, nil
 }
 
-func (c *DeviceKitClient) GetSourceElements() ([]types.ScreenElement, error) {
+func (c *DeviceKitClient) GetSourceElements(opts SourceOptions) ([]types.ScreenElement, error) {
 	startTime := time.Now()
 
-	result, err := c.CallRPCWithTimeout("device.dump.ui", map[string]string{"format": "json"}, dumpUITimeout)
+	result, err := c.CallRPCWithTimeout("device.dump.ui", dumpUIParams{Format: "json", StatusBar: opts.StatusBar}, dumpUITimeout)
 	if err != nil {
 		return nil, err
 	}

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/mobile-next/mobilecli/internal/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -35,7 +36,7 @@ func TestReadPidFileMissingReturnsError(t *testing.T) {
 }
 
 func TestProcessExistsForSelfAndNotForDeadPid(t *testing.T) {
-	assert.True(t, processExists(os.Getpid()))
+	assert.True(t, utils.ProcessExists(os.Getpid()))
 	// pid_max on linux is far below this; macOS caps at 99998
-	assert.False(t, processExists(2_000_000_000))
+	assert.False(t, utils.ProcessExists(2_000_000_000))
 }

@@ -34,8 +34,8 @@ func newFakeAvcServer() *fakeAvcServer {
 	return &fakeAvcServer{out: w, stdout: r, exited: make(chan struct{})}
 }
 
-func (f *fakeAvcServer) process() *avcServerProcess {
-	return &avcServerProcess{
+func (f *fakeAvcServer) process() *avcProcess {
+	return &avcProcess{
 		stdout:  f.stdout,
 		exited:  f.exited,
 		exitErr: func() error { return f.exitErr },
@@ -71,7 +71,7 @@ func newFakeAvcLauncher() *fakeAvcLauncher {
 	return &fakeAvcLauncher{launched: make(chan *fakeAvcServer, 16)}
 }
 
-func (l *fakeAvcLauncher) launch() (*avcServerProcess, error) {
+func (l *fakeAvcLauncher) launch() (*avcProcess, error) {
 	server := newFakeAvcServer()
 	l.mu.Lock()
 	l.servers = append(l.servers, server)
@@ -105,7 +105,7 @@ func (l *fakeAvcLauncher) waitForLaunch(t *testing.T) *fakeAvcServer {
 func sharedAndroidSource(l *fakeAvcLauncher, grace time.Duration) avcSource {
 	return avcSource{
 		start: func(emit func([]byte), ended func(error)) (func(), error) {
-			return runAvcServer(l.launch, grace, neverCancelled, emit, ended)
+			return runAvcProcess(l.launch, grace, neverCancelled, emit, ended)
 		},
 		requestKeyFrame: func() error {
 			l.mu.Lock()
@@ -117,12 +117,12 @@ func sharedAndroidSource(l *fakeAvcLauncher, grace time.Duration) avcSource {
 	}
 }
 
-// startAvcServerInBackground runs runAvcServer on its own goroutine and hands
+// startAvcServerInBackground runs runAvcProcess on its own goroutine and hands
 // back its result, so a test can play the device meanwhile.
 func startAvcServerInBackground(l *fakeAvcLauncher, grace time.Duration, emit func([]byte), ended func(error)) <-chan error {
 	result := make(chan error, 1)
 	go func() {
-		_, err := runAvcServer(l.launch, grace, neverCancelled, emit, ended)
+		_, err := runAvcProcess(l.launch, grace, neverCancelled, emit, ended)
 		result <- err
 	}()
 	return result
@@ -229,7 +229,7 @@ func TestAStartCodeSplitAcrossReadsStillStartsTheVideo(t *testing.T) {
 
 	reader := iotest.OneByteReader(bytes.NewReader(stream))
 
-	video, text, err := readUntilVideo(reader, avcServerPreambleLimit)
+	video, text, err := readUntilVideo(reader, avcPreambleLimit)
 	rest, _ := io.ReadAll(reader)
 
 	require.NoError(t, err)
@@ -238,12 +238,12 @@ func TestAStartCodeSplitAcrossReadsStillStartsTheVideo(t *testing.T) {
 }
 
 func TestMoreTextThanThePreambleLimitWithoutVideoFailsTheStart(t *testing.T) {
-	text := bytes.Repeat([]byte("x"), avcServerPreambleLimit+1)
+	text := bytes.Repeat([]byte("x"), avcPreambleLimit+1)
 
-	video, _, err := readUntilVideo(bytes.NewReader(text), avcServerPreambleLimit)
+	video, _, err := readUntilVideo(bytes.NewReader(text), avcPreambleLimit)
 
 	assert.Nil(t, video)
-	assert.ErrorIs(t, err, errAvcServerNoVideo)
+	assert.ErrorIs(t, err, errAvcNoVideo)
 }
 
 func TestATakenControlSocketKillsLeftoversAndRetriesOnce(t *testing.T) {
@@ -314,7 +314,7 @@ func TestStoppingTheAvcServerFromInsideItsOwnEmitDoesNotDeadlock(t *testing.T) {
 	}
 	result := make(chan error, 1)
 	go func() {
-		stop, err := runAvcServer(launcher.launch, time.Second, neverCancelled, emit, ignoreEnd)
+		stop, err := runAvcProcess(launcher.launch, time.Second, neverCancelled, emit, ignoreEnd)
 		stopFunc <- stop
 		result <- err
 	}()
@@ -337,7 +337,7 @@ func TestCancellingASilentAvcServerStartReturnsAtOnce(t *testing.T) {
 	cancel := make(chan struct{})
 	result := make(chan error, 1)
 	go func() {
-		_, err := runAvcServer(launcher.launch, time.Minute, cancel, ignoreChunks, ignoreEnd)
+		_, err := runAvcProcess(launcher.launch, time.Minute, cancel, ignoreChunks, ignoreEnd)
 		result <- err
 	}()
 	server := launcher.waitForLaunch(t)
@@ -375,9 +375,9 @@ func TestAStoppedLaunchTouchesNothingOnTheDevice(t *testing.T) {
 	close(cancel)
 
 	_, err := launchUnlessStopped(&mu, cancel,
+		func() (*avcProcess, error) { did.did("start"); return newFakeAvcServer().process(), nil },
 		func() error { did.did("push"); return nil },
-		func() { did.did("kill leftovers") },
-		func() (*avcServerProcess, error) { did.did("start"); return newFakeAvcServer().process(), nil })
+		func() error { did.did("kill leftovers"); return nil })
 
 	assert.ErrorIs(t, err, errAvcStartCancelled)
 	assert.Empty(t, did.list())
@@ -391,9 +391,9 @@ func TestALaunchStoppedDuringItsPushDoesNotKillTheNextCapturesServer(t *testing.
 	cancel := make(chan struct{})
 
 	_, err := launchUnlessStopped(&mu, cancel,
+		func() (*avcProcess, error) { did.did("start"); return newFakeAvcServer().process(), nil },
 		func() error { did.did("push"); close(cancel); return nil },
-		func() { did.did("kill leftovers") },
-		func() (*avcServerProcess, error) { did.did("start"); return newFakeAvcServer().process(), nil })
+		func() error { did.did("kill leftovers"); return nil })
 
 	assert.ErrorIs(t, err, errAvcStartCancelled)
 	assert.Equal(t, []string{"push"}, did.list())
@@ -405,9 +405,9 @@ func TestALaunchStoppedWhileItClearsLeftoversStartsNoServer(t *testing.T) {
 	cancel := make(chan struct{})
 
 	_, err := launchUnlessStopped(&mu, cancel,
+		func() (*avcProcess, error) { did.did("start"); return newFakeAvcServer().process(), nil },
 		func() error { did.did("push"); return nil },
-		func() { did.did("kill leftovers"); close(cancel) },
-		func() (*avcServerProcess, error) { did.did("start"); return newFakeAvcServer().process(), nil })
+		func() error { did.did("kill leftovers"); close(cancel); return nil })
 
 	assert.ErrorIs(t, err, errAvcStartCancelled)
 	assert.Equal(t, []string{"push", "kill leftovers"}, did.list())
@@ -419,9 +419,9 @@ func TestALaunchStoppedWhileItsServerStartsKillsThatServerBeforeLettingGo(t *tes
 	server := newFakeAvcServer()
 
 	_, err := launchUnlessStopped(&mu, cancel,
+		func() (*avcProcess, error) { close(cancel); return server.process(), nil },
 		func() error { return nil },
-		func() {},
-		func() (*avcServerProcess, error) { close(cancel); return server.process(), nil })
+		func() error { return nil })
 
 	assert.ErrorIs(t, err, errAvcStartCancelled)
 	assert.True(t, server.wasKilled(), "killed before the next launch may begin")
@@ -434,9 +434,10 @@ func TestLaunchesOfOneDeviceDoNotInterleave(t *testing.T) {
 	letFirstGo := make(chan struct{})
 	done := make(chan struct{}, 2)
 	launch := func(name string, push func() error) {
-		_, _ = launchUnlessStopped(&mu, neverCancelled, push,
-			func() { did.did(name + " kill leftovers") },
-			func() (*avcServerProcess, error) { did.did(name + " start"); return newFakeAvcServer().process(), nil })
+		_, _ = launchUnlessStopped(&mu, neverCancelled,
+			func() (*avcProcess, error) { did.did(name + " start"); return newFakeAvcServer().process(), nil },
+			push,
+			func() error { did.did(name + " kill leftovers"); return nil })
 		done <- struct{}{}
 	}
 
@@ -454,14 +455,14 @@ func TestCancellingAHungAvcServerLaunchReturnsAtOnceAndKillsItWhenItLands(t *tes
 	// the launch runs adb, which can hang; the capture must not hang with it
 	release := make(chan struct{})
 	server := newFakeAvcServer()
-	launch := func() (*avcServerProcess, error) {
+	launch := func() (*avcProcess, error) {
 		<-release
 		return server.process(), nil
 	}
 	cancel := make(chan struct{})
 	result := make(chan error, 1)
 	go func() {
-		_, err := runAvcServer(launch, time.Minute, cancel, ignoreChunks, ignoreEnd)
+		_, err := runAvcProcess(launch, time.Minute, cancel, ignoreChunks, ignoreEnd)
 		result <- err
 	}()
 

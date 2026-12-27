@@ -1,5 +1,5 @@
 import {test, expect} from '@playwright/test';
-import {execFileSync, spawn} from 'child_process';
+import {execFileSync, spawn, type ChildProcess} from 'child_process';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -8,9 +8,14 @@ import {
 	printAllLogsFromSimulator,
 	privacyServicesDecidedFor,
 	shutdownSimulator,
+	simulatorAppPid,
+	terminateSimulatorApp,
 } from './simctl';
 import {randomUUID} from "node:crypto";
+import {createServer, type Server} from 'node:http';
+import type {AddressInfo} from 'node:net';
 import {coverageEnv} from './coverage';
+import {describeFsEdgeCases, type FsCommands} from './fs-edge-cases';
 import {eventually} from './poll';
 import {
 	expectAppShape,
@@ -60,6 +65,12 @@ const TEST_SERVER_URL = 'http://localhost:12001';
 // ships on every simulator image and is never a debug build
 const IOS_SETTINGS_BUNDLE_ID = 'com.apple.Preferences';
 const SAFARI_BUNDLE_ID = 'com.apple.mobilesafari';
+const AGENT_BUNDLE_ID = 'com.mobilenext.devicekit-iosUITests.xctrunner';
+
+const H264_KEY_FRAME = 5;
+const H264_SPS = 7;
+const H264_PPS = 8;
+const H264_ACCESS_UNIT_DELIMITER = 9;
 
 // webkit hands each of these back as a value a json writer refuses. the expected
 // result is what JSON.stringify makes of it, which is what the android agent answers.
@@ -76,16 +87,8 @@ test.describe('iOS Simulator Tests', () => {
 			let simulatorId: string;
 
 			test.beforeAll(() => {
-				try {
-					simulatorId = findFirstSimulatorId() ?? '';
-					if (!simulatorId) {
-						console.log('No booted iOS simulator found. See test/README.md for setup instructions.');
-						return;
-					}
-					installDeviceKitAgent(simulatorId);
-				} catch (error) {
-					console.log(`Could not look up an iOS simulator, skipping tests: ${error}`);
-				}
+				simulatorId = findFirstSimulatorId();
+				installDeviceKitAgent(simulatorId);
 			});
 
 			test.afterAll(() => {
@@ -95,8 +98,6 @@ test.describe('iOS Simulator Tests', () => {
 			});
 
 			test('should take screenshot', async () => {
-				test.skip(!simulatorId, 'simulator not found');
-
 				const screenshotPath = `/tmp/screenshot-ios${iosVersion}-${Date.now()}.png`;
 
 				takeScreenshot(simulatorId, screenshotPath);
@@ -107,15 +108,11 @@ test.describe('iOS Simulator Tests', () => {
 			});
 
 			test('should open URL https://example.com', async () => {
-				test.skip(!simulatorId, 'simulator not found');
-
 				openUrl(simulatorId, 'https://example.com');
 			});
 
 			test.describe('screenrecord', () => {
 				test('should record with --time-limit 5 and produce a playable mp4', () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					const videoPath = path.join(os.tmpdir(), `mobilecli-rec-timelimit-${Date.now()}.mp4`);
 					recordScreenWithTimeLimit(simulatorId, videoPath, 5);
 
@@ -125,8 +122,6 @@ test.describe('iOS Simulator Tests', () => {
 				});
 
 				test('should record without time limit and finalize a playable mp4 on Ctrl-C', async () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					const videoPath = path.join(os.tmpdir(), `mobilecli-rec-ctrlc-${Date.now()}.mp4`);
 					await recordScreenThenInterruptWithCtrlC(simulatorId, videoPath, 5);
 
@@ -136,30 +131,90 @@ test.describe('iOS Simulator Tests', () => {
 				});
 			});
 
-			test('should list all devices', async () => {
-				test.skip(!simulatorId, 'simulator not found');
+			test('should stream h264 video of a still screen, and stop on Ctrl-C', async () => {
+				const video = await captureAvcThenInterruptWithCtrlC(simulatorId, 4);
+				const unitTypes = h264UnitTypes(video);
 
+				// parameter sets first, then the key frame, complete without any later frame
+				expect(unitTypes.slice(0, 2)).toEqual([H264_SPS, H264_PPS]);
+				expect(unitTypes).toContain(H264_KEY_FRAME);
+				expect(unitTypes[unitTypes.length - 1]).toBe(H264_ACCESS_UNIT_DELIMITER);
+			});
+
+			test.describe('h264 video of a moving screen', () => {
+				let page: Server;
+				let server: ChildProcess;
+
+				test.beforeAll(async () => {
+					page = await serveAnimations();
+					server = await startMobilecliServer();
+				});
+
+				const showAnimation = async (name: 'scroll' | 'noise') => {
+					openUrl(simulatorId, `http://localhost:${(page.address() as AddressInfo).port}/${name}`);
+					await sleep(5000);
+				};
+
+				test.afterAll(() => {
+					page?.closeAllConnections();
+					page?.close();
+					server?.kill('SIGTERM');
+					terminateApp(simulatorId, SAFARI_BUNDLE_ID);
+				});
+
+				// the limits are wide because ci machines are busy; a broken frame
+				// timer gave 8 fps where 30 were asked for
+				for (const {args, min, max} of [
+					{args: [], min: 40, max: 63},
+					{args: ['--fps', '30'], min: 24, max: 32},
+					{args: ['--fps', '2'], min: 1, max: 2.6},
+				]) {
+					test(`should keep to the frame rate with ${args.join(' ') || 'no --fps'}`, async () => {
+						await showAnimation('scroll');
+						const video = await captureAvcThenInterruptWithCtrlC(simulatorId, 7, args);
+						const fps = framesPerSecond(h264Frames(video));
+
+						expect(fps).toBeGreaterThan(min);
+						expect(fps).toBeLessThan(max);
+						// one every 2 seconds, for a reader that missed the first
+						expect(h264UnitTypes(video).filter(type => type === H264_KEY_FRAME).length).toBeGreaterThanOrEqual(3);
+					});
+				}
+
+				test('should follow the bitrate up as well as down', async () => {
+					// does not compress, so it takes all the bits it is allowed
+					await showAnimation('noise');
+					const capture = captureAvcThenInterruptWithCtrlC(simulatorId, 16, ['--bitrate', '4000000']);
+					await sleep(6000);
+					await setBitrate(simulatorId, 1000000);
+					await sleep(5000);
+					await setBitrate(simulatorId, 4000000);
+					const frames = h264Frames(await capture);
+
+					const end = frames[frames.length - 1].seconds;
+					const low = megabitsPerSecond(frames, end - 7, end - 5.5);
+					const raised = megabitsPerSecond(frames, end - 2.5, end - 0.5);
+					expect(low).toBeLessThan(2);
+					expect(raised).toBeGreaterThan(2.5);
+				});
+			});
+
+			test('should list all devices', async () => {
 				const devices = listDevices(false);
 				verifyDeviceListContainsSimulator(devices, simulatorId);
 			});
 
 			test('should get device info', async () => {
-				test.skip(!simulatorId, 'simulator not found');
-
 				const info = getDeviceInfo(simulatorId);
 				verifyDeviceInfo(info, simulatorId);
 			});
 
 			test('should list installed apps', async () => {
-				test.skip(!simulatorId, 'simulator not found');
-
 				const apps = listApps(simulatorId);
 				verifyAppsListContainsSafari(apps);
 			});
 
 			test('should launch Safari app and verify it is in foreground', async () => {
-				test.skip(!simulatorId, 'simulator not found');
-
 				launchApp(simulatorId, 'com.apple.mobilesafari');
 
 				// Wait for Safari to fully launch
@@ -170,8 +225,6 @@ test.describe('iOS Simulator Tests', () => {
 			});
 
 			test('should terminate Safari app and verify SpringBoard is in foreground', async () => {
-				test.skip(!simulatorId, 'simulator not found');
-
 				// First launch Safari
 				launchApp(simulatorId, 'com.apple.mobilesafari');
 				await new Promise(resolve => setTimeout(resolve, 10000));
@@ -185,8 +238,6 @@ test.describe('iOS Simulator Tests', () => {
 			});
 
 			test('should handle launching app twice (idempotency)', async () => {
-				test.skip(!simulatorId, 'simulator not found');
-
 				launchApp(simulatorId, 'com.apple.mobilesafari');
 				await new Promise(resolve => setTimeout(resolve, 10000));
 
@@ -199,8 +250,6 @@ test.describe('iOS Simulator Tests', () => {
 			});
 
 			test('should handle launch-terminate-launch cycle', async () => {
-				test.skip(!simulatorId, 'simulator not found');
-
 				// Launch
 				launchApp(simulatorId, 'com.apple.mobilesafari');
 				await new Promise(resolve => setTimeout(resolve, 10000));
@@ -218,8 +267,6 @@ test.describe('iOS Simulator Tests', () => {
 			});
 
 			test('should tap on General button in Settings and navigate to General settings', async () => {
-				test.skip(!simulatorId, 'simulator not found');
-
 				// Launch Settings app
 				launchApp(simulatorId, 'com.apple.Preferences');
 				await new Promise(resolve => setTimeout(resolve, 5000));
@@ -242,8 +289,6 @@ test.describe('iOS Simulator Tests', () => {
 			});
 
 			test('should press HOME button and return to home screen from Safari', async () => {
-				test.skip(!simulatorId, 'simulator not found');
-
 				// Launch Safari
 				launchApp(simulatorId, 'com.apple.mobilesafari');
 				await new Promise(resolve => setTimeout(resolve, 10000));
@@ -262,8 +307,6 @@ test.describe('iOS Simulator Tests', () => {
 			});
 
 			test('should name the home screen SpringBoard, as a real device does', async () => {
-				test.skip(!simulatorId, 'simulator not found');
-
 				pressButton(simulatorId, 'HOME');
 				await eventually(
 					() => getForegroundApp(simulatorId).data.packageName,
@@ -274,41 +317,47 @@ test.describe('iOS Simulator Tests', () => {
 				expect(getForegroundApp(simulatorId).data.appName).toBe('SpringBoard');
 			});
 
-			test('should set and read back clipboard text', async () => {
-				test.skip(!simulatorId, 'simulator not found');
+			test('should keep the app in front when a command has to start the agent', async () => {
+				launchApp(simulatorId, IOS_SETTINGS_BUNDLE_ID);
+				await eventually(
+					() => getForegroundApp(simulatorId).data.packageName,
+					'settings never came to the front',
+				).toBe(IOS_SETTINGS_BUNDLE_ID);
+				const settingsPid = simulatorAppPid(simulatorId, IOS_SETTINGS_BUNDLE_ID);
+				expect(settingsPid, 'settings is not running').toBeDefined();
 
+				stopDaemon();
+				terminateSimulatorApp(simulatorId, AGENT_BUNDLE_ID);
+
+				expect(getForegroundApp(simulatorId).data.packageName).toBe(IOS_SETTINGS_BUNDLE_ID);
+				expect(simulatorAppPid(simulatorId, IOS_SETTINGS_BUNDLE_ID), 'settings was restarted').toBe(settingsPid);
+			});
+
+			test('should set and read back clipboard text', async () => {
 				const text = `mobilecli-${randomUUID()}`;
 				setClipboard(simulatorId, text);
 				expect(getClipboard(simulatorId)).toBe(text);
 			});
 
 			test('should clear the clipboard when set to an empty string', async () => {
-				test.skip(!simulatorId, 'simulator not found');
-
 				setClipboard(simulatorId, 'not empty');
 				setClipboard(simulatorId, '');
 				expect(getClipboard(simulatorId)).toBe('');
 			});
 
 			test('should reject clipboard set without a text argument', async () => {
-				test.skip(!simulatorId, 'simulator not found');
-
 				expect(() => mobilecli(['io', 'clipboard', 'set', '--device', simulatorId])).toThrow();
 			});
 
 			test('should reject a long press with a negative duration', async () => {
-				test.skip(!simulatorId, 'simulator not found');
-
 				// the agent used to be handed the negative duration and crash on it, which
 				// surfaced here as a dropped connection instead of an explanation
 				expect(longPressError(simulatorId, 200, 400, -100)).toContain('duration must not be negative');
 			});
 
 			test('should list only this simulator\'s crash reports, not the host\'s', async () => {
-				test.skip(!simulatorId, 'simulator not found');
-
 				// ~/Library/Logs/DiagnosticReports is shared with the host, so the
-				// listing must include simulator reports (is_simulated + this UDID) and
+				// listing must include simulator reports (platform 7 + this UDID) and
 				// exclude host-process crashes. Plant one of each and check.
 				const reportsDir = path.join(os.homedir(), 'Library', 'Logs', 'DiagnosticReports');
 				fs.mkdirSync(reportsDir, {recursive: true});
@@ -320,10 +369,10 @@ test.describe('iOS Simulator Tests', () => {
 				const simReport = path.join(reportsDir, `mobilecliSim${rnd}-${stamp}.ips`);
 				const hostReport = path.join(reportsDir, `mobilecliHost${rnd}-${stamp}.ips`);
 				fs.writeFileSync(simReport,
-					`{"is_simulated":1,"app_name":"mobilecli-sim-${stamp}","bug_type":"309"}\n` +
+					`{"app_name":"mobilecli-sim-${stamp}","platform":7,"bug_type":"309"}\n` +
 					`{"coalitionName":"com.apple.CoreSimulator.SimDevice.${simulatorId}"}`);
 				fs.writeFileSync(hostReport,
-					`{"app_name":"mobilecli-host-${stamp}","bug_type":"309"}\n{"coalitionName":"mobilecli-host"}`);
+					`{"app_name":"mobilecli-host-${stamp}","platform":1,"bug_type":"309"}\n{"coalitionName":"mobilecli-host"}`);
 
 				try {
 					const ids = mobilecli(['device', 'crashes', 'list', '--device', simulatorId])
@@ -337,8 +386,6 @@ test.describe('iOS Simulator Tests', () => {
 			});
 
 			test('should double tap at coordinates', async () => {
-				test.skip(!simulatorId, 'simulator not found');
-
 				const response = mobilecli(['io', 'doubletap', '200,400', '--device', simulatorId]);
 
 				expect(response.status).toBe('ok');
@@ -346,8 +393,6 @@ test.describe('iOS Simulator Tests', () => {
 			});
 
 			test('should drag between two points', async () => {
-				test.skip(!simulatorId, 'simulator not found');
-
 				const response = mobilecli(['io', 'drag', '100,400,300,400', '--hold', '100', '--duration', '300', '--device', simulatorId]);
 
 				expect(response.status).toBe('ok');
@@ -355,14 +400,10 @@ test.describe('iOS Simulator Tests', () => {
 			});
 
 			test('should reject a drag that does not name two points', async () => {
-				test.skip(!simulatorId, 'simulator not found');
-
 				expect(() => mobilecli(['io', 'drag', '100,400,300', '--device', simulatorId])).toThrow(/invalid drag format/);
 			});
 
 			test('should pinch at the screen center with the default distance', async () => {
-				test.skip(!simulatorId, 'simulator not found');
-
 				// the default distance used to overflow a narrow screen's left edge
 				// ("would put the left finger at x=-29"); it now scales to the center
 				mobilecli(['io', 'pinch', '--direction', 'out', '--device', simulatorId]);
@@ -417,8 +458,6 @@ test.describe('iOS Simulator Tests', () => {
 			});
 
 			test('should dump UI source in raw format', async () => {
-				test.skip(!simulatorId, 'simulator not found');
-
 				const rawDump = dumpUIRaw(simulatorId);
 				verifyRawViewtreeDump(rawDump);
 			});
@@ -434,15 +473,11 @@ test.describe('iOS Simulator Tests', () => {
 				});
 
 				test('should uninstall playground and no longer list it', async () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					uninstallPlaygroundIfPresent(simulatorId);
 					expect(installedPackageNames(simulatorId)).not.toContain(PLAYGROUND_PACKAGE);
 				});
 
 				test('should install playground from a local zip', async () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					const result: unknown = mobilecli(['apps', 'install', zipPath, '--device', simulatorId]).data;
 					expectInstallResultShape(result);
 					expect(result.app.packageName).toBe(PLAYGROUND_PACKAGE);
@@ -451,8 +486,6 @@ test.describe('iOS Simulator Tests', () => {
 				});
 
 				test('should list playground with every field it reports today', async () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					const app = findInstalledApp(simulatorId, PLAYGROUND_PACKAGE);
 					expect(app, `${PLAYGROUND_PACKAGE} missing after install`).toBeDefined();
 					expectInstalledAppShape(app);
@@ -469,7 +502,6 @@ test.describe('iOS Simulator Tests', () => {
 				let tabId: string;
 
 				test.beforeAll(async () => {
-					if (!simulatorId) return;
 					await eventually(() => foregroundAppAfterLaunching(simulatorId, SAFARI_BUNDLE_ID), 'safari never came to the front')
 						.toBe(SAFARI_BUNDLE_ID);
 					await eventually(() => visibleSafariTabs(simulatorId).length, 'safari shows no tab').toBe(1);
@@ -481,8 +513,6 @@ test.describe('iOS Simulator Tests', () => {
 				});
 
 				test('should list the tab safari is showing', () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					const tab = visibleSafariTabs(simulatorId)[0];
 					expect(tab.id).toBe(tabId);
 					expect(tab.url).toBe(WEBVIEW_SAMPLE_URL);
@@ -491,37 +521,27 @@ test.describe('iOS Simulator Tests', () => {
 				});
 
 				test('should report the url and title of the tab', () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					expect(webViewUrl(simulatorId, tabId)).toBe(WEBVIEW_SAMPLE_URL);
 					expect(webViewTitle(simulatorId, tabId)).toBe(WEBVIEW_SAMPLE_TITLE);
 				});
 
 				test('should evaluate javascript in the tab and await the promise it returns', () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					expect(webViewEval(simulatorId, tabId, '1 + 2')).toBe(3);
 					expect(webViewEval(simulatorId, tabId, 'new Promise(resolve => setTimeout(() => resolve(document.title), 100))'))
 						.toBe(WEBVIEW_SAMPLE_TITLE);
 				});
 
 				test('should report the error javascript throws in the tab', () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					const message = webViewCommandError(simulatorId, ['eval', tabId, '(() => { throw new Error("boom") })()']);
 					expect(message).toContain('Error: boom');
 				});
 
 				test('should dump the html content and query the dom of the tab', () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					expect(webViewContent(simulatorId, tabId)).toContain(`<title>${WEBVIEW_SAMPLE_TITLE}</title>`);
 					expect(webViewQuery(simulatorId, tabId, 'input').length).toBeGreaterThan(0);
 				});
 
 				test('should navigate the tab to another url, then back and forward', async () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					webViewGoto(simulatorId, tabId, WEBVIEW_DONE_URL);
 					webViewWait(simulatorId, tabId, 'load');
 					await expectWebViewUrlToBecome(() => webViewUrl(simulatorId, tabId), WEBVIEW_DONE_URL);
@@ -534,8 +554,6 @@ test.describe('iOS Simulator Tests', () => {
 				});
 
 				test('should reload the tab and stay on the same url', async () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					const urlBeforeReload = webViewUrl(simulatorId, tabId);
 					webViewReload(simulatorId, tabId);
 					webViewWait(simulatorId, tabId, 'load');
@@ -543,8 +561,6 @@ test.describe('iOS Simulator Tests', () => {
 				});
 
 				test('should report an error for a tab safari does not have', () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					const message = webViewCommandError(simulatorId, ['url', WEBVIEW_MISSING_ID]);
 					expect(message).toContain('webview not found');
 					expect(message).toContain(WEBVIEW_MISSING_ID);
@@ -557,7 +573,6 @@ test.describe('iOS Simulator Tests', () => {
 				let webViewId: string;
 
 				test.beforeAll(async () => {
-					if (!simulatorId) return;
 					await openPlaygroundWebViewScreen(simulatorId);
 					await expectWebViewToAppear(simulatorId);
 					webViewId = firstWebView(simulatorId).id;
@@ -575,8 +590,6 @@ test.describe('iOS Simulator Tests', () => {
 				});
 
 				test('should list the playground webview', () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					const webView = firstWebView(simulatorId);
 					expect(webView.url).toBe(WEBVIEW_SAMPLE_URL);
 					expect(webView.title).toBe(WEBVIEW_SAMPLE_TITLE);
@@ -586,29 +599,21 @@ test.describe('iOS Simulator Tests', () => {
 				});
 
 				test('should report the url and title of the webview', () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					expect(webViewUrl(simulatorId, webViewId)).toBe(WEBVIEW_SAMPLE_URL);
 					expect(webViewTitle(simulatorId, webViewId)).toBe(WEBVIEW_SAMPLE_TITLE);
 				});
 
 				test('should evaluate javascript inside the webview', () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					expect(webViewEval(simulatorId, webViewId, 'document.title')).toBe(WEBVIEW_SAMPLE_TITLE);
 				});
 
 				test('should dump the html content of the webview', () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					const html = webViewContent(simulatorId, webViewId);
 					expect(html).toContain('<form id="loginForm"');
 					expect(html).toContain(WEBVIEW_SAMPLE_TITLE);
 				});
 
 				test('should query dom elements by css selector', () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					const inputs = webViewQuery(simulatorId, webViewId, 'input#name');
 					expect(inputs.length).toBe(1);
 					expect(inputs[0].tag).toBe('input');
@@ -616,15 +621,11 @@ test.describe('iOS Simulator Tests', () => {
 				});
 
 				test('should wait for the webview to finish loading', () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					webViewWait(simulatorId, webViewId, 'domcontentloaded');
 					webViewWait(simulatorId, webViewId, 'load');
 				});
 
 				test('should navigate the webview to another url', async () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					webViewGoto(simulatorId, webViewId, WEBVIEW_DONE_URL);
 					webViewWait(simulatorId, webViewId, 'load');
 
@@ -633,8 +634,6 @@ test.describe('iOS Simulator Tests', () => {
 				});
 
 				test('should go back to the page it navigated away from', async () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					webViewGoBack(simulatorId, webViewId);
 					await sleep(2000);
 
@@ -642,8 +641,6 @@ test.describe('iOS Simulator Tests', () => {
 				});
 
 				test('should go forward again', async () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					webViewGoForward(simulatorId, webViewId);
 					await sleep(2000);
 
@@ -651,8 +648,6 @@ test.describe('iOS Simulator Tests', () => {
 				});
 
 				test('should report an error for every command given an unknown webview id', () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					for (const [subcommand, ...args] of WEBVIEW_COMMANDS_TAKING_AN_ID) {
 						const message = webViewCommandError(simulatorId, [subcommand, WEBVIEW_MISSING_ID, ...args]);
 						expect(message, `${subcommand} accepted an unknown webview id`).toContain(WEBVIEW_MISSING_ID);
@@ -660,26 +655,36 @@ test.describe('iOS Simulator Tests', () => {
 				});
 
 				test('should report an error when the device does not exist', () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					const message = webViewCommandError('no-such-device', ['list']);
 					expect(message).toContain('error finding device');
 				});
 
 				test('should reload the webview and stay on the same url', async () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					webViewReload(simulatorId, webViewId);
 					webViewWait(simulatorId, webViewId, 'load');
 
 					await expectWebViewUrlToBecome(() => webViewUrl(simulatorId, webViewId), WEBVIEW_DONE_URL);
 				});
 
+				test('should wait for the new page after a reload, and after going to the same url', () => {
+					for (const navigate of [
+						() => webViewReload(simulatorId, webViewId),
+						() => webViewGoto(simulatorId, webViewId, webViewUrl(simulatorId, webViewId)),
+					]) {
+						webViewEval(simulatorId, webViewId, '(() => { window.__isPageBefore = true; return true; })()');
+
+						navigate();
+						webViewWait(simulatorId, webViewId, 'load');
+
+						// asked once, right away: a wait that ends on the page before the navigation
+						// is the bug this test is for
+						expect(webViewEval(simulatorId, webViewId, 'String(window.__isPageBefore)')).toBe('undefined');
+					}
+				});
+
 				// last in the group: the agent runs inside the app, so a crash here would
 				// take the webview down with it and fail every test placed after this one
 				test('should evaluate values json cannot represent without crashing the app', () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					// each value travels inside an array: a bare null result is left out of
 					// the envelope altogether, and mobilecli() rejects an ok envelope without data
 					for (const {expression, result} of EVAL_RESULTS_JSON_CANNOT_REPRESENT) {
@@ -693,20 +698,16 @@ test.describe('iOS Simulator Tests', () => {
 			// shared state the playground tests set up once in their beforeAll
 			test.describe('webview on an app that cannot be inspected', () => {
 				test.beforeAll(async () => {
-					if (!simulatorId) return;
 					launchApp(simulatorId, IOS_SETTINGS_BUNDLE_ID);
 					await eventually(() => getForegroundApp(simulatorId).data.packageName,
 						'settings never came to the foreground').toBe(IOS_SETTINGS_BUNDLE_ID);
 				});
 
 				test.afterAll(() => {
-					if (!simulatorId) return;
 					terminateApp(simulatorId, IOS_SETTINGS_BUNDLE_ID);
 				});
 
 				test('should fail to list webviews in an app that is not debuggable', () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					const message = webViewCommandError(simulatorId, ['list']);
 					expect(message).toContain('webview list failed');
 					expect(message).toContain(IOS_SETTINGS_BUNDLE_ID);
@@ -720,20 +721,17 @@ test.describe('iOS Simulator Tests', () => {
 				let remoteFile: string;
 
 				test.beforeAll(() => {
-					if (!simulatorId) return;
 					containerPath = getAppContainerPath(simulatorId, packageName);
 					remoteDir = `${containerPath}/Documents/mobilecli-test-` + (+new Date());
 					remoteFile = `${remoteDir}/data.txt`;
 				});
 
 				test('should return a valid container path for com.mobilenext.playground', async () => {
-					test.skip(!simulatorId, 'simulator not found');
 					expect(typeof containerPath).toBe('string');
 					expect(containerPath).toMatch(/^\/Users\//);
 				});
 
 				test('should list the app container root', async () => {
-					test.skip(!simulatorId, 'simulator not found');
 					const entries = fsList(simulatorId, containerPath);
 					expect(Array.isArray(entries)).toBe(true);
 					const known = entries.filter(e => e.name === "Documents" || e.name === "Library");
@@ -741,26 +739,22 @@ test.describe('iOS Simulator Tests', () => {
 				});
 
 				test('should create a directory inside the app container', async () => {
-					test.skip(!simulatorId, 'simulator not found');
 					fsMkdir(simulatorId, remoteDir, true);
 				});
 
 				test('should push a file into the app container', async () => {
-					test.skip(!simulatorId, 'simulator not found');
 					const localFile = writeTempFile('app container test');
 					fsPush(simulatorId, localFile, remoteFile);
 					fs.unlinkSync(localFile);
 				});
 
 				test('should list the file inside the app container', async () => {
-					test.skip(!simulatorId, 'simulator not found');
 					const entries = fsList(simulatorId, remoteDir);
 					const names = entries.map((e: any) => e.name);
 					expect(names).toContain('data.txt');
 				});
 
 				test('should pull the file from the app container and verify contents match', async () => {
-					test.skip(!simulatorId, 'simulator not found');
 					const localDest = path.join(os.tmpdir(), `mobilecli-pull-app-${Date.now()}.txt`);
 					fsPull(simulatorId, remoteFile, localDest);
 					const contents = fs.readFileSync(localDest, 'utf8');
@@ -769,7 +763,6 @@ test.describe('iOS Simulator Tests', () => {
 				});
 
 				test('should remove the test directory from the app container', async () => {
-					test.skip(!simulatorId, 'simulator not found');
 					fsRm(simulatorId, remoteDir, true);
 					const entries = fsList(simulatorId, `${containerPath}/Documents`);
 					const names = entries.map((e: any) => e.name);
@@ -777,7 +770,6 @@ test.describe('iOS Simulator Tests', () => {
 				});
 
 				test('should prevent escaping the app container sandbox', async () => {
-					test.skip(!simulatorId, 'simulator not found');
 					const localDest = path.join(os.tmpdir(), `mobilecli-pull-app-${Date.now()}.txt`);
 					for (let depth=1; depth<32; depth++) {
 						try {
@@ -796,8 +788,6 @@ test.describe('iOS Simulator Tests', () => {
 				// host path. The sandbox check must resolve symlinks, not just compare the
 				// textual path, or fs becomes an arbitrary host read/write primitive.
 				test('should prevent escaping the sandbox through a symlink', async () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					const linkDir = `${containerPath}/Documents/mobilecli-symlink-${Date.now()}`;
 					const etcLink = `${linkDir}/etc`;   // -> /etc (read escape)
 					const tmpLink = `${linkDir}/tmp`;   // -> /tmp (write escape)
@@ -837,10 +827,13 @@ test.describe('iOS Simulator Tests', () => {
 				});
 			});
 
+			describeFsEdgeCases({
+				commands: () => fsCommandsFor(simulatorId),
+				writableDir: () => `${getAppContainerPath(simulatorId, PLAYGROUND_PACKAGE)}/Documents`,
+			});
+
 			test.describe('apps clear (com.mobilenext.playground)', () => {
 				test('should reset privacy permissions so the app asks again', async () => {
-					test.skip(!simulatorId, 'simulator not found');
-
 					grantPrivacyPermission(simulatorId, 'camera', PLAYGROUND_PACKAGE);
 					grantPrivacyPermission(simulatorId, 'microphone', PLAYGROUND_PACKAGE);
 					expect(privacyServicesDecidedFor(simulatorId, PLAYGROUND_PACKAGE)).toEqual(
@@ -873,17 +866,159 @@ function mobilecli(args: string[]): any {
 	return parsed;
 }
 
+// answers without data, so it cannot go through mobilecli()
+function stopDaemon(): void {
+	execFileSync(path.join(__dirname, '..', 'mobilecli'), ['daemon', 'stop'], {env: coverageEnv()});
+}
+
 // asks mobilecli rather than simctl so the tests exercise the same discovery path
 // users do. `devices` omits offline entries unless --include-offline is passed, so
-// this is the first *booted* simulator; nothing booted means the tests skip rather
-// than fail partway through. --type simulator keeps a plugged-in iphone out of it.
-function findFirstSimulatorId(): string | null {
+// this is the first *booted* simulator; nothing booted fails the tests, because a
+// run that skipped them all would look like one that passed. --type simulator keeps a plugged-in iphone out of it.
+function findFirstSimulatorId(): string {
 	const response = mobilecli(['devices', '--platform', 'ios', '--type', 'simulator']);
-	return response.data.devices[0]?.id ?? null;
+	const simulator = response.data.devices[0];
+	if (!simulator) {
+		throw new Error('No booted iOS simulator found. See test/README.md for setup instructions.');
+	}
+	return simulator.id;
 }
 
 function installDeviceKitAgent(simulatorId: string): void {
 	mobilecli(['agent', 'install', '--device', simulatorId]);
+}
+
+// fails unless the capture is still running when Ctrl-C comes, and then ends cleanly
+function captureAvcThenInterruptWithCtrlC(simulatorId: string, seconds: number, args: string[] = []): Promise<Buffer> {
+	const mobilecliBinary = path.join(__dirname, '..', 'mobilecli');
+	return new Promise((resolve, reject) => {
+		const child = spawn(mobilecliBinary, ['screencapture', '--device', simulatorId, '--format', 'avc', '--scale', '0.5', ...args], {
+			stdio: ['ignore', 'pipe', 'pipe'],
+			env: coverageEnv(),
+		});
+		const chunks: Buffer[] = [];
+		const errors: Buffer[] = [];
+		const failure = (why: string) => new Error(`${why}; stderr: ${Buffer.concat(errors).toString().trim()}`);
+		let interrupted = false;
+		child.stdout.on('data', chunk => chunks.push(chunk));
+		child.stderr.on('data', chunk => errors.push(chunk));
+		child.on('error', reject);
+		child.on('close', (code, signal) => {
+			if (!interrupted) {
+				reject(failure(`capture ended by itself before Ctrl-C (code ${code}, signal ${signal})`));
+			} else if (code !== 0) {
+				reject(failure(`capture exited with code ${code} after Ctrl-C`));
+			} else {
+				resolve(Buffer.concat(chunks));
+			}
+		});
+		setTimeout(() => {
+			interrupted = true;
+			child.kill('SIGINT');
+			setTimeout(() => child.kill('SIGKILL'), 5000);
+		}, seconds * 1000);
+	});
+}
+
+// the type of every unit in an Annex B stream, in order
+function h264UnitTypes(video: Buffer): number[] {
+	const startCode = Buffer.from([0, 0, 0, 1]);
+	const types: number[] = [];
+	for (let at = video.indexOf(startCode); at >= 0; at = video.indexOf(startCode, at + 4)) {
+		types.push(video[at + 4] & 0x1f);
+	}
+	return types;
+}
+
+type H264Frame = {
+	seconds: number;
+	bytes: number;
+};
+
+// every frame starts with a MOBILENXTIMECODE unit holding its time in microseconds
+function h264Frames(video: Buffer): H264Frame[] {
+	const marker = Buffer.from('MOBILENXTIMECODE');
+	const starts: number[] = [];
+	for (let at = video.indexOf(marker); at >= 0; at = video.indexOf(marker, at + marker.length)) {
+		starts.push(at);
+	}
+	return starts.map((start, i) => {
+		// undo the emulation prevention: 00 00 03 stands for 00 00
+		const time: number[] = [];
+		for (let at = start + marker.length, zeros = 0; time.length < 8; at++) {
+			if (zeros >= 2 && video[at] === 3) {
+				zeros = 0;
+				continue;
+			}
+			zeros = video[at] === 0 ? zeros + 1 : 0;
+			time.push(video[at]);
+		}
+		const end = starts[i + 1] ?? video.length;
+		return {seconds: Number(Buffer.from(time).readBigUInt64BE()) / 1e6, bytes: end - start};
+	});
+}
+
+function framesPerSecond(frames: H264Frame[]): number {
+	return (frames.length - 1) / (frames[frames.length - 1].seconds - frames[0].seconds);
+}
+
+function megabitsPerSecond(frames: H264Frame[], from: number, to: number): number {
+	const bytes = frames.filter(f => f.seconds >= from && f.seconds < to).reduce((sum, f) => sum + f.bytes, 0);
+	return bytes * 8 / 1e6 / (to - from);
+}
+
+// changes to a running capture go through the server only, there is no command for them
+async function startMobilecliServer(): Promise<ChildProcess> {
+	const mobilecliBinary = path.join(__dirname, '..', 'mobilecli');
+	const server = spawn(mobilecliBinary, ['server', 'start', '--listen', new URL(TEST_SERVER_URL).host], {
+		stdio: 'ignore',
+		env: coverageEnv(),
+	});
+	for (let attempt = 0; attempt < 50; attempt++) {
+		if (await fetch(TEST_SERVER_URL).then(() => true, () => false)) {
+			return server;
+		}
+		await sleep(200);
+	}
+	server.kill('SIGTERM');
+	throw new Error(`mobilecli server did not start on ${TEST_SERVER_URL}`);
+}
+
+async function setBitrate(simulatorId: string, bitrate: number): Promise<void> {
+	const response = await fetch(`${TEST_SERVER_URL}/rpc`, {
+		method: 'POST',
+		headers: {'Content-Type': 'application/json'},
+		body: JSON.stringify({
+			jsonrpc: '2.0',
+			id: 1,
+			method: 'device.screencapture.setConfiguration',
+			params: {deviceId: simulatorId, bitrate},
+		}),
+	});
+	expect(await response.json()).toMatchObject({result: {bitrate}});
+}
+
+// pages that never stand still: /scroll moves a pattern, /noise is new noise every frame
+function serveAnimations(): Promise<Server> {
+	const html = `<!doctype html><meta name="viewport" content="width=device-width">
+<body style="margin:0;overflow:hidden"><canvas width="200" height="400" style="width:100vw;height:100vh;image-rendering:pixelated"></canvas>
+<script>
+const context = document.querySelector('canvas').getContext('2d');
+const image = context.createImageData(200, 400);
+const pixels = new Uint32Array(image.data.buffer);
+const frames = {
+	'/scroll': (i, frame) => ((i / 200 | 0) + frame) % 40 < 20 ? 0xffffffff : 0xff804020,
+	'/noise': () => 0xff000000 | Math.random() * 0xffffff,
+};
+const color = frames[location.pathname];
+(function draw(frame) {
+	for (let i = 0; i < pixels.length; i++) pixels[i] = color(i, frame);
+	context.putImageData(image, 0, 0);
+	requestAnimationFrame(() => draw(frame + 1));
+})(0);
+</script>`;
+	const server = createServer((_, response) => response.setHeader('Content-Type', 'text/html').end(html));
+	return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
 function takeScreenshot(simulatorId: string, screenshotPath: string): void {
@@ -1312,6 +1447,16 @@ function fsMkdir(simulatorId: string, remotePath: string, parents: boolean): voi
 
 function fsRm(simulatorId: string, remotePath: string, recursive: boolean): void {
 	mobilecli(['fs', 'rm', '--device', simulatorId, ...(recursive ? ['-r'] : []), remotePath]);
+}
+
+function fsCommandsFor(simulatorId: string): FsCommands {
+	return {
+		push: (localPath, remotePath) => fsPush(simulatorId, localPath, remotePath),
+		pull: (remotePath, localPath) => fsPull(simulatorId, remotePath, localPath),
+		mkdir: (remotePath, parents) => fsMkdir(simulatorId, remotePath, parents),
+		rm: (remotePath, recursive) => fsRm(simulatorId, remotePath, recursive),
+		ls: remotePath => fsList(simulatorId, remotePath),
+	};
 }
 
 function writeTempFile(content: string): string {

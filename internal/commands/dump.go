@@ -2,6 +2,8 @@ package commands
 
 import (
 	"fmt"
+	"sync"
+
 	"github.com/mobile-next/mobilecli/internal/devices"
 	"github.com/mobile-next/mobilecli/internal/types"
 )
@@ -16,9 +18,17 @@ type DumpUIRequest struct {
 	Full     bool   `json:"full"`
 }
 
+// lastDumpFull holds, per device id, whether the latest dump with refs was
+// full. A full dump has more elements (the status bar on iOS, System UI and the
+// keyboard on Android), so its refs number a different tree: a ref is looked
+// up in the same kind of dump it came from.
+var lastDumpFull sync.Map
+
 // DumpUIResponse represents the response for a dump UI command
 type DumpUIResponse struct {
-	Elements []devices.ScreenElement `json:"elements,omitempty"`
+	// omitzero, not omitempty: a screen with nothing on it is an empty list,
+	// and only the raw and text formats leave the field out
+	Elements []devices.ScreenElement `json:"elements,omitzero"`
 	RawData  any                     `json:"rawData,omitempty"`
 	Text     string                  `json:"text,omitempty"`
 }
@@ -52,11 +62,15 @@ func DumpUICommand(req DumpUIRequest) *CommandResponse {
 		}
 
 		types.AttachRefs(elements)
+		lastDumpFull.Store(targetDevice.ID(), req.Full)
 		if req.Format == "text" {
 			response = DumpUIResponse{
 				Text: types.FormatText(elements),
 			}
 		} else {
+			if elements == nil {
+				elements = []devices.ScreenElement{}
+			}
 			response = DumpUIResponse{
 				Elements: elements,
 			}

@@ -71,6 +71,11 @@ func Dial(token string) (*websocket.Conn, error) {
 // dials the fleet server, sends a JSON-RPC request, and unmarshals the result.
 // if result is nil, the response result is discarded.
 func Call(token, method string, params any, result any) error {
+	return CallWithTimeout(token, method, params, result, RPCTimeout)
+}
+
+// CallWithTimeout is Call for a method that can take longer than RPCTimeout to answer.
+func CallWithTimeout(token, method string, params any, result any, timeout time.Duration) error {
 	conn, err := Dial(token)
 	if err != nil {
 		return fmt.Errorf("failed to connect to fleet server: %w", err)
@@ -95,7 +100,7 @@ func Call(token, method string, params any, result any) error {
 		return fmt.Errorf("failed to send rpc request: %w", err)
 	}
 
-	if err := conn.SetReadDeadline(time.Now().Add(RPCTimeout)); err != nil {
+	if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
 		return fmt.Errorf("failed to set read deadline: %w", err)
 	}
 	var resp Response

@@ -41,6 +41,7 @@ type AppInfo struct {
 	CFBundleIdentifier  string `json:"CFBundleIdentifier"`
 	CFBundleDisplayName string `json:"CFBundleDisplayName"`
 	CFBundleVersion     string `json:"CFBundleVersion"`
+	CFBundleExecutable  string `json:"CFBundleExecutable"`
 	Path                string `json:"Path"`
 }
 
@@ -66,6 +67,15 @@ type Simulator struct {
 type SimulatorDevice struct {
 	Simulator
 	deviceKitClient *devicekit.DeviceKitClient
+	// host pid of the DeviceKit agent deviceKitClient talks to, 0 if not known
+	deviceKitPID int
+	// shared by every avc capture of this simulator; a pointer, because many
+	// methods take the device by value
+	avc *simulatorAvc
+}
+
+func newSimulatorDevice(sim Simulator) *SimulatorDevice {
+	return &SimulatorDevice{Simulator: sim, avc: &simulatorAvc{}}
 }
 
 // parseSimulatorVersion parses iOS version from simulator runtime string
@@ -352,6 +362,13 @@ func isSimctlNothingToTerminate(err error) bool {
 	return errors.As(err, &exitErr) && exitErr.ExitCode() == 3
 }
 
+// isLaunchctlNoProcessToSignal reports whether a runSimctl error is `launchctl
+// kill`'s exit status 3, "No process to signal", which simctl spawn passes on.
+func isLaunchctlNoProcessToSignal(err error) bool {
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr) && exitErr.ExitCode() == 3
+}
+
 // terminateErrorForMissingProcess mirrors IOSDevice.TerminateApp's errors for
 // an app that has no running process.
 func terminateErrorForMissingProcess(bundleID string, installed bool) error {
@@ -563,6 +580,13 @@ func (s *SimulatorDevice) Shutdown() error {
 }
 
 func (s *SimulatorDevice) StartAgent(config StartAgentConfig) error {
+	// Every request comes through here. Finding the agent costs a scan of all
+	// host processes with their environment (~100 ms, more than a UI dump), so
+	// the agent found last time is used as long as it still runs and answers.
+	if s.isKnownAgentServing() {
+		return nil
+	}
+
 	if err := s.waitUntilBooted(config); err != nil {
 		return err
 	}
@@ -619,10 +643,22 @@ func (s *SimulatorDevice) waitUntilBooted(config StartAgentConfig) error {
 	return nil
 }
 
+// isKnownAgentServing reports whether the agent this device connected to
+// before still runs and answers. The process check keeps a port that another
+// simulator's agent took over from being mistaken for this one: the port is
+// only free for someone else once this agent's process is gone.
+func (s *SimulatorDevice) isKnownAgentServing() bool {
+	if s.deviceKitClient == nil || s.deviceKitPID == 0 || !utils.ProcessExists(s.deviceKitPID) {
+		return false
+	}
+	_, err := s.deviceKitClient.GetStatus()
+	return err == nil
+}
+
 // connectToRunningAgent reports whether an agent left running by an earlier
 // mobilecli (it keeps running on the simulator between runs) is now connected.
 func (s *SimulatorDevice) connectToRunningAgent() (bool, error) {
-	currentPort, err := s.getDeviceKitPort()
+	pid, currentPort, err := s.findDeviceKitAgent("DEVICEKIT_LISTEN_PORT")
 	if err != nil {
 		utils.Verbose("Failed to get existing agent port: %v", err)
 		return false, nil
@@ -631,6 +667,7 @@ func (s *SimulatorDevice) connectToRunningAgent() (bool, error) {
 	// reuse the existing client only if it points to the same port
 	if s.deviceKitClient != nil && s.deviceKitClient.Port() == currentPort {
 		if _, err := s.deviceKitClient.GetStatus(); err == nil {
+			s.deviceKitPID = pid
 			return true, nil
 		}
 	}
@@ -640,6 +677,7 @@ func (s *SimulatorDevice) connectToRunningAgent() (bool, error) {
 	// create new client or update with new port
 	s.deviceKitClient = devicekit.NewDeviceKitClient(fmt.Sprintf("localhost:%d", currentPort))
 	if _, err := s.deviceKitClient.GetStatus(); err == nil {
+		s.deviceKitPID = pid
 		return true, nil
 	}
 
@@ -666,6 +704,9 @@ func (s *SimulatorDevice) launchAgent(agentBundleID string, config StartAgentCon
 	}
 
 	simulatorStderrPath, hostStderrPath := simulatorAgentDiagnosticPaths(homeDir, s.UDID, time.Now().UnixNano())
+
+	// simctl can only launch the agent in front of the app that is there now
+	frontApp := s.findFrontApp()
 
 	err = s.launchAppWithEnv(agentBundleID, env, simulatorStderrPath)
 	if err != nil {
@@ -695,6 +736,7 @@ func (s *SimulatorDevice) launchAgent(agentBundleID string, config StartAgentCon
 		return err
 	}
 
+	s.restoreFrontApp(frontApp)
 	return nil
 }
 
@@ -731,6 +773,11 @@ func (s SimulatorDevice) Tap(x, y int) error {
 
 func (s SimulatorDevice) LongPress(x, y, duration int) error {
 	return s.deviceKitClient.LongPress(x, y, duration)
+}
+
+// SetPickerValue turns the picker wheel at x,y to value
+func (s SimulatorDevice) SetPickerValue(x, y int, value string) error {
+	return s.deviceKitClient.SetPickerValue(x, y, value)
 }
 
 func (s SimulatorDevice) Swipe(x1, y1, x2, y2, duration int) error {
@@ -783,6 +830,7 @@ func (s *SimulatorDevice) ListApps(onlyLaunchable bool) ([]InstalledAppInfo, err
 			AppName:     app.CFBundleDisplayName,
 			Version:     version,
 			VersionCode: app.CFBundleVersion,
+			Executable:  app.CFBundleExecutable,
 		})
 	}
 
@@ -818,6 +866,10 @@ func (s *SimulatorDevice) Info() (*FullDeviceInfo, error) {
 }
 
 func (s *SimulatorDevice) StartScreenCapture(config ScreenCaptureConfig) error {
+	if config.Format == FormatAVC {
+		return s.startSharedAvcCapture(config)
+	}
+
 	mjpegPort, err := s.getDeviceKitMjpegPort()
 	if err != nil {
 		return fmt.Errorf("failed to get MJPEG port: %w", err)
@@ -1010,10 +1062,17 @@ func extractEnvValue(output, envVar string) (string, error) {
 }
 
 func (s *SimulatorDevice) getDeviceKitEnvPort(envVar string) (int, error) {
+	_, port, err := s.findDeviceKitAgent(envVar)
+	return port, err
+}
+
+// findDeviceKitAgent returns the host pid of this simulator's DeviceKit agent
+// and the port in its envVar.
+func (s *SimulatorDevice) findDeviceKitAgent(envVar string) (int, int, error) {
 	pid, processInfo, err := findDeviceKitProcessForDevice(s.UDID)
 	if err != nil {
 		utils.Verbose("Could not find DeviceKit agent process: %v", err)
-		return 0, err
+		return 0, 0, err
 	}
 
 	utils.Verbose("Found DeviceKit agent process PID=%d", pid)
@@ -1021,19 +1080,19 @@ func (s *SimulatorDevice) getDeviceKitEnvPort(envVar string) (int, error) {
 	portStr, err := extractEnvValue(processInfo, envVar)
 	if err != nil {
 		utils.Verbose("Could not extract %s from process info: %v", envVar, err)
-		return 0, err
+		return 0, 0, err
 	}
 
 	port, err := strconv.Atoi(portStr)
 	if err != nil {
-		return 0, fmt.Errorf("invalid %s value: %s", envVar, portStr)
+		return 0, 0, fmt.Errorf("invalid %s value: %s", envVar, portStr)
 	}
 
 	utils.Verbose("Extracted %s=%d from DeviceKit agent process", envVar, port)
-	return port, nil
+	return pid, port, nil
 }
 
-func (s SimulatorDevice) DumpSource(_ DumpOptions) ([]ScreenElement, error) {
+func (s SimulatorDevice) DumpSource(opts DumpOptions) ([]ScreenElement, error) {
 	// Flutter apps render into an opaque native view, so the accessibility dump
 	// misses typed/unlabeled/non-semantic widgets. When the foreground app is a
 	// Flutter app with a live Dart VM service, read its render tree instead. Any
@@ -1041,11 +1100,11 @@ func (s SimulatorDevice) DumpSource(_ DumpOptions) ([]ScreenElement, error) {
 	if elements, ok := s.tryDumpFlutterSource(); ok {
 		return elements, nil
 	}
-	return s.deviceKitClient.GetSourceElements()
+	return s.deviceKitClient.GetSourceElements(devicekit.SourceOptions{StatusBar: opts.Full})
 }
 
-func (s SimulatorDevice) DumpSourceRaw(_ DumpOptions) (any, error) {
-	return s.deviceKitClient.GetSourceRaw()
+func (s SimulatorDevice) DumpSourceRaw(opts DumpOptions) (any, error) {
+	return s.deviceKitClient.GetSourceRaw(devicekit.SourceOptions{StatusBar: opts.Full})
 }
 
 func (s *SimulatorDevice) getDeviceKitPort() (int, error) {
@@ -1127,7 +1186,9 @@ func (s SimulatorDevice) ClearApp(bundleID string) error {
 
 	// cfprefsd caches the app's UserDefaults in memory, so deleting the plist alone isn't enough: the next
 	// launch reads the old values back. restart it so the cache is dropped; launchd brings it back on demand.
-	if _, err := runSimctl("spawn", s.UDID, "launchctl", "kill", "SIGKILL", "user/foreground/com.apple.cfprefsd.xpc.daemon"); err != nil {
+	// so it may not be running yet after an earlier clear, and then there is no cache to drop.
+	_, err = runSimctl("spawn", s.UDID, "launchctl", "kill", "SIGKILL", "user/foreground/com.apple.cfprefsd.xpc.daemon")
+	if err != nil && !isLaunchctlNoProcessToSignal(err) {
 		return fmt.Errorf("failed to restart cfprefsd to drop cached preferences of %s: %w", bundleID, err)
 	}
 
@@ -1202,15 +1263,24 @@ func (s SimulatorDevice) MoveVoiceOver(direction string) (string, error) {
 	return s.deviceKitClient.MoveVoiceOver(direction)
 }
 
+// iosSimulatorPlatform is the "platform" id crash report headers use for the iOS simulator
+const iosSimulatorPlatform = 7
+
+// crashReportHeader is the part of an .ips report's first-line JSON header we read
+type crashReportHeader struct {
+	Platform int `json:"platform"`
+}
+
 var diagnosticReportsDir = filepath.Join(os.Getenv("HOME"), "Library", "Logs", "DiagnosticReports")
 
 // crashReportIsForSimulator reports whether an .ips diagnostic report at path was
 // produced by the simulator with the given UDID. ~/Library/Logs/DiagnosticReports
 // is shared with the host, so it also holds crashes of host processes (adb,
 // CoreSimulatorBridge, chronod, …) that must not be reported as the device's.
-// Simulator reports carry "is_simulated": 1 in their first-line JSON header and
-// name the device as com.apple.CoreSimulator.SimDevice.<UDID> in the body, which
-// together scope the listing to this one simulator.
+// Simulator reports carry "platform": 7 in their first-line JSON header, and the
+// body names the device as com.apple.CoreSimulator.SimDevice.<UDID>, which
+// scopes the listing to this one simulator. ("is_simulated" in that header marks
+// a simulated crash, such as an ExcUserFault, on any platform: not a simulator.)
 func crashReportIsForSimulator(path, udid string) bool {
 	content, err := os.ReadFile(path)
 	if err != nil {
@@ -1221,30 +1291,15 @@ func crashReportIsForSimulator(path, udid string) bool {
 	if nl := bytes.IndexByte(content, '\n'); nl >= 0 {
 		header = content[:nl]
 	}
-	var meta map[string]any
+	var meta crashReportHeader
 	if err := json.Unmarshal(header, &meta); err != nil {
 		return false
 	}
-	if sim, ok := meta["is_simulated"]; !ok || !isTruthyJSON(sim) {
+	if meta.Platform != iosSimulatorPlatform {
 		return false
 	}
 
 	return bytes.Contains(content, []byte("SimDevice."+udid))
-}
-
-// isTruthyJSON treats the JSON values crash reports use for is_simulated (the
-// number 1 or the boolean true) as true.
-func isTruthyJSON(v any) bool {
-	switch t := v.(type) {
-	case bool:
-		return t
-	case float64:
-		return t != 0
-	case json.Number:
-		return t.String() != "0"
-	default:
-		return false
-	}
 }
 
 func (s SimulatorDevice) ListCrashReports() ([]CrashReport, error) {

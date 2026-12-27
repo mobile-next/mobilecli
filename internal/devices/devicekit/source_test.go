@@ -1,6 +1,7 @@
 package devicekit
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -567,7 +568,7 @@ func TestDumpUIWaitsForAnAgentSlowerThanTheDefaultRPCTimeout(t *testing.T) {
 		t.Fatal("expected the agent to be slower than the default RPC timeout")
 	}
 
-	elements, err := client.GetSourceElements()
+	elements, err := client.GetSourceElements(SourceOptions{})
 	if err != nil {
 		t.Fatalf("GetSourceElements: %v", err)
 	}
@@ -575,7 +576,49 @@ func TestDumpUIWaitsForAnAgentSlowerThanTheDefaultRPCTimeout(t *testing.T) {
 		t.Errorf("expected the Done button, got %+v", elements)
 	}
 
-	if _, err := client.GetSourceRaw(); err != nil {
+	if _, err := client.GetSourceRaw(SourceOptions{}); err != nil {
 		t.Fatalf("GetSourceRaw: %v", err)
+	}
+}
+
+// the status bar costs the agent about as much as the app, so it is only asked
+// for when wanted; an agent that doesn't know the parameter keeps sending it
+func TestDumpUIAsksForTheStatusBarOnlyWhenWanted(t *testing.T) {
+	var sent []dumpUIParams
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Params dumpUIParams `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		sent = append(sent, req.Params)
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"type":"XCUIElementTypeApplication","rect":{"x":0,"y":0,"width":390,"height":844}}}`))
+	}))
+	defer agent.Close()
+
+	client := NewDeviceKitClient(agent.URL)
+	if _, err := client.GetSourceElements(SourceOptions{}); err != nil {
+		t.Fatalf("GetSourceElements: %v", err)
+	}
+	if _, err := client.GetSourceElements(SourceOptions{StatusBar: true}); err != nil {
+		t.Fatalf("GetSourceElements: %v", err)
+	}
+	if _, err := client.GetSourceRaw(SourceOptions{StatusBar: true}); err != nil {
+		t.Fatalf("GetSourceRaw: %v", err)
+	}
+
+	want := []dumpUIParams{
+		{Format: "json", StatusBar: false},
+		{Format: "json", StatusBar: true},
+		{Format: "raw", StatusBar: true},
+	}
+	if len(sent) != len(want) {
+		t.Fatalf("expected %d requests, got %+v", len(want), sent)
+	}
+	for i := range want {
+		if sent[i] != want[i] {
+			t.Errorf("request %d: expected %+v, got %+v", i, want[i], sent[i])
+		}
 	}
 }

@@ -156,6 +156,8 @@ public class DeviceServer {
 			case "device.clipboard.clear":
 				Clipboard.clear();
 				return ok();
+			case "device.apps.foreground":
+				return PackageLister.describe(UiTreeSerializer.foregroundPackage(automation));
 			case "device.apps.list":
 				return PackageLister.listPackages();
 			case "device.location.set":

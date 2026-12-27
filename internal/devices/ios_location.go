@@ -63,13 +63,19 @@ func (d *IOSDevice) ClearLocation() error {
 		return err
 	}
 
+	// on iOS 17+ an override lasts only while the process that set it keeps its
+	// connection open. This process holds none, so it has nothing to clear: clearing
+	// is a no-op here, as it is on Android and on a simulator, and needs no tunnel or
+	// developer disk image. An override held by another mobilecli process
+	// (location set --wait) ends when that process does
+	if d.requiresTunnel() {
+		utils.Verbose("no location override is held by this process for %s, nothing to clear", d.Udid)
+		return nil
+	}
+
 	device, err := d.locationDevice()
 	if err != nil {
 		return err
-	}
-
-	if device.SupportsRsd() {
-		return fmt.Errorf("no location override is held by this process: on iOS 17+ the override belongs to the mobilecli process that set it (see --wait)")
 	}
 
 	return simlocation.ResetLocation(device)
@@ -99,6 +105,10 @@ func (d *IOSDevice) stopHeldLocationSimulation() (bool, error) {
 // locationDevice returns a device entry usable for location services, with the
 // iOS 17+ tunnel already up when one is needed.
 func (d *IOSDevice) locationDevice() (goios.DeviceEntry, error) {
+	if err := d.ensureDeveloperServices(func() { utils.Verbose("mounting developer disk image") }); err != nil {
+		return goios.DeviceEntry{}, err
+	}
+
 	if err := d.startTunnel(); err != nil {
 		return goios.DeviceEntry{}, fmt.Errorf("failed to start tunnel: %w", err)
 	}

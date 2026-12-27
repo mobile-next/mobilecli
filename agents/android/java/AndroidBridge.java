@@ -9,12 +9,18 @@ import android.webkit.WebView;
 import java.lang.reflect.Field;
 import java.util.List;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 class AndroidBridge {
+
+	private static final long EVAL_TIMEOUT_MS = 10_000;
+	// how long a script may take before checking whether its answer was lost
+	private static final long EVAL_CHECK_EVERY_MS = 500;
 
 	static Handler sMainHandler;
 
@@ -95,16 +101,44 @@ class AndroidBridge {
 		return (T) result[0];
 	}
 
-	static String evalJs(WebView wv, String script) throws Exception {
-		String[] result = {null};
-		CountDownLatch latch = new CountDownLatch(1);
-		sMainHandler.post(() -> wv.evaluateJavascript(script, value -> {
-			result[0] = value;
-			latch.countDown();
-		}));
-		if (!latch.await(10, TimeUnit.SECONDS)) {
-			throw new Exception("evaluateJavascript timed out");
+	/** The page was replaced by a navigation before it answered a script. */
+	static class PageReplacedException extends Exception {
+		private static final long serialVersionUID = 1L;
+
+		PageReplacedException() {
+			super("page navigated during evaluate, retry");
 		}
-		return result[0];
+	}
+
+	// WebView drops the answer to a script when a navigation replaces the page
+	// first, and never says so. Scripts are answered in order, so a later one that
+	// is answered while this one is not means that this answer is lost.
+	static String evalJs(WebView wv, String script) throws Exception {
+		long deadline = System.currentTimeMillis() + EVAL_TIMEOUT_MS;
+		CompletableFuture<String> answer = startJs(wv, script);
+		while (!isAnsweredWithin(answer, EVAL_CHECK_EVERY_MS)) {
+			if (System.currentTimeMillis() >= deadline) {
+				throw new Exception("evaluateJavascript timed out");
+			}
+			if (isAnsweredWithin(startJs(wv, "1"), EVAL_CHECK_EVERY_MS) && !answer.isDone()) {
+				throw new PageReplacedException();
+			}
+		}
+		return answer.get();
+	}
+
+	private static CompletableFuture<String> startJs(WebView wv, String script) {
+		CompletableFuture<String> answer = new CompletableFuture<>();
+		sMainHandler.post(() -> wv.evaluateJavascript(script, answer::complete));
+		return answer;
+	}
+
+	private static boolean isAnsweredWithin(CompletableFuture<String> answer, long timeoutMs) throws Exception {
+		try {
+			answer.get(timeoutMs, TimeUnit.MILLISECONDS);
+			return true;
+		} catch (TimeoutException e) {
+			return false;
+		}
 	}
 }

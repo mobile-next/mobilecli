@@ -110,7 +110,7 @@ var screenshotCmd = &cobra.Command{
 var screencaptureCmd = &cobra.Command{
 	Use:   "screencapture",
 	Short: "Stream screen capture from a connected device",
-	Long:  `Streams screen capture from a specified device to stdout. Supports MJPEG (all devices) and AVC (Android and iOS real devices).`,
+	Long:  `Streams screen capture from a specified device to stdout. Supports MJPEG and AVC (H.264).`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// Validate format
 		if screencaptureFormat != "mjpeg" && screencaptureFormat != "avc" {
@@ -153,6 +153,6 @@ func init() {
 	screencaptureCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to capture from")
 	screencaptureCmd.Flags().StringVarP(&screencaptureFormat, "format", "f", "mjpeg", "Output format for screen capture")
 	screencaptureCmd.Flags().Float64Var(&screencaptureScale, "scale", 0, "Scale factor for screen capture (0 for default)")
-	screencaptureCmd.Flags().IntVar(&screencaptureFPS, "fps", 0, "Frames per second for screen capture (0 for default)")
+	screencaptureCmd.Flags().IntVar(&screencaptureFPS, "fps", 0, "Frames per second for screen capture (0 for default: 60 for AVC on iOS simulators, 30 otherwise; ignored for AVC on real iOS devices)")
 	screencaptureCmd.Flags().IntVar(&screencaptureBitrate, "bitrate", 0, "Bitrate in bits per second for AVC capture (100000-10000000, 0 for default)")
 }

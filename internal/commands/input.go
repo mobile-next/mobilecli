@@ -222,7 +222,8 @@ func TapCommand(req TapRequest) *CommandResponse {
 }
 
 // resolveRefTapPoint re-dumps the UI tree, numbers it exactly like "dump ui"
-// does, and returns the center of the element matching ref ("@e5").
+// does, with full if the latest "dump ui" of the device had it, and returns the
+// center of the element matching ref ("@e5").
 // Refs are positional against a fresh dump; there is no staleness tracking.
 func resolveRefTapPoint(device devices.ControllableDevice, ref string) (int, int, error) {
 	elements, err := dumpElementsWithRefs(device, ref)
@@ -234,7 +235,8 @@ func resolveRefTapPoint(device devices.ControllableDevice, ref string) (int, int
 }
 
 func dumpElementsWithRefs(device devices.ControllableDevice, ref string) ([]types.ScreenElement, error) {
-	elements, err := device.DumpSource(devices.DumpOptions{})
+	full, _ := lastDumpFull.Load(device.ID())
+	elements, err := device.DumpSource(devices.DumpOptions{Full: full == true})
 	if err != nil {
 		return nil, fmt.Errorf("failed to dump UI to resolve ref %s: %w", ref, err)
 	}

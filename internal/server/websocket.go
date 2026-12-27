@@ -198,11 +198,7 @@ func handleWSMessage(wsConn *wsConnection, message []byte) {
 		return
 	}
 
-	paramsLog := string(req.Params)
-	if len(paramsLog) > 256 {
-		paramsLog = paramsLog[:256] + fmt.Sprintf("…(%d bytes total)", len(req.Params))
-	}
-	utils.Info("WebSocket Request ID: %v, Method: %s, Params: %s", req.ID, req.Method, paramsLog)
+	utils.Info("WebSocket Request ID: %v, Method: %s, Params: %s", req.ID, req.Method, paramsForLog(req.Params))
 
 	handleWSMethodCall(wsConn, req)
 }

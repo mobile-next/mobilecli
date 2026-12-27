@@ -26,6 +26,20 @@ class UiTreeSerializer {
 	// the caller-supplied global timeout. Mirrors UiDevice.waitForIdle semantics.
 	private static final long IDLE_WINDOW_MS = 500;
 
+	// How a node read prefetches the nodes below it, API 33+. The default is
+	// interruptible: the app stops a batch as soon as its UI thread has other
+	// work, so a walk falls back to one binder round trip per node. Depth first
+	// is the order nodeToJson walks in, so each batch of up to 50 nodes is the
+	// next 50 it reads. Measured on a Pixel 9 emulator (API 37), median walk of
+	// the WebdriverIO demo app (51 nodes): 30-37 ms with the default, 4-6 ms
+	// with this; Settings (155 nodes): 108-119 ms against 56-64 ms.
+	private static final int PREFETCH_STRATEGY = AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_DEPTH_FIRST
+			| AccessibilityNodeInfo.FLAG_PREFETCH_UNINTERRUPTIBLE;
+
+	private static boolean canChoosePrefetch() {
+		return Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU;
+	}
+
 	@SuppressWarnings("deprecation") // recycle() is a no-op on API 33+, still frees pools below
 	static JSONObject dump(UiAutomation automation, long waitUntilIdle, boolean full) throws Exception {
 		if (waitUntilIdle > 0) {
@@ -48,7 +62,7 @@ class UiTreeSerializer {
 				window.recycle();
 				continue;
 			}
-			AccessibilityNodeInfo root = window.getRoot();
+			AccessibilityNodeInfo root = canChoosePrefetch() ? window.getRoot(PREFETCH_STRATEGY) : window.getRoot();
 			boolean active = window.isActive();
 			window.recycle();
 			if (root == null) {
@@ -80,6 +94,27 @@ class UiTreeSerializer {
 		} finally {
 			for (AccessibilityNodeInfo root : roots) root.recycle();
 		}
+	}
+
+	/**
+	 * The package of the window with the input focus. "" when there is none, or
+	 * when its app is too busy to answer: another window must not stand in for it,
+	 * or the host would take that window's app for the one in front.
+	 */
+	@SuppressWarnings("deprecation") // recycle() is a no-op on API 33+, still frees pools below
+	static String foregroundPackage(UiAutomation automation) {
+		clearNodeCache(automation);
+
+		String packageName = "";
+		for (AccessibilityWindowInfo window : automation.getWindows()) {
+			AccessibilityNodeInfo root = window.isFocused() ? window.getRoot() : null;
+			window.recycle();
+			if (root != null) {
+				packageName = str(root.getPackageName());
+				root.recycle();
+			}
+		}
+		return packageName;
 	}
 
 	// The status bar clock ticks every second, so a dump with it never matches the
@@ -218,7 +253,7 @@ class UiTreeSerializer {
 
 		JSONArray children = new JSONArray();
 		for (int i = 0; i < node.getChildCount(); i++) {
-			AccessibilityNodeInfo child = node.getChild(i);
+			AccessibilityNodeInfo child = canChoosePrefetch() ? node.getChild(i, PREFETCH_STRATEGY) : node.getChild(i);
 			if (child == null) continue;
 			try {
 				children.put(nodeToJson(child, i));

@@ -282,28 +282,6 @@ func StartServer(addr string, enableCORS bool) error {
 	}
 }
 
-// extendedWriteDeadline reports how long the HTTP write deadline should be
-// extended for a given RPC method, and whether an extension applies at all.
-// Some methods perform slow device-side work (booting a device, installing or
-// uninstalling an app) that routinely exceeds the default WriteTimeout. Without
-// an extension the server closes the connection mid-response, which the caller
-// sees as an opaque EOF instead of the real result.
-func extendedWriteDeadline(method string) (time.Duration, bool) {
-	switch method {
-	case "device.boot", "device.apps.install", "device.apps.uninstall":
-		return 3 * time.Minute, true
-	case "device.screenrecord.stop":
-		return 35 * time.Second, true
-	case "device.dump.ui":
-		return 60 * time.Second, true
-	case "device.io.keyboard.status", "device.io.keyboard.hide":
-		// status can have to start the on-device agent; hide adds injecting the
-		// in-app agent and the wait for the keyboard to close
-		return 60 * time.Second, true
-	}
-	return 0, false
-}
-
 func handleJSONRPC(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -326,15 +304,14 @@ func handleJSONRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	utils.Info("Request ID: %v, Method: %s, Params: %s", req.ID, req.Method, string(req.Params))
+	utils.Info("Request ID: %v, Method: %s, Params: %s", req.ID, req.Method, paramsForLog(req.Params))
 
 	var result any
 	var err error
 
-	// HTTP-specific: extend the write deadline for long-running operations so a
-	// slow device-side call can't trip the default WriteTimeout and close the
-	// connection mid-response (which the caller sees as an EOF).
-	if d, ok := extendedWriteDeadline(req.Method); ok {
+	// HTTP-specific: the default WriteTimeout closes the connection on a call that
+	// outlives it, which the caller sees as an EOF instead of a result or an error.
+	if d, ok := writeDeadline(req.Method, req.Params); ok {
 		if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(d)); err != nil {
 			utils.Verbose("failed to extend write deadline: %v", err)
 		}
@@ -430,8 +407,8 @@ func handleScreenshot(params json.RawMessage) (any, error) {
 
 type IoTapParams struct {
 	DeviceID string `json:"deviceId"`
-	X        int    `json:"x"`
-	Y        int    `json:"y"`
+	X        *int   `json:"x"`
+	Y        *int   `json:"y"`
 }
 
 // IoDoubleTapParams keeps x and y as pointers so a missing coordinate is
@@ -444,17 +421,17 @@ type IoDoubleTapParams struct {
 
 type IoLongPressParams struct {
 	DeviceID string `json:"deviceId"`
-	X        int    `json:"x"`
-	Y        int    `json:"y"`
+	X        *int   `json:"x"`
+	Y        *int   `json:"y"`
 	Duration int    `json:"duration"`
 }
 
 type IoSwipeParams struct {
 	DeviceID string `json:"deviceId"`
-	X1       int    `json:"x1"`
-	Y1       int    `json:"y1"`
-	X2       int    `json:"x2"`
-	Y2       int    `json:"y2"`
+	X1       *int   `json:"x1"`
+	Y1       *int   `json:"y1"`
+	X2       *int   `json:"x2"`
+	Y2       *int   `json:"y2"`
 	Duration int    `json:"duration"`
 }
 
@@ -483,6 +460,16 @@ type IoPinchParams struct {
 	Duration  int    `json:"duration"`
 }
 
+func requireXY(x, y *int) error {
+	if x == nil {
+		return fmt.Errorf("'x' is required")
+	}
+	if y == nil {
+		return fmt.Errorf("'y' is required")
+	}
+	return nil
+}
+
 func handleIoTap(params json.RawMessage) (any, error) {
 	if len(params) == 0 {
 		return nil, fmt.Errorf("'params' is required with fields: deviceId, x, y")
@@ -493,10 +480,14 @@ func handleIoTap(params json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("invalid parameters: %w. Expected fields: deviceId, x, y", err)
 	}
 
+	if err := requireXY(ioTapParams.X, ioTapParams.Y); err != nil {
+		return nil, err
+	}
+
 	req := commands.TapRequest{
 		DeviceID: ioTapParams.DeviceID,
-		X:        ioTapParams.X,
-		Y:        ioTapParams.Y,
+		X:        *ioTapParams.X,
+		Y:        *ioTapParams.Y,
 	}
 
 	response := commands.TapCommand(req)
@@ -540,6 +531,10 @@ func handleIoLongPress(params json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("invalid parameters: %w. Expected fields: deviceId, x, y", err)
 	}
 
+	if err := requireXY(ioLongPressParams.X, ioLongPressParams.Y); err != nil {
+		return nil, err
+	}
+
 	// default duration to 500ms if not provided
 	duration := ioLongPressParams.Duration
 	if duration == 0 {
@@ -548,8 +543,8 @@ func handleIoLongPress(params json.RawMessage) (any, error) {
 
 	req := commands.LongPressRequest{
 		DeviceID: ioLongPressParams.DeviceID,
-		X:        ioLongPressParams.X,
-		Y:        ioLongPressParams.Y,
+		X:        *ioLongPressParams.X,
+		Y:        *ioLongPressParams.Y,
 		Duration: duration,
 	}
 
@@ -571,25 +566,26 @@ func handleIoSwipe(params json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("'deviceId' is required")
 	}
 
-	// validate that coordinates are provided (x1,y1,x2,y2 must be present)
-	var rawParams map[string]any
-	if err := json.Unmarshal(params, &rawParams); err != nil {
-		return nil, fmt.Errorf("invalid parameters format")
-	}
-
-	requiredFields := []string{"x1", "y1", "x2", "y2"}
-	for _, field := range requiredFields {
-		if _, exists := rawParams[field]; !exists {
-			return nil, fmt.Errorf("'%s' is required", field)
+	for _, coordinate := range []struct {
+		name  string
+		value *int
+	}{
+		{"x1", ioSwipeParams.X1},
+		{"y1", ioSwipeParams.Y1},
+		{"x2", ioSwipeParams.X2},
+		{"y2", ioSwipeParams.Y2},
+	} {
+		if coordinate.value == nil {
+			return nil, fmt.Errorf("'%s' is required", coordinate.name)
 		}
 	}
 
 	req := commands.SwipeRequest{
 		DeviceID: ioSwipeParams.DeviceID,
-		X1:       ioSwipeParams.X1,
-		Y1:       ioSwipeParams.Y1,
-		X2:       ioSwipeParams.X2,
-		Y2:       ioSwipeParams.Y2,
+		X1:       *ioSwipeParams.X1,
+		Y1:       *ioSwipeParams.Y1,
+		X2:       *ioSwipeParams.X2,
+		Y2:       *ioSwipeParams.Y2,
 		Duration: ioSwipeParams.Duration,
 	}
 
@@ -799,6 +795,46 @@ func handleIoFill(params json.RawMessage) (any, error) {
 	return okResult(response)
 }
 
+type IoPickerSetParams struct {
+	DeviceID string  `json:"deviceId"`
+	X        *int    `json:"x"`
+	Y        *int    `json:"y"`
+	Value    *string `json:"value"`
+}
+
+func handleIoPickerSet(params json.RawMessage) (any, error) {
+	if len(params) == 0 {
+		return nil, fmt.Errorf("'params' is required with fields: deviceId, x, y, value")
+	}
+
+	var ioPickerSetParams IoPickerSetParams
+	if err := json.Unmarshal(params, &ioPickerSetParams); err != nil {
+		return nil, fmt.Errorf("invalid parameters: %w. Expected fields: deviceId, x, y, value", err)
+	}
+
+	if ioPickerSetParams.DeviceID == "" {
+		return nil, fmt.Errorf("'deviceId' is required")
+	}
+
+	if ioPickerSetParams.X == nil || ioPickerSetParams.Y == nil {
+		return nil, fmt.Errorf("'x' and 'y' are required")
+	}
+
+	if ioPickerSetParams.Value == nil || *ioPickerSetParams.Value == "" {
+		return nil, fmt.Errorf("'value' is required")
+	}
+
+	req := commands.PickerSetRequest{
+		DeviceID: ioPickerSetParams.DeviceID,
+		X:        *ioPickerSetParams.X,
+		Y:        *ioPickerSetParams.Y,
+		Value:    *ioPickerSetParams.Value,
+	}
+
+	response := commands.PickerSetCommand(req)
+	return okResult(response)
+}
+
 type IoButtonParams struct {
 	DeviceID string `json:"deviceId"`
 	Button   string `json:"button"`
@@ -861,7 +897,7 @@ type DeviceRebootParams struct {
 type DumpUIParams struct {
 	DeviceID string `json:"deviceId"`
 	Format   string `json:"format,omitempty"` // "json" or "raw"
-	Full     bool   `json:"full,omitempty"`   // include the on-screen keyboard, the Android status bar and other normally hidden windows
+	Full     bool   `json:"full,omitempty"`   // include the on-screen keyboard, the status bar and other normally hidden windows
 }
 
 type AppsLaunchParams struct {
@@ -892,6 +928,8 @@ type AppsInstallParams struct {
 	ForceResign         bool   `json:"forceResign,omitempty"`
 	ProvisioningProfile string `json:"provisioningProfile,omitempty"`
 	SigningIdentity     string `json:"signingIdentity,omitempty"`
+	P12                 string `json:"p12,omitempty"`
+	P12Password         string `json:"p12Password,omitempty"`
 }
 
 type AppsUninstallParams struct {
@@ -1403,6 +1441,8 @@ func handleAppsInstall(params json.RawMessage) (any, error) {
 		ForceResign:         p.ForceResign,
 		ProvisioningProfile: p.ProvisioningProfile,
 		SigningIdentity:     p.SigningIdentity,
+		P12:                 p.P12,
+		P12Password:         p.P12Password,
 	}
 
 	response := commands.InstallAppCommand(req)
@@ -1615,7 +1655,8 @@ func newJsonRpcNotification(message string) map[string]any {
 
 // handleScreenCaptureSession creates a streaming session and returns sessionUrl
 // withScreenCaptureDefaults validates a screen capture request and returns it
-// with the omitted format, quality, scale and fps filled in.
+// with the omitted format, quality and scale filled in. An omitted fps stays 0: its
+// default depends on the device, see devices.ScreenCaptureProfileOf.
 func withScreenCaptureDefaults(req commands.ScreenCaptureRequest) (commands.ScreenCaptureRequest, error) {
 	if req.Format == "" {
 		req.Format = devices.FormatMJPEG
@@ -1635,38 +1676,7 @@ func withScreenCaptureDefaults(req commands.ScreenCaptureRequest) (commands.Scre
 	if req.Scale == 0.0 {
 		req.Scale = devices.DefaultScale
 	}
-	if req.FPS == 0 {
-		req.FPS = devices.DefaultFramerate
-	}
 	return req, nil
-}
-
-// mjpegProgressWriter sends progress messages as JSON-RPC notifications through the MJPEG stream.
-func mjpegProgressWriter(w http.ResponseWriter) func(string) {
-	return func(message string) {
-		notification := newJsonRpcNotification(message)
-		statusJSON, err := json.Marshal(notification)
-		if err != nil {
-			log.Printf("Failed to marshal progress message: %v", err)
-			return
-		}
-		mimeMessage := fmt.Sprintf("--BoundaryString\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s\r\n", len(statusJSON), statusJSON)
-		streamWriter(w)([]byte(mimeMessage))
-	}
-}
-
-// streamWriter writes and flushes each chunk; it reports false once the viewer is gone.
-func streamWriter(w http.ResponseWriter) func([]byte) bool {
-	return func(data []byte) bool {
-		if _, err := w.Write(data); err != nil {
-			utils.Verbose("failed to write stream data: %v", err)
-			return false
-		}
-		if flusher, ok := w.(http.Flusher); ok {
-			flusher.Flush()
-		}
-		return true
-	}
 }
 
 func handleScreenCaptureSession(params json.RawMessage) (any, error) {
@@ -1684,13 +1694,6 @@ func handleScreenCaptureSession(params json.RawMessage) (any, error) {
 	target, err := resolveDevice(screenCaptureParams.DeviceID)
 	if err != nil {
 		return nil, err
-	}
-
-	// avc format validation based on device type
-	if screenCaptureParams.Format == devices.FormatAVC {
-		if target.Platform == "ios" && target.Type == "simulator" {
-			return nil, fmt.Errorf("avc format is not supported on iOS simulators")
-		}
 	}
 
 	// ensure session manager is initialized for non-server Execute usage
@@ -1976,86 +1979,6 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// session cleaned up by defer
-}
-
-func handleScreenCapture(r *http.Request, w http.ResponseWriter, params json.RawMessage) error {
-
-	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Minute)); err != nil {
-		utils.Verbose("failed to extend write deadline: %v", err)
-	}
-
-	var screenCaptureParams commands.ScreenCaptureRequest
-	if err := json.Unmarshal(params, &screenCaptureParams); err != nil {
-		return fmt.Errorf("invalid parameters: %w", err)
-	}
-
-	screenCaptureParams, err := withScreenCaptureDefaults(screenCaptureParams)
-	if err != nil {
-		return err
-	}
-
-	// Find the target device
-	targetDevice, err := commands.FindDeviceOrAutoSelect(screenCaptureParams.DeviceID)
-	if err != nil {
-		return fmt.Errorf("error finding device: %w", err)
-	}
-
-	// avc format is supported on Android and iOS real devices (not simulators)
-	if screenCaptureParams.Format == devices.FormatAVC {
-		if targetDevice.Platform() == "ios" && targetDevice.DeviceType() == "simulator" {
-			return fmt.Errorf("avc format is not supported on iOS simulators")
-		}
-	}
-
-	// Set headers for streaming response based on format
-	if screenCaptureParams.Format == devices.FormatMJPEG {
-		w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary=BoundaryString")
-	} else {
-		// avc format
-		w.Header().Set("Content-Type", "video/h264")
-	}
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("Transfer-Encoding", "chunked")
-
-	// progress callback sends JSON-RPC notifications through the MJPEG stream
-	// only used for MJPEG format, not for AVC
-	var progressCallback func(string)
-	if screenCaptureParams.Format == devices.FormatMJPEG {
-		progressCallback = mjpegProgressWriter(w)
-	}
-
-	err = targetDevice.StartAgent(devices.StartAgentConfig{
-		OnProgress: progressCallback,
-		Hook:       commands.GetShutdownHook(),
-	})
-	if err != nil {
-		return fmt.Errorf("error starting agent: %w", err)
-	}
-
-	// a write only fails once a frame arrives; on a static screen a viewer that
-	// went away would otherwise stay subscribed to the stream. r is nil in tests.
-	var viewerGone <-chan struct{}
-	if r != nil {
-		viewerGone = r.Context().Done()
-	}
-
-	// start screen capture and stream to the response writer
-	err = targetDevice.StartScreenCapture(devices.ScreenCaptureConfig{
-		Format:     screenCaptureParams.Format,
-		Quality:    screenCaptureParams.Quality,
-		Scale:      screenCaptureParams.Scale,
-		FPS:        screenCaptureParams.FPS,
-		OnProgress: progressCallback,
-		StopChan:   viewerGone,
-		OnData:     streamWriter(w),
-	})
-
-	if err != nil {
-		return fmt.Errorf("error starting screen capture: %w", err)
-	}
-
-	return nil
 }
 
 const fsSizeLimit = 1 << 20 // 1 MB

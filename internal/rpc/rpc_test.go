@@ -5,6 +5,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 func TestGetFleetServerURLDefaultsToProduction(t *testing.T) {
@@ -104,5 +107,32 @@ func TestCallReportsConnectionFailure(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "failed to connect to fleet server") {
 		t.Fatalf("expected a connection failure, got %v", err)
+	}
+}
+
+func TestCallWithTimeoutBoundsTheWaitForAnAnswer(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		var req Request
+		if conn.ReadJSON(&req) != nil {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+		_ = conn.WriteJSON(Response{JSONRPC: "2.0", ID: 1, Result: "done"})
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("MOBILECLI_FLEET_URL", strings.Replace(server.URL, "http://", "ws://", 1))
+
+	var result string
+	if err := CallWithTimeout("token", "slow", nil, &result, 5*time.Second); err != nil || result != "done" {
+		t.Errorf("expected the answer, got %q and error %v", result, err)
+	}
+	if err := CallWithTimeout("token", "slow", nil, &result, 20*time.Millisecond); err == nil {
+		t.Error("expected a timeout")
 	}
 }

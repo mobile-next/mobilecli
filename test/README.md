@@ -2,7 +2,7 @@
 
 ## iOS
 
-The iOS simulator tests use the first booted simulator reported by `mobilecli devices --platform ios --type simulator` — no simulator is created or booted automatically. You must create and boot one before running the tests, and a physical iPhone is never selected.
+The iOS simulator tests use the first booted simulator reported by `mobilecli devices --platform ios --type simulator` — no simulator is created or booted automatically. You must create and boot one before running the tests, and a physical iPhone is never selected. Without a booted simulator the tests fail, they are not skipped: a run that skipped them all would look like one that passed.
 
 Any simulator will do; the examples below use `Test-iOS-26`. To create it:
 
@@ -100,3 +100,17 @@ mobilecli devices
 ```
 
 You should see the emulator listed with `"platform": "android"`. Once it's there, run the tests.
+
+---
+
+## Flutter
+
+`flutter.spec.ts` runs on the simulator, the emulator and the handset. It checks that
+`dump ui` reads the widget tree of a Flutter app, by looking for elements that neither the
+accessibility dump nor `uiautomator dump` has. It needs a debug build of the demo app from
+[mobilewright-examples](https://github.com/mobile-next/mobilewright-examples/tree/main/flutter).
+CI builds it; to build it yourself, with `flutter` on your `PATH`:
+
+```sh
+test/build-flutter-demo.sh
+```

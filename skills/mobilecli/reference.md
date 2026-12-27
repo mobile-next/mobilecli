@@ -135,7 +135,8 @@ All commands support the global `--device <id>` flag to specify the target devic
   ```
 * **Hardware Buttons**:
   ```bash
-  # All platforms: HOME, POWER (alias LOCK), VOLUME_UP, VOLUME_DOWN, ENTER
+  # All platforms: HOME, POWER (alias LOCK), ENTER
+  # All except iOS simulators: VOLUME_UP, VOLUME_DOWN
   # Android only: BACK, BACKSPACE, APP_SWITCH,
   #               DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT, DPAD_CENTER
   mobilecli io button --device <device-id> HOME
@@ -173,7 +174,7 @@ All commands support the global `--device <id>` flag to specify the target devic
   # Raw XML/JSON source from agent
   mobilecli dump ui --device <device-id> --format raw
 
-  # Include elements normally left out, such as the on-screen keyboard and status bar (Android)
+  # Include elements normally left out, such as the status bar and, on Android, the on-screen keyboard
   mobilecli dump ui --device <device-id> --full
   ```
 * **List Webviews**:
@@ -349,7 +350,7 @@ wscat -c ws://localhost:12000/ws
   # Install the agent (real iOS devices require a provisioning profile)
   mobilecli agent install --device <device-id> --provisioning-profile /path/to/profile.mobileprovision
   ```
-  A valid Apple Provisioning Profile and signing identity must be present on the host to code-sign the agent.
+  A valid Apple Provisioning Profile and signing identity must be present on the host to code-sign the agent. On Linux and Windows pass the identity with `--p12 /path/to/certificate.p12` and its password in `MOBILECLI_P12_PASSWORD`.
 
 ### Android Real Devices & Emulators
 - **ADB Access**: Ensure the device has "USB Debugging" enabled.

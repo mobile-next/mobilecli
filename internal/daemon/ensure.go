@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/mobile-next/mobilecli/internal/utils"
 )
 
 const (
@@ -91,7 +93,7 @@ func acquireSpawnLock(paths FilePaths) (release func(), err error) {
 // the right version that is not listening yet.
 func startedByAnotherClient(paths FilePaths, version string) bool {
 	info, err := readPidFile(paths.Pid)
-	return err == nil && info.Version == version && processExists(info.PID)
+	return err == nil && info.Version == version && utils.ProcessExists(info.PID)
 }
 
 // cleanStale removes leftovers of a daemon that is no longer listening. The

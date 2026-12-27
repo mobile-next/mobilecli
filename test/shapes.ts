@@ -28,6 +28,9 @@ export function expectAppShape(app: any): void {
 	if (app.version !== undefined) {
 		expect(typeof app.version).toBe('string');
 	}
+	if (app.executable !== undefined) {
+		expect(typeof app.executable).toBe('string');
+	}
 }
 
 export function expectForegroundAppShape(foreground: any): void {
