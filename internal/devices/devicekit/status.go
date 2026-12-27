@@ -8,9 +8,14 @@ import (
 )
 
 func (c *DeviceKitClient) GetStatus() (map[string]any, error) {
+	return c.GetStatusContext(context.Background())
+}
+
+// GetStatusContext lets a device being released interrupt an in-flight health check.
+func (c *DeviceKitClient) GetStatusContext(ctx context.Context) (map[string]any, error) {
 	url := fmt.Sprintf("%s/health", c.baseURL)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)

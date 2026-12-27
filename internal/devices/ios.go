@@ -217,12 +217,13 @@ func newCoreDeviceIOSDevice(c coreDevice) *IOSDevice {
 	if c.TunnelIP != "" {
 		agentURL = deviceKitURL(c.TunnelIP)
 	}
+	lifetime, release := context.WithCancel(context.Background())
 	return &IOSDevice{
 		Udid:            c.UDID,
 		DeviceName:      c.Name,
 		OSVersion:       c.OSVersion,
 		ProductType:     c.ProductType,
-		coreDevice:      &coreDeviceLink{tunnelIP: c.TunnelIP},
+		coreDevice:      &coreDeviceLink{lifetime: lifetime, release: release, tunnelIP: c.TunnelIP},
 		deviceKitClient: devicekit.NewDeviceKitClient(agentURL),
 	}
 }
@@ -408,7 +409,7 @@ func (d *IOSDevice) StartTunnelWithCallback(onProcessDied func(error)) error {
 // Cleanup gracefully cleans up all device resources
 func (d *IOSDevice) Cleanup() error {
 	if d.coreDevice != nil {
-		d.coreDevice.released.Store(true)
+		d.coreDevice.release()
 		d.coreDevice.lifecycle.Lock()
 		defer d.coreDevice.lifecycle.Unlock()
 		d.stopRunnerOverCoreDevice()

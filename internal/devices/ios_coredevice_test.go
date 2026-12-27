@@ -3,6 +3,7 @@ package devices
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/mobile-next/mobilecli/internal/devices/devicekit"
 	"github.com/mobile-next/mobilecli/internal/utils"
+	"github.com/stretchr/testify/require"
 	"howett.net/plist"
 )
 
@@ -255,6 +257,88 @@ func TestDevicekitXctestrun(t *testing.T) {
 		target["TestBundlePath"] != "__TESTHOST__/PlugIns/devicekit-iosUITests.xctest" ||
 		target["IsUITestBundle"] != true || target["TestTimeoutsEnabled"] != false {
 		t.Fatalf("got %+v", target)
+	}
+}
+
+func stubSlowTunnelLookup(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX xcrun stub")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	started := filepath.Join(dir, "started")
+	t.Setenv("LOOKUP_STARTED", started)
+	const stub = `#!/bin/sh
+[ "$1 $2 $3 $4" = "devicectl device info details" ] || exit 1
+: > "$LOOKUP_STARTED"
+exec /bin/sleep 10
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "xcrun"), []byte(stub), 0o700))
+	return started
+}
+
+func TestCoreDeviceCleanupCancelsTunnelLookup(t *testing.T) {
+	started := stubSlowTunnelLookup(t)
+	d := newCoreDeviceIOSDevice(coreDevice{UDID: "phone"})
+	start := make(chan error, 1)
+	go func() { start <- d.StartAgent(StartAgentConfig{}) }()
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(started)
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond, "tunnel lookup did not start")
+
+	cleaned := make(chan error, 1)
+	go func() { cleaned <- d.Cleanup() }()
+	select {
+	case err := <-cleaned:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("cleanup blocked on tunnel lookup")
+	}
+	select {
+	case err := <-start:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("agent start did not return after cleanup")
+	}
+}
+
+func TestDevicectlLookupDeadline(t *testing.T) {
+	stubSlowTunnelLookup(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	_, err := runDevicectlContext(ctx, "device", "info", "details", "--device", "phone")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+func TestCoreDeviceReleaseInterruptsRunnerHealth(t *testing.T) {
+	polling, finish := make(chan struct{}, 1), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		polling <- struct{}{}
+		select {
+		case <-r.Context().Done():
+		case <-finish:
+		}
+	}))
+	defer server.Close()
+	defer close(finish)
+
+	d := newCoreDeviceIOSDevice(coreDevice{UDID: "phone"})
+	d.deviceKitClient = devicekit.NewDeviceKitClient(server.URL)
+	result := make(chan error, 1)
+	go func() { result <- d.waitForRunner("test.log") }()
+	select {
+	case <-polling:
+	case <-time.After(5 * time.Second):
+		t.Fatal("runner health check did not start")
+	}
+	d.coreDevice.release()
+	select {
+	case err := <-result:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("waiting for health response after release")
 	}
 }
 

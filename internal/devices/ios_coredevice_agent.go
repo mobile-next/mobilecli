@@ -115,7 +115,7 @@ func (d *IOSDevice) useDeviceKitAt(tunnelIP string) bool {
 	d.mu.Lock()
 	d.deviceKitClient = client
 	d.mu.Unlock()
-	_, err := client.GetStatus()
+	_, err := client.GetStatusContext(d.coreDevice.lifetime)
 	return err == nil
 }
 
@@ -136,7 +136,8 @@ func (d *IOSDevice) startAgentOverCoreDevice(config StartAgentConfig) error {
 	// a second caller waits here, then finds the first one's runner answering
 	d.coreDevice.lifecycle.Lock()
 	defer d.coreDevice.lifecycle.Unlock()
-	if d.coreDevice.released.Load() {
+	ctx := d.coreDevice.lifetime
+	if ctx.Err() != nil {
 		return fmt.Errorf("device %s was released", d.Udid)
 	}
 
@@ -144,15 +145,15 @@ func (d *IOSDevice) startAgentOverCoreDevice(config StartAgentConfig) error {
 	if err != nil {
 		return err
 	}
-	if d.useDeviceKitAt(tunnelIP) {
-		return nil
+	if d.useDeviceKitAt(tunnelIP) || ctx.Err() != nil {
+		return ctx.Err()
 	}
 	// the tunnel may have reconnected at another address
 	if tunnelIP, err = d.coreDevice.tunnelAddress(d.Udid, true); err != nil {
 		return err
 	}
-	if d.useDeviceKitAt(tunnelIP) {
-		return nil
+	if d.useDeviceKitAt(tunnelIP) || ctx.Err() != nil {
+		return ctx.Err()
 	}
 	return d.launchRunnerOverCoreDevice(tunnelIP, config)
 }
@@ -197,7 +198,7 @@ func (d *IOSDevice) launchRunnerOverCoreDevice(tunnelIP string, config StartAgen
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	utils.ConfigureDetachedProcAttr(cmd)
 	utils.Verbose("[%s] starting the agent: %s (log: %s)", IOSTransportCoreDevice, cmd.String(), logPath)
-	if d.coreDevice.released.Load() {
+	if d.coreDevice.lifetime.Err() != nil {
 		return fmt.Errorf("device %s was released while its agent started", d.Udid)
 	}
 	if err := cmd.Start(); err != nil {
@@ -226,6 +227,7 @@ func (l *coreDeviceLink) trackRunner(cmd *exec.Cmd) {
 }
 
 func (d *IOSDevice) waitForRunner(logPath string) error {
+	ctx := d.coreDevice.lifetime
 	deadline := time.After(runnerStartTimeout)
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
@@ -235,13 +237,15 @@ func (d *IOSDevice) waitForRunner(logPath string) error {
 			return fmt.Errorf("xcodebuild exited before the agent answered (%v); see %s", err, logPath)
 		case <-deadline:
 			return fmt.Errorf("timed out after %s waiting for the agent; see %s", runnerStartTimeout, logPath)
+		case <-ctx.Done():
 		case <-ticker.C:
-			if d.coreDevice.released.Load() {
-				return fmt.Errorf("device %s was released while its agent started", d.Udid)
-			}
-			if _, err := d.agent().GetStatus(); err == nil {
-				return nil
-			}
+		}
+		// Cancellation and the next tick can both be ready after a slow poll.
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("device %s was released while its agent started: %w", d.Udid, err)
+		}
+		if _, err := d.agent().GetStatusContext(ctx); err == nil {
+			return ctx.Err()
 		}
 	}
 }

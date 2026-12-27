@@ -12,7 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
+	"time"
 
 	"github.com/mobile-next/mobilecli/internal/utils"
 )
@@ -34,6 +34,9 @@ const (
 
 	// Discovery and runner persistence both depend on Apple's host tools.
 	coreDeviceSupported = runtime.GOOS == "darwin"
+
+	// Resolving a sleeping tunnel happens before the runner startup timer.
+	tunnelLookupTimeout = 30 * time.Second
 )
 
 func coreDeviceForced() bool {
@@ -52,8 +55,9 @@ type coreDevice struct {
 // coreDeviceLink is a device's CoreDevice connection: its tunnel address, read
 // on demand and kept until a dial to it fails, and the runner we started.
 type coreDeviceLink struct {
-	// Cleanup signals a pending start before waiting for the lifecycle lock.
-	released  atomic.Bool
+	// Cleanup cancels the link before waiting for the lifecycle lock.
+	lifetime  context.Context
+	release   context.CancelFunc
 	lifecycle sync.Mutex // covers startup and shutdown through process exit
 	tunnelIP  string
 	runner    *exec.Cmd
@@ -67,7 +71,9 @@ func (l *coreDeviceLink) tunnelAddress(udid string, refresh bool) (string, error
 	if l.tunnelIP != "" && !refresh {
 		return l.tunnelIP, nil
 	}
-	result, err := runDevicectl("device", "info", "details", "--device", udid)
+	ctx, cancel := context.WithTimeout(l.lifetime, tunnelLookupTimeout)
+	defer cancel()
+	result, err := runDevicectlContext(ctx, "device", "info", "details", "--device", udid)
 	if err != nil {
 		return "", err
 	}
@@ -86,6 +92,10 @@ func errUnsupportedOverCoreDevice(feature, udid string) error {
 
 // runDevicectl runs `xcrun devicectl <args>` and returns its JSON result.
 func runDevicectl(args ...string) (json.RawMessage, error) {
+	return runDevicectlContext(context.Background(), args...)
+}
+
+func runDevicectlContext(ctx context.Context, args ...string) (json.RawMessage, error) {
 	// devicectl's own flags go before a "--", which starts the app's arguments
 	full := []string{"devicectl"}
 	rest := []string{}
@@ -103,10 +113,17 @@ func runDevicectl(args ...string) (json.RawMessage, error) {
 	}
 	command := "devicectl " + strings.Join(args, " ")
 	utils.Verbose("[%s] xcrun %s", IOSTransportCoreDevice, command)
-	cmd := exec.CommandContext(context.Background(), "xcrun", full...)
+	cmd := exec.CommandContext(ctx, "xcrun", full...)
+	if ctx.Done() != nil {
+		// A subprocess may still hold xcrun's output pipes after cancellation.
+		cmd.WaitDelay = time.Second
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, runErr := cmd.Output()
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%s: %w", command, err)
+	}
 	result, err := parseDevicectlOutput(out)
 	if failure, ok := err.(devicectlFailure); ok {
 		err = devicectlFailure(redactDevicectlDetail(failure.Error(), env))
