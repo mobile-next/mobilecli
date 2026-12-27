@@ -97,6 +97,15 @@ func TestParseDevicectlOutputReturnsDevicectlError(t *testing.T) {
 	}
 }
 
+func TestDevicectlRedactsOverlappingValues(t *testing.T) {
+	const env = `{"A":"alpha","B":"alpha-middle-omega","C":"omega","D":"a\"b","EMPTY":""}`
+	for _, echo := range []string{env, "alpha", "alpha-middle-omega", "omega", `a"b`, `a\"b`} {
+		if got := redactDevicectlDetail("echo: "+echo, env); got != "echo: [redacted]" {
+			t.Errorf("unexpected redaction %q", got)
+		}
+	}
+}
+
 func TestCoreDeviceLaunchDiagnostics(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a POSIX xcrun stub")
@@ -246,6 +255,60 @@ func TestDevicekitXctestrun(t *testing.T) {
 		target["TestBundlePath"] != "__TESTHOST__/PlugIns/devicekit-iosUITests.xctest" ||
 		target["IsUITestBundle"] != true || target["TestTimeoutsEnabled"] != false {
 		t.Fatalf("got %+v", target)
+	}
+}
+
+func TestCoreDeviceCleanupWaitsForRunnerExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses cat as a stand-in for xcodebuild")
+	}
+	shutdown := make(chan struct{}, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		shutdown <- struct{}{}
+	}))
+	defer server.Close()
+	d := newCoreDeviceIOSDevice(coreDevice{UDID: "phone"})
+	d.deviceKitClient = devicekit.NewDeviceKitClient(server.URL)
+	cmd := exec.CommandContext(t.Context(), "cat")
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = input.Close() }()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	d.coreDevice.trackRunner(cmd)
+
+	done := make(chan error, 2)
+	go func() { done <- d.Cleanup() }()
+	select {
+	case <-shutdown:
+	case <-time.After(5 * time.Second):
+		t.Fatal("runner did not receive shutdown")
+	}
+	go func() { done <- d.Cleanup() }()
+	select {
+	case <-done:
+		t.Fatal("cleanup returned before the runner exited")
+	case <-time.After(100 * time.Millisecond):
+	}
+	_ = input.Close()
+	for range 2 {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("cleanup did not finish")
+		}
+	}
+	if len(shutdown) != 0 {
+		t.Fatal("more than one shutdown request")
+	}
+	if err := d.StartAgent(StartAgentConfig{}); err == nil || !strings.Contains(err.Error(), "released") {
+		t.Fatalf("released device attempted to start another agent: %v", err)
 	}
 }
 

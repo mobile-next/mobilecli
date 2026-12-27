@@ -134,8 +134,11 @@ func (d *IOSDevice) startAgentOverCoreDevice(config StartAgentConfig) error {
 		config.Hook.Register(fmt.Sprintf("ios-device-%s", d.Udid), d.Cleanup)
 	}
 	// a second caller waits here, then finds the first one's runner answering
-	d.coreDevice.starting.Lock()
-	defer d.coreDevice.starting.Unlock()
+	d.coreDevice.lifecycle.Lock()
+	defer d.coreDevice.lifecycle.Unlock()
+	if d.coreDevice.released.Load() {
+		return fmt.Errorf("device %s was released", d.Udid)
+	}
 
 	tunnelIP, err := d.coreDevice.tunnelAddress(d.Udid, false)
 	if err != nil {
@@ -194,26 +197,16 @@ func (d *IOSDevice) launchRunnerOverCoreDevice(tunnelIP string, config StartAgen
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	utils.ConfigureDetachedProcAttr(cmd)
 	utils.Verbose("[%s] starting the agent: %s (log: %s)", IOSTransportCoreDevice, cmd.String(), logPath)
+	if d.coreDevice.released.Load() {
+		return fmt.Errorf("device %s was released while its agent started", d.Udid)
+	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("failed to start xcodebuild: %w", err)
 	}
-	exited := make(chan error, 1)
-	go func() { exited <- cmd.Wait() }()
-
-	d.coreDevice.mu.Lock()
-	released := d.coreDevice.released
-	if !released {
-		d.coreDevice.runner = cmd
-	}
-	d.coreDevice.mu.Unlock()
-	if released {
-		// Cleanup ran while this runner started and could not stop it
-		_ = cmd.Process.Kill()
-		return fmt.Errorf("device %s was released while its agent started", d.Udid)
-	}
+	d.coreDevice.trackRunner(cmd)
 
 	config.reportProgress("Waiting for agent to start")
-	if err := d.waitForRunner(exited, logPath); err != nil {
+	if err := d.waitForRunner(logPath); err != nil {
 		d.stopRunnerOverCoreDevice()
 		return err
 	}
@@ -221,17 +214,31 @@ func (d *IOSDevice) launchRunnerOverCoreDevice(tunnelIP string, config StartAgen
 	return nil
 }
 
-func (d *IOSDevice) waitForRunner(exited <-chan error, logPath string) error {
+// Wait exactly once. Closing the channel also signals shutdown if startup
+// already consumed the exit status.
+func (l *coreDeviceLink) trackRunner(cmd *exec.Cmd) {
+	exited := make(chan error, 1)
+	l.runner, l.exited = cmd, exited
+	go func() {
+		exited <- cmd.Wait()
+		close(exited)
+	}()
+}
+
+func (d *IOSDevice) waitForRunner(logPath string) error {
 	deadline := time.After(runnerStartTimeout)
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
-		case err := <-exited:
+		case err := <-d.coreDevice.exited:
 			return fmt.Errorf("xcodebuild exited before the agent answered (%v); see %s", err, logPath)
 		case <-deadline:
 			return fmt.Errorf("timed out after %s waiting for the agent; see %s", runnerStartTimeout, logPath)
 		case <-ticker.C:
+			if d.coreDevice.released.Load() {
+				return fmt.Errorf("device %s was released while its agent started", d.Udid)
+			}
 			if _, err := d.agent().GetStatus(); err == nil {
 				return nil
 			}
@@ -239,28 +246,32 @@ func (d *IOSDevice) waitForRunner(exited <-chan error, logPath string) error {
 	}
 }
 
-// stopRunnerOverCoreDevice stops the runner this process started, if any.
+// The caller holds lifecycle until the previous runner has exited.
 func (d *IOSDevice) stopRunnerOverCoreDevice() {
-	d.coreDevice.mu.Lock()
-	cmd := d.coreDevice.runner
-	d.coreDevice.runner = nil
-	d.coreDevice.mu.Unlock()
+	cmd, exited := d.coreDevice.runner, d.coreDevice.exited
 	if cmd == nil {
 		return
+	}
+	defer func() {
+		d.coreDevice.runner = nil
+		d.coreDevice.exited = nil
+	}()
+	select {
+	case <-exited:
+		return // do not send shutdown to another runner on the same address
+	default:
 	}
 
 	utils.Verbose("[%s] stopping the agent for device %s", IOSTransportCoreDevice, d.Udid)
 	if err := d.agent().Shutdown(); err != nil {
 		utils.Verbose("agent shutdown request failed: %v", err)
 	}
-	deadline := time.Now().Add(runnerStopTimeout)
-	for time.Now().Before(deadline) {
-		if cmd.Process.Signal(syscall.Signal(0)) != nil {
-			return
-		}
-		time.Sleep(200 * time.Millisecond)
+	select {
+	case <-exited:
+	case <-time.After(runnerStopTimeout):
+		_ = cmd.Process.Kill()
+		<-exited
 	}
-	_ = cmd.Process.Kill()
 }
 
 func (d *IOSDevice) infoOverCoreDevice() (*FullDeviceInfo, error) {

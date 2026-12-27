@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/mobile-next/mobilecli/internal/utils"
 )
@@ -51,19 +52,18 @@ type coreDevice struct {
 // coreDeviceLink is a device's CoreDevice connection: its tunnel address, read
 // on demand and kept until a dial to it fails, and the runner we started.
 type coreDeviceLink struct {
-	starting sync.Mutex // one agent start at a time, so no runner goes untracked
-
-	mu       sync.Mutex
-	tunnelIP string
-	runner   *exec.Cmd
-	released bool // set by Cleanup: a runner that starts afterwards is stopped at once
+	// Cleanup signals a pending start before waiting for the lifecycle lock.
+	released  atomic.Bool
+	lifecycle sync.Mutex // covers startup and shutdown through process exit
+	tunnelIP  string
+	runner    *exec.Cmd
+	exited    <-chan error
 }
 
 // tunnelAddress returns the device's tunnel address. refresh re-reads it, which
 // also brings a sleeping tunnel up; the address changes when the tunnel reconnects.
+// The caller holds lifecycle.
 func (l *coreDeviceLink) tunnelAddress(udid string, refresh bool) (string, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	if l.tunnelIP != "" && !refresh {
 		return l.tunnelIP, nil
 	}
@@ -130,16 +130,29 @@ func redactDevicectlDetail(detail, env string) string {
 	if env == "" {
 		return detail
 	}
-	detail = strings.ReplaceAll(detail, env, "[redacted]")
 	var values map[string]string
-	if json.Unmarshal([]byte(env), &values) == nil {
-		for _, value := range values {
-			if value != "" {
-				detail = strings.ReplaceAll(detail, value, "[redacted]")
-			}
+	if err := json.Unmarshal([]byte(env), &values); err != nil {
+		return "[redacted]"
+	}
+	patterns := []string{env}
+	for _, value := range values {
+		if value == "" {
+			continue
+		}
+		patterns = append(patterns, value)
+		// A diagnostic can quote the JSON spelling instead of the decoded value.
+		quoted, _ := json.Marshal(value)
+		if escaped := string(quoted[1 : len(quoted)-1]); escaped != value {
+			patterns = append(patterns, escaped)
 		}
 	}
-	return detail
+	// Match longer values first and never run substitutions on the mask itself.
+	slices.SortFunc(patterns, func(a, b string) int { return len(b) - len(a) })
+	pairs := make([]string, 0, 2*len(patterns))
+	for _, pattern := range patterns {
+		pairs = append(pairs, pattern, "[redacted]")
+	}
+	return strings.NewReplacer(pairs...).Replace(detail)
 }
 
 // A device-specific failure is more informative than stderr or an exit code.
