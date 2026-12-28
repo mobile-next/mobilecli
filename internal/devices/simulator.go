@@ -118,19 +118,19 @@ func (s SimulatorDevice) Reboot() error {
 
 	// Shutdown the simulator
 	utils.Verbose("SimulatorDevice: Shutting down %s...", s.UDID)
-	output, err := runSimctl("shutdown", s.UDID)
+	_, err := runSimctl("shutdown", s.UDID)
 	if err != nil {
 		// Don't stop if shutdown fails for a simulator that might already be off
-		utils.Verbose("SimulatorDevice: Shutdown command for %s may have failed (could be already off): %v\nOutput: %s", s.UDID, err, string(output))
+		utils.Verbose("SimulatorDevice: Shutdown command for %s may have failed (could be already off): %v", s.UDID, err)
 	} else {
 		utils.Verbose("SimulatorDevice: Shutdown successful for %s.", s.UDID)
 	}
 
 	// Boot the simulator
 	utils.Verbose("SimulatorDevice: Booting %s...", s.UDID)
-	output, err = runSimctl("boot", s.UDID)
+	_, err = runSimctl("boot", s.UDID)
 	if err != nil {
-		return fmt.Errorf("SimulatorDevice: failed to boot simulator %s: %v\nOutput: %s", s.UDID, err, string(output))
+		return fmt.Errorf("SimulatorDevice: failed to boot simulator %s: %v", s.UDID, err)
 	}
 	utils.Verbose("SimulatorDevice: Boot command successful for %s.", s.UDID)
 	return nil
@@ -151,7 +151,7 @@ func runSimctlWithEnv(env []string, args ...string) ([]byte, error) {
 	}
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return nil, fmt.Errorf("failed to execute xcrun simctl command: %w", err)
+		return nil, fmt.Errorf("failed to execute xcrun simctl command: %w\n%s", err, bytes.TrimSpace(output))
 	}
 	return output, nil
 }
@@ -393,9 +393,9 @@ func (s SimulatorDevice) isAppInstalled(bundleID string) (bool, error) {
 
 func InstallApp(udid string, appPath string) error {
 	utils.Verbose("Installing app from %s to simulator %s", appPath, udid)
-	output, err := runSimctl("install", udid, appPath)
+	_, err := runSimctl("install", udid, appPath)
 	if err != nil {
-		return fmt.Errorf("failed to install app from %s: %v\n%s", appPath, err, output)
+		return fmt.Errorf("failed to install app from %s: %v", appPath, err)
 	}
 
 	utils.Verbose("Successfully installed app from %s", appPath)
@@ -404,9 +404,9 @@ func InstallApp(udid string, appPath string) error {
 
 func UninstallApp(udid string, bundleID string) error {
 	utils.Verbose("Uninstalling app %s from simulator %s", bundleID, udid)
-	output, err := runSimctl("uninstall", udid, bundleID)
+	_, err := runSimctl("uninstall", udid, bundleID)
 	if err != nil {
-		return fmt.Errorf("failed to uninstall app %s: %v\n%s", bundleID, err, output)
+		return fmt.Errorf("failed to uninstall app %s: %v", bundleID, err)
 	}
 
 	utils.Verbose("Successfully uninstalled app %s", bundleID)
@@ -416,7 +416,7 @@ func UninstallApp(udid string, bundleID string) error {
 func (s SimulatorDevice) ListInstalledApps() (map[string]any, error) {
 	output, err := runSimctl("listapps", s.UDID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list installed apps: %v\n%s", err, output)
+		return nil, fmt.Errorf("failed to list installed apps: %v", err)
 	}
 
 	var apps map[string]any
@@ -496,17 +496,17 @@ func (s *SimulatorDevice) Boot(opts BootOptions) error {
 		utils.Verbose("Simulator is already booting, waiting for boot to complete...")
 	} else {
 		utils.Verbose("Booting simulator %s...", s.UDID)
-		output, err := runSimctl("boot", s.UDID)
+		_, err := runSimctl("boot", s.UDID)
 		if err != nil {
-			return fmt.Errorf("failed to boot simulator %s: %w\n%s", s.UDID, err, output)
+			return fmt.Errorf("failed to boot simulator %s: %w", s.UDID, err)
 		}
 
 		utils.Verbose("Waiting for simulator to finish booting...")
 	}
 
-	output, err := runSimctl("bootstatus", s.UDID)
+	_, err = runSimctl("bootstatus", s.UDID)
 	if err != nil {
-		return fmt.Errorf("failed to wait for boot status %s: %w\n%s", s.UDID, err, output)
+		return fmt.Errorf("failed to wait for boot status %s: %w", s.UDID, err)
 	}
 
 	utils.Verbose("Simulator booted successfully")
@@ -569,9 +569,9 @@ func (s *SimulatorDevice) Shutdown() error {
 	}
 
 	utils.Verbose("Shutting down simulator %s...", s.UDID)
-	output, err := runSimctl("shutdown", s.UDID)
+	_, err = runSimctl("shutdown", s.UDID)
 	if err != nil {
-		return fmt.Errorf("failed to shutdown simulator %s: %w\n%s", s.UDID, err, output)
+		return fmt.Errorf("failed to shutdown simulator %s: %w", s.UDID, err)
 	}
 
 	utils.Verbose("Simulator shut down successfully")
@@ -627,9 +627,9 @@ func (s *SimulatorDevice) waitUntilBooted(config StartAgentConfig) error {
 		config.reportProgress("Waiting for Simulator to boot")
 
 		utils.Verbose("Simulator is booting, waiting for boot to complete...")
-		output, err := runSimctl("bootstatus", s.UDID)
+		_, err := runSimctl("bootstatus", s.UDID)
 		if err != nil {
-			return fmt.Errorf("failed to wait for boot status: %w\n%s", err, output)
+			return fmt.Errorf("failed to wait for boot status: %w", err)
 		}
 
 		utils.Verbose("Simulator booted successfully")
@@ -804,7 +804,7 @@ func (s *SimulatorDevice) OpenURL(url string) error {
 func (s *SimulatorDevice) ListApps(onlyLaunchable bool) ([]InstalledAppInfo, error) {
 	output, err := runSimctl("listapps", s.ID())
 	if err != nil {
-		return nil, fmt.Errorf("failed to list apps: %w\n%s", err, output)
+		return nil, fmt.Errorf("failed to list apps: %w", err)
 	}
 
 	var appsMap map[string]AppInfo
