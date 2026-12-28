@@ -30,6 +30,22 @@ func TestPidFileIsOwnerOnly(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o600), st.Mode().Perm())
 }
 
+func TestOwnPidFileReplacesAnotherProcessOrAMissingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "daemon.pid")
+	ours := pidInfo{PID: 4242, Version: "1.2.3"}
+
+	require.NoError(t, ownPidFile(path, ours))
+	info, err := readPidFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, ours, info)
+
+	require.NoError(t, writePidFile(path, pidInfo{PID: 1, Version: "other"}))
+	require.NoError(t, ownPidFile(path, ours))
+	info, err = readPidFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, ours, info)
+}
+
 func TestReadPidFileMissingReturnsError(t *testing.T) {
 	_, err := readPidFile(filepath.Join(t.TempDir(), "nope.pid"))
 	require.Error(t, err)
