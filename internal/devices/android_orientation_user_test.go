@@ -49,6 +49,33 @@ func TestRotationUser(t *testing.T) {
 	}
 }
 
+func TestSavedAndroidOrientation(t *testing.T) {
+	for _, tc := range []struct {
+		wide        bool
+		angle, want string
+	}{
+		{false, "0", "portrait"},
+		{false, "3", "landscape"},
+		{true, "2", "landscape"},
+		{true, "1", "portrait"},
+		{true, "null", ""},
+	} {
+		got, err := savedAndroidOrientation(tc.wide, func(args ...string) ([]byte, error) {
+			switch strings.Join(args, " ") {
+			case "shell am get-current-user":
+				return []byte("10"), nil
+			case "shell settings --user 10 get system user_rotation":
+				return []byte(tc.angle + "\r\n"), nil
+			}
+			t.Fatalf("unexpected command %q", args)
+			return nil, nil
+		})
+		if got != tc.want || (err != nil) != (tc.want == "") {
+			t.Errorf("wide=%v angle=%q: got %q, %v, want %q", tc.wide, tc.angle, got, err, tc.want)
+		}
+	}
+}
+
 func TestSetOrientationForCurrentUser(t *testing.T) {
 	for _, tc := range []struct {
 		name, user, request, initial, fault, final, writes, wantErr string
@@ -62,6 +89,8 @@ func TestSetOrientationForCurrentUser(t *testing.T) {
 		{"zero width", "0", "portrait", "1 1", "zero", "1 1", "", "screen size"},
 		{"bad size", "0", "landscape", "1 0", "badSize", "1 0", "", "screen size"},
 		{"at target", "10", "portrait", "0 0", "", "0 0", "", ""},
+		{"lock changed before no-op", "10", "portrait", "0 0", "stale", "0 1", "", "not apply"},
+		{"switch during write", "10", "landscape", "0 0", "late", "0 1", "angle1", "user changed"},
 		{"angle already set", "10", "landscape", "1 1", "", "0 1", "off", ""},
 		{"ignored switch", "10", "landscape", "1 0", "ignoreOff", "1 0", "off", "unexpected"},
 		{"ignored angle", "10", "landscape", "1 0", "ignoreAngle", "1 0", "off angle1 on", "not apply"},
@@ -109,6 +138,11 @@ func TestSetOrientationForCurrentUser(t *testing.T) {
 					return []byte(user), nil
 				case "shell " + settings + "get system accelerometer_rotation; " + settings + "get system user_rotation":
 					switch tc.fault {
+					case "stale":
+						if state == "0 0" {
+							state = "0 1"
+							return []byte("0 0"), nil
+						}
 					case "early":
 						user = "0"
 					case "lost":
@@ -145,6 +179,8 @@ func TestSetOrientationForCurrentUser(t *testing.T) {
 					angle := args[len(args)-1]
 					writes = append(writes, "angle"+angle)
 					switch tc.fault {
+					case "late":
+						user = "0"
 					case "ignoreAngle":
 						return nil, nil
 					case "manual":

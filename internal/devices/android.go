@@ -119,6 +119,8 @@ type AndroidDevice struct {
 	transportID string // adb transport ID (e.g., "emulator-5554"), only set for online devices
 	model       string
 
+	orientationMu sync.Mutex // serialize rotation changes through any deferred restore
+
 	// host port of the DeviceServer once it's known to be up and current
 	serverMu   sync.Mutex
 	serverPort int
@@ -2303,30 +2305,37 @@ func (d *AndroidDevice) GetOrientation() (string, error) {
 		return devicekit.OrientationPortrait, nil
 	}
 
-	output, err := d.runAdbCommand("shell", "settings", "get", "system", "user_rotation")
-	if err != nil {
-		return "", fmt.Errorf("failed to get orientation: %v", err)
-	}
+	// When the rotation is unknown, currentScreenSize leaves the wm size
+	// axes unswapped. Estimate the orientation from this user's saved lock.
+	return savedAndroidOrientation(width > height, d.runAdbCommand)
+}
 
-	rotationStr := strings.TrimSpace(string(output))
-	rotation, err := strconv.Atoi(rotationStr)
+func savedAndroidOrientation(naturalLandscape bool, adb func(...string) ([]byte, error)) (string, error) {
+	user, err := rotationUser(adb)
 	if err != nil {
-		return "", fmt.Errorf("failed to parse orientation value '%s': %v", rotationStr, err)
+		return "", err
 	}
-
-	// convert Android rotation values to string
-	switch rotation {
-	case 0, 2:
-		return devicekit.OrientationPortrait, nil
-	case 1, 3:
-		return devicekit.OrientationLandscape, nil
+	output, err := adb("shell", "settings", "--user", user, "get", "system", "user_rotation")
+	if err != nil {
+		return "", fmt.Errorf("failed to get orientation: %w", err)
+	}
+	switch angle := strings.TrimSpace(string(output)); angle {
+	case "0", "2":
+	case "1", "3":
+		naturalLandscape = !naturalLandscape
 	default:
-		return devicekit.OrientationPortrait, nil // default to portrait
+		return "", fmt.Errorf("invalid Android rotation %q", angle)
 	}
+	if naturalLandscape {
+		return devicekit.OrientationLandscape, nil
+	}
+	return devicekit.OrientationPortrait, nil
 }
 
 // SetOrientation sets the device orientation
 func (d *AndroidDevice) SetOrientation(orientation string) error {
+	d.orientationMu.Lock()
+	defer d.orientationMu.Unlock()
 	return setAndroidOrientation(orientation, d.runAdbCommand)
 }
 
@@ -2398,11 +2407,10 @@ func setAndroidOrientation(orientation string, adb func(...string) ([]byte, erro
 			return err
 		}
 	}
-	if before.angle == angle {
-		return nil
-	}
-	if _, err := adb("shell", "settings", "--user", user, "put", "system", "user_rotation", angle); err != nil {
-		return fmt.Errorf("write user_rotation: %w", err)
+	if before.angle != angle {
+		if _, err := adb("shell", "settings", "--user", user, "put", "system", "user_rotation", angle); err != nil {
+			return fmt.Errorf("write user_rotation: %w", err)
+		}
 	}
 	lock, err := readRotationLock(adb, user)
 	if err != nil {
@@ -2411,7 +2419,7 @@ func setAndroidOrientation(orientation string, adb func(...string) ([]byte, erro
 	if lock.auto != "0" || lock.angle != angle {
 		return errors.New("Android did not apply the requested rotation lock")
 	}
-	return nil
+	return checkUser()
 }
 
 type androidRotationLock struct {
