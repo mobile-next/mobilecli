@@ -71,3 +71,13 @@ func TestRecordingHasDataStopsProbingOnCancel(t *testing.T) {
 		}
 	})
 }
+
+func TestScreenRecordRejectsAnEmptyVideoEvenOnSuccessfulExit(t *testing.T) {
+	const empty = "Encoder stopping; recorded 0 frames in 0 seconds\r\nStopping encoder and muxer"
+	assert.ErrorContains(t, screenRecordError(nil, empty), "no video frames")
+	assert.NoError(t, screenRecordError(nil, "Encoder stopping; recorded 1 frames in 0 seconds"))
+	assert.NoError(t, screenRecordError(nil, "")) // no frame count on this device
+
+	failure := errors.New("exit status 235")
+	assert.ErrorIs(t, screenRecordError(failure, empty), failure)
+}

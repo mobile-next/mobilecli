@@ -1717,7 +1717,9 @@ func (d *AndroidDevice) ScreenRecord(localOutput string, timeLimit int, stopChan
 
 	remotePath := fmt.Sprintf("/sdcard/mobilecli-rec-%d.mp4", time.Now().UnixNano())
 
-	args := []string{"-s", d.getAdbIdentifier(), "shell", "screenrecord"}
+	// The verbose summary reports zero captured frames even when the
+	// recorder exits successfully and leaves a nonempty MP4 header.
+	args := []string{"-s", d.getAdbIdentifier(), "shell", "screenrecord", "--verbose"}
 	if timeLimit > 0 {
 		args = append(args, "--time-limit", fmt.Sprintf("%d", timeLimit))
 	}
@@ -1749,8 +1751,8 @@ func (d *AndroidDevice) ScreenRecord(localOutput string, timeLimit int, stopChan
 	signal.Stop(sigChan)
 	close(sigChan)
 
-	if err != nil {
-		return fmt.Errorf("screenrecord failed: %w\n%s", err, strings.TrimSpace(output.String()))
+	if err := screenRecordError(err, output.String()); err != nil {
+		return err
 	}
 
 	// pull the recording from device
@@ -1760,6 +1762,16 @@ func (d *AndroidDevice) ScreenRecord(localOutput string, timeLimit int, stopChan
 		return fmt.Errorf("failed to pull recording: %w\n%s", err, string(pullOutput))
 	}
 
+	return nil
+}
+
+func screenRecordError(err error, output string) error {
+	if err != nil {
+		return fmt.Errorf("screenrecord failed: %w\n%s", err, strings.TrimSpace(output))
+	}
+	if strings.Contains(output, "Encoder stopping; recorded 0 frames") {
+		return fmt.Errorf("screenrecord captured no video frames")
+	}
 	return nil
 }
 
