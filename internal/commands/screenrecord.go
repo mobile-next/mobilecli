@@ -112,8 +112,8 @@ func ScreenRecordCommand(req ScreenRecordRequest) *CommandResponse {
 		}
 		// no async on-device UI step here (unlike real iOS devices) — the
 		// recording is live as soon as we're about to dispatch it.
-		req.signalReady(nil)
-		return screenRecordNative(func() error {
+		return screenRecordNative(func(started func()) error {
+			started()
 			return dev.ScreenRecord(req.OutputPath, req.TimeLimit, req.StopChan, cb)
 		}, req, progress)
 	}
@@ -130,8 +130,11 @@ func ScreenRecordCommand(req ScreenRecordRequest) *CommandResponse {
 			req.signalReady(err)
 			return NewErrorResponse(err)
 		}
-		return screenRecordExclusive(dev.ID(), func() error {
-			return dev.ScreenRecord(req.OutputPath, req.TimeLimit, req.StopChan)
+		return screenRecordExclusive(dev.ID(), func(started func()) error {
+			if req.Silent && req.Ready == nil {
+				started = nil
+			}
+			return dev.ScreenRecord(req.OutputPath, req.TimeLimit, req.StopChan, started)
 		}, req, progress)
 	case targetDevice.Platform() == devices.PlatformIOS && targetDevice.DeviceType() == devices.DeviceTypeSimulator:
 		dev, ok := targetDevice.(*devices.SimulatorDevice)
@@ -140,7 +143,8 @@ func ScreenRecordCommand(req ScreenRecordRequest) *CommandResponse {
 			req.signalReady(err)
 			return NewErrorResponse(err)
 		}
-		return screenRecordExclusive(dev.ID(), func() error {
+		return screenRecordExclusive(dev.ID(), func(started func()) error {
+			started()
 			return dev.ScreenRecord(req.OutputPath, req.TimeLimit, req.StopChan)
 		}, req, progress)
 	default:
@@ -492,7 +496,7 @@ func muxAvcRecording(avcPath string, req ScreenRecordRequest, progress *screenRe
 
 // screenRecordExclusive runs a native recorder, which serves one recording
 // per device at a time; a second concurrent recording is refused.
-func screenRecordExclusive(deviceID string, record func() error, req ScreenRecordRequest, progress *screenRecordProgress) *CommandResponse {
+func screenRecordExclusive(deviceID string, record func(started func()) error, req ScreenRecordRequest, progress *screenRecordProgress) *CommandResponse {
 	release, err := claimNativeRecorder(deviceID)
 	if err != nil {
 		req.signalReady(err)
@@ -500,11 +504,10 @@ func screenRecordExclusive(deviceID string, record func() error, req ScreenRecor
 	}
 	defer release()
 
-	req.signalReady(nil)
 	return screenRecordNative(record, req, progress)
 }
 
-func screenRecordNative(record func() error, req ScreenRecordRequest, progress *screenRecordProgress) *CommandResponse {
+func screenRecordNative(record func(started func()) error, req ScreenRecordRequest, progress *screenRecordProgress) *CommandResponse {
 	// in CLI mode, prevent main.go's signal handler from calling os.Exit(0)
 	// before the recording tool finishes. skip in server mode to avoid
 	// disrupting the server's own signal handler.
@@ -512,11 +515,20 @@ func screenRecordNative(record func() error, req ScreenRecordRequest, progress *
 		signal.Reset(syscall.SIGINT, syscall.SIGTERM)
 	}
 
-	progress.started()
-	progress.startTicker()
-
-	err := record()
-
+	started := func() {
+		progress.started()
+		progress.startTicker()
+		req.signalReady(nil)
+	}
+	err := record(started)
+	// A short recording can finish before we observe its first write.
+	if !progress.wasStarted {
+		if err == nil {
+			started()
+		} else {
+			req.signalReady(err)
+		}
+	}
 	progress.stopTicker()
 
 	if req.StopChan == nil {
