@@ -885,7 +885,7 @@ func matchesAVDName(avdName, deviceName string) bool {
 }
 
 // waitForEmulatorBootComplete waits for an emulator to appear and be fully booted
-func (d *AndroidDevice) waitForEmulatorBootComplete(ctx context.Context, avdName string) (string, error) {
+func (d *AndroidDevice) waitForEmulatorBootComplete(ctx context.Context, avdName string, failed <-chan error) (string, error) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 
@@ -893,6 +893,8 @@ func (d *AndroidDevice) waitForEmulatorBootComplete(ctx context.Context, avdName
 		select {
 		case <-ctx.Done():
 			return "", fmt.Errorf("emulator boot cancelled: %w", ctx.Err())
+		case err := <-failed:
+			return "", err
 		case <-ticker.C:
 			// check if emulator is in device list
 			devices, err := GetAndroidDevices()
@@ -941,35 +943,43 @@ func (d *AndroidDevice) Boot(opts BootOptions) error {
 	}
 	utils.Verbose("Starting Android emulator: %s", d.id)
 
-	// create context with timeout for the boot wait process
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-	defer cancel()
-
-	// launch emulator in background without context (so it persists after function returns)
+	// The emulator must outlive a successful boot.
 	cmd := exec.CommandContext(context.Background(), getEmulatorPath(), emulatorBootArgs(d.id, opts)...)
-	err := cmd.Start()
-	if err != nil {
+	return d.bootEmulator(cmd, 120*time.Second)
+}
+
+func (d *AndroidDevice) bootEmulator(cmd *exec.Cmd, timeout time.Duration) error {
+	// Windows reports fatal startup errors on stdout. On Unix keep the
+	// default /dev/null streams: a detached emulator writing to a pipe
+	// after the daemon exits could otherwise receive SIGPIPE.
+	output := &limitedBuffer{limit: 16 << 10}
+	if runtime.GOOS == goosWindows {
+		cmd.Stdout, cmd.Stderr = output, output
+		cmd.WaitDelay = time.Second
+	}
+	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("failed to start emulator: %w", err)
 	}
 
-	// monitor context cancellation to clean up the process only on timeout
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	// A successful launcher may hand off to another process. Only a failed
+	// launch should stop discovery. Always reap the process, even after boot.
+	failed := make(chan error, 1)
 	go func() {
-		<-ctx.Done()
-		if cmd.Process != nil && ctx.Err() == context.DeadlineExceeded {
-			utils.Verbose("Boot timeout exceeded, killing emulator process")
-			_ = cmd.Process.Kill()
+		if err := cmd.Wait(); err != nil && ctx.Err() == nil && !errors.Is(err, exec.ErrWaitDelay) {
+			failed <- emulatorBootError(err, output.String())
 		}
 	}()
 
-	utils.Verbose("Waiting for emulator to boot...")
-
-	// wait for emulator to boot and get its actual device ID
-	deviceID, err := d.waitForEmulatorBootComplete(ctx, d.id)
-	if err != nil {
-		// if boot failed, kill the emulator process
-		if cmd.Process != nil {
+	// Keep the timeout effective even during an adb discovery call.
+	context.AfterFunc(ctx, func() {
+		if ctx.Err() == context.DeadlineExceeded {
 			_ = cmd.Process.Kill()
 		}
+	})
+	deviceID, err := d.waitForEmulatorBootComplete(ctx, d.id, failed)
+	if err != nil {
 		return err
 	}
 
@@ -979,6 +989,17 @@ func (d *AndroidDevice) Boot(opts BootOptions) error {
 	d.transportID = deviceID
 	d.state = StateOnline
 	return nil
+}
+
+// Keep the failure reason without copying unrelated startup logs into the error.
+func emulatorBootError(err error, output string) error {
+	for line := range strings.Lines(output) {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "FATAL") || strings.HasPrefix(line, "PANIC:") {
+			return fmt.Errorf("emulator exited before boot completed: %w: %s", err, line)
+		}
+	}
+	return fmt.Errorf("emulator exited before boot completed: %w (run the emulator directly for startup diagnostics)", err)
 }
 
 // checkBootComplete checks if an emulator has finished booting
