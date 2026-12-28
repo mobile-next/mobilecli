@@ -37,8 +37,8 @@ private final class ShutdownRequest: @unchecked Sendable {
 /// and returns JSON-RPC responses for programmatic device control.
 ///
 /// ## Configuration
-/// - **Host**: `127.0.0.1` (localhost only)
-/// - **Port**: `12004` (configurable via `PORT` environment variable)
+/// - **Host**: `127.0.0.1` (configurable via `DEVICEKIT_LISTEN_HOST` environment variable)
+/// - **Port**: `12004` (configurable via `DEVICEKIT_LISTEN_PORT` environment variable)
 /// - **Endpoint**: `ws://127.0.0.1:12004/ws`
 ///
 /// ## Starting the Server
@@ -49,24 +49,24 @@ private final class ShutdownRequest: @unchecked Sendable {
 ///
 /// ## JSON-RPC Methods
 ///
-/// ### io_tap
-/// Performs a tap or long-press at specified coordinates.
+/// ### device.io.tap
+/// Performs a tap at specified coordinates.
 /// ```json
 /// // Request
-/// {"jsonrpc": "2.0", "method": "io_tap", "params": {"x": 100.0, "y": 200.0}, "id": 1}
+/// {"jsonrpc": "2.0", "method": "device.io.tap", "params": {"x": 100.0, "y": 200.0}, "id": 1}
 ///
 /// // Response
 /// {"jsonrpc": "2.0", "result": {"success": true}, "id": 1}
 /// ```
 ///
-/// ### dump_ui
+/// ### device.dump.ui
 /// Returns the complete view hierarchy.
 /// ```json
 /// // Request
-/// {"jsonrpc": "2.0", "method": "dump_ui", "params": {"appIds": [], "excludeKeyboardElements": false}, "id": 2}
+/// {"jsonrpc": "2.0", "method": "device.dump.ui", "params": {"format": "json", "statusBar": true}, "id": 2}
 ///
 /// // Response
-/// {"jsonrpc": "2.0", "result": {"axElement": {...}, "depth": 15}, "id": 2}
+/// {"jsonrpc": "2.0", "result": {"type": "XCUIElementTypeAny", "rect": {...}, "children": [...]}, "id": 2}
 /// ```
 ///
 /// ## Client Example (JavaScript)
@@ -75,7 +75,7 @@ private final class ShutdownRequest: @unchecked Sendable {
 /// ws.onopen = () => {
 ///     ws.send(JSON.stringify({
 ///         jsonrpc: '2.0',
-///         method: 'io_tap',
+///         method: 'device.io.tap',
 ///         params: { x: 100, y: 200 },
 ///         id: 1
 ///     }));
@@ -88,7 +88,7 @@ private final class ShutdownRequest: @unchecked Sendable {
 @MainActor
 final class XCTestServer {
 
-    /// Default timeout for WebSocket operations.
+    /// Default timeout for handling an HTTP request. Messages on an open WebSocket have none.
     private let defaultTimeout: TimeInterval = 100
 
     /// Default port for the WebSocket server.
@@ -122,8 +122,8 @@ final class XCTestServer {
 
     /// Starts the WebSocket server and blocks until shutdown.
     ///
-    /// The server creates a WebSocket endpoint at `/rpc` that processes
-    /// JSON-RPC requests and returns responses.
+    /// The server creates a WebSocket endpoint at `/ws` and an HTTP endpoint at `/rpc`
+    /// that process JSON-RPC requests and return responses.
     ///
     /// - Throws: An error if the server fails to bind or encounters a runtime error.
     func start() async throws {
