@@ -489,9 +489,9 @@ async function startLocalServer(): Promise<LocalServer> {
 				response.writeHead(302, {location: '/gzip'}).end();
 			} else if (url === '/gzip') {
 				response.writeHead(200, {'content-encoding': 'gzip'}).end(gzipSync('unzipped'));
-			} else if (url.startsWith('/size/')) {
+			} else if (url === '/largest' || url === '/too-large') {
 				// every base64 character of these bytes is a slash, which json may escape
-				response.end(Buffer.alloc(Number(url.slice('/size/'.length)), 0xff));
+				response.end(Buffer.alloc(url === '/largest' ? MAX_BODY_BYTES : MAX_BODY_BYTES + 1, 0xff));
 			} else {
 				response.setHeader('set-cookie', ['a=1; Expires=Wed, 21 Oct 2037 07:28:00 GMT', 'b=2']);
 				response.end('local');
@@ -775,10 +775,10 @@ for (const platform of ['android', 'ios'] as const) {
 						await tapForRequest(id, buttons.get, session);
 						const event = await session.nextRequest();
 						for (let i = 0; i < 6; i++) {
-							const largest = await session.fetch(event, `large-${i}`, {url: `${server.url}/size/${MAX_BODY_BYTES}`});
+							const largest = await session.fetch(event, `large-${i}`, {url: `${server.url}/largest`});
 							expect(bodyOf(largest)).toHaveLength(MAX_BODY_BYTES);
 						}
-						const tooLarge = await session.fetch(event, 'too-large', {url: `${server.url}/size/${MAX_BODY_BYTES + 1}`});
+						const tooLarge = await session.fetch(event, 'too-large', {url: `${server.url}/too-large`});
 						expect(tooLarge.error).toBe('response body is too large, the limit is 4194304 bytes');
 
 						await session.startFetch(event, 'slow', {url: `${server.url}/slow`});

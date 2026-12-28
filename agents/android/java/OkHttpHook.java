@@ -244,8 +244,19 @@ final class OkHttpHook {
 	private static boolean isRepeatable(Object request) {
 		try {
 			Object body = call(request, "body");
-			return body == null || !(isTrue(body, "isOneShot") || isTrue(body, "isDuplex"));
+			return body == null
+				|| !(isTrue(body, "isOneShot") || isTrue(body, "isDuplex") || isUnrepeatableBeforeOkHttp314(request, body));
 		} catch (Throwable e) {
+			return false;
+		}
+	}
+
+	/** OkHttp 3.14 replaced this marker with isOneShot. */
+	private static boolean isUnrepeatableBeforeOkHttp314(Object request, Object body) {
+		try {
+			return Class.forName("okhttp3.internal.http.UnrepeatableRequestBody", false,
+				request.getClass().getClassLoader()).isInstance(body);
+		} catch (ClassNotFoundException e) {
 			return false;
 		}
 	}
