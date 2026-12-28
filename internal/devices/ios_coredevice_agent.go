@@ -211,8 +211,8 @@ func (d *IOSDevice) launchRunnerOverCoreDevice(tunnelIP string, config StartAgen
 		d.stopRunnerOverCoreDevice()
 		return err
 	}
-	d.backgroundAgent(meta.PackageName)
-	return nil
+	d.backgroundAgent(d.coreDevice.lifetime, meta.PackageName)
+	return d.coreDevice.lifetime.Err()
 }
 
 // Wait exactly once. Closing the channel also signals shutdown if startup

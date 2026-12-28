@@ -342,6 +342,60 @@ func TestCoreDeviceReleaseInterruptsRunnerHealth(t *testing.T) {
 	}
 }
 
+func TestCoreDeviceCleanupCancelsBackgroundAgent(t *testing.T) {
+	for _, stalled := range []string{"device.apps.foreground", "device.io.button"} {
+		t.Run(stalled, func(t *testing.T) {
+			started, finish := make(chan struct{}), make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Method string
+					Params struct{ Button string }
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+					return
+				}
+				if req.Method == "device.io.button" && req.Params.Button != "home" {
+					t.Errorf("unexpected button %q", req.Params.Button)
+				}
+				if req.Method == stalled {
+					close(started)
+					select {
+					case <-r.Context().Done():
+					case <-finish:
+					}
+					return
+				}
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"bundleId":"test.runner"}}`)
+			}))
+			defer server.Close()
+			defer close(finish)
+
+			d := newCoreDeviceIOSDevice(coreDevice{UDID: "phone"})
+			d.deviceKitClient = devicekit.NewDeviceKitClient(server.URL)
+			go func() {
+				d.coreDevice.lifecycle.Lock()
+				defer d.coreDevice.lifecycle.Unlock()
+				d.backgroundAgent(d.coreDevice.lifetime, "test.runner")
+			}()
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("background request did not start")
+			}
+
+			cleaned := make(chan error, 1)
+			go func() { cleaned <- d.Cleanup() }()
+			select {
+			case err := <-cleaned:
+				require.NoError(t, err)
+			case <-time.After(750 * time.Millisecond):
+				t.Fatal("cleanup waited for the RPC or the one-second HOME delay")
+			}
+		})
+	}
+}
+
 func TestCoreDeviceCleanupWaitsForRunnerExit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses cat as a stand-in for xcodebuild")

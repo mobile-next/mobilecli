@@ -756,25 +756,28 @@ func (d *IOSDevice) launchAgent(agentBundleId string, config StartAgentConfig) e
 		return fmt.Errorf("failed to wait for agent: %w", err)
 	}
 
-	d.backgroundAgent(agentBundleId)
+	d.backgroundAgent(context.Background(), agentBundleId)
 	return nil
 }
 
 // backgroundAgent presses HOME when the freshly launched agent is in the foreground.
-func (d *IOSDevice) backgroundAgent(agentBundleId string) {
+func (d *IOSDevice) backgroundAgent(ctx context.Context, agentBundleId string) {
 	agent := d.agent()
-	activeApp, err := agent.GetActiveAppInfo()
-	if err != nil {
+	activeApp, err := agent.GetActiveAppInfoContext(ctx)
+	if err != nil || ctx.Err() != nil {
 		return
 	}
 	utils.Verbose("Active app: %s (%s)", activeApp.Name, activeApp.BundleID)
 
 	if activeApp.BundleID == agentBundleId {
 		utils.Verbose("agent is active, pressing HOME to background it")
-		if err := agent.PressButton("HOME"); err != nil {
+		if err := agent.PressButtonContext(ctx, "HOME"); err != nil {
 			utils.Verbose("failed to press HOME: %v", err)
 		}
-		time.Sleep(1 * time.Second)
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Second):
+		}
 	}
 }
 

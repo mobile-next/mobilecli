@@ -1,6 +1,7 @@
 package devicekit
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -35,8 +36,12 @@ func translateButton(key string) (string, error) {
 }
 
 func (c *DeviceKitClient) PressButton(key string) error {
+	return c.PressButtonContext(context.Background(), key)
+}
+
+func (c *DeviceKitClient) PressButtonContext(ctx context.Context, key string) error {
 	if key == enterButton {
-		return c.SendKeys("\n")
+		return c.sendKeys(ctx, "\n")
 	}
 
 	translatedKey, err := translateButton(key)
@@ -48,6 +53,6 @@ func (c *DeviceKitClient) PressButton(key string) error {
 		"button": translatedKey,
 	}
 
-	_, err = c.CallRPC("device.io.button", params)
+	_, err = c.callRPCContext(ctx, "device.io.button", params, defaultRPCTimeout)
 	return err
 }
