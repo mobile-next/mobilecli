@@ -686,11 +686,14 @@ func splitAdbDevicesLine(line string) (serial string, state string, ok bool) {
 	return serial, state, ok && serial != "" && state != ""
 }
 
-func parseAdbDevicesOutput(output string) []ControllableDevice {
+func parseAdbDevicesOutput(ctx context.Context, output string) []ControllableDevice {
 	var devices []ControllableDevice
 
 	lines := strings.Split(output, "\n")
 	for i := 1; i < len(lines); i++ {
+		if ctx.Err() != nil {
+			break
+		}
 		transportID, status, ok := splitAdbDevicesLine(lines[i])
 		if ok {
 			if status == "device" {
@@ -700,7 +703,7 @@ func parseAdbDevicesOutput(output string) []ControllableDevice {
 				// for emulators, use AVD name as the consistent ID
 				if strings.HasPrefix(transportID, "emulator-") {
 					var err error
-					avdName, err = getAVDName(transportID)
+					avdName, err = getAVDName(ctx, transportID)
 					if err != nil {
 						continue
 					}
@@ -709,17 +712,17 @@ func parseAdbDevicesOutput(output string) []ControllableDevice {
 					}
 				}
 
-				model, err := getAndroidDeviceModel(transportID)
+				model, err := getAndroidDeviceModel(ctx, transportID)
 				if err != nil {
 					continue
 				}
 
-				version := getAndroidDeviceVersion(transportID)
+				version := getAndroidDeviceVersion(ctx, transportID)
 
 				devices = append(devices, &AndroidDevice{
 					id:          deviceID,
 					transportID: transportID,
-					name:        getAndroidDeviceName(transportID, avdName, model),
+					name:        getAndroidDeviceName(ctx, transportID, avdName, model),
 					version:     version,
 					state:       StateOnline,
 					model:       model,
@@ -732,24 +735,24 @@ func parseAdbDevicesOutput(output string) []ControllableDevice {
 }
 
 func getAndroidProperty(deviceID, property string) (string, error) {
-	return runAndroidGetprop(deviceID, property)
+	return runAndroidGetprop(context.Background(), deviceID, property)
 }
 
 // getAllAndroidProperties returns the output of 'getprop' with no arguments: every
 // property, one "[name]: [value]" per line.
-func getAllAndroidProperties(deviceID string) (string, error) {
-	return runAndroidGetprop(deviceID)
+func getAllAndroidProperties(ctx context.Context, deviceID string) (string, error) {
+	return runAndroidGetprop(ctx, deviceID)
 }
 
 // runAndroidGetprop runs 'getprop' on the device with the given arguments. When it
 // times out, the error wraps context.DeadlineExceeded.
-func runAndroidGetprop(deviceID string, args ...string) (string, error) {
+func runAndroidGetprop(ctx context.Context, deviceID string, args ...string) (string, error) {
 	what := strings.Join(args, " ")
 	if what == "" {
 		what = "all properties"
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), androidDiscoveryGetpropTimeout)
+	ctx, cancel := context.WithTimeout(ctx, androidDiscoveryGetpropTimeout)
 	defer cancel()
 
 	adbArgs := append([]string{"-s", deviceID, "shell", "getprop"}, args...)
@@ -759,6 +762,9 @@ func runAndroidGetprop(deviceID string, args ...string) (string, error) {
 		if ctx.Err() == context.DeadlineExceeded {
 			utils.Verbose("getprop timed out after 5 seconds for Android device %s while reading %s; you probably want to run 'adb kill-server'", deviceID, what)
 			return "", fmt.Errorf("getprop %s: %w", what, context.DeadlineExceeded)
+		}
+		if ctx.Err() == context.Canceled {
+			return "", context.Cause(ctx)
 		}
 		utils.Verbose("getprop failed for Android device %s while reading %s: %v; you probably want to run 'adb kill-server'", deviceID, what, err)
 		return "", err
@@ -783,18 +789,18 @@ func findGetpropValue(dump, property string) (string, bool) {
 }
 
 // getAVDName returns the AVD name for an emulator, or empty string if not an emulator
-func getAVDName(transportID string) (string, error) {
-	return getAndroidProperty(transportID, "ro.boot.qemu.avd_name")
+func getAVDName(ctx context.Context, transportID string) (string, error) {
+	return runAndroidGetprop(ctx, transportID, "ro.boot.qemu.avd_name")
 }
 
-func getAndroidDeviceName(deviceID, avdName, model string) string {
+func getAndroidDeviceName(ctx context.Context, deviceID, avdName, model string) string {
 	// for emulators, prioritize AVD name
 	if strings.HasPrefix(deviceID, "emulator-") && avdName != "" {
 		return strings.ReplaceAll(avdName, "_", " ")
 	}
 
 	// for real devices, try getting device name from settings
-	ctx, cancel := context.WithTimeout(context.Background(), androidDiscoveryGetpropTimeout)
+	ctx, cancel := context.WithTimeout(ctx, androidDiscoveryGetpropTimeout)
 	defer cancel()
 
 	nameCmd := exec.CommandContext(ctx, getAdbPath(), "-s", deviceID, "shell", "settings", "get", "global", "device_name")
@@ -815,8 +821,8 @@ func getAndroidDeviceName(deviceID, avdName, model string) string {
 	return deviceID
 }
 
-func getAndroidDeviceModel(deviceID string) (string, error) {
-	return getAndroidProperty(deviceID, "ro.product.model")
+func getAndroidDeviceModel(ctx context.Context, deviceID string) (string, error) {
+	return runAndroidGetprop(ctx, deviceID, "ro.product.model")
 }
 
 // getAndroidDeviceVersion returns the device's Android version, or androidVersionUnknown
@@ -826,10 +832,10 @@ func getAndroidDeviceModel(deviceID string) (string, error) {
 // "ro.build.version.release": it exits with 255 and no output. Reading every property
 // does not name it, so it is the fallback. On those ROMs the value it gives may be
 // rewritten to an old version. See https://github.com/mobile-next/mobilecli/issues/591
-func getAndroidDeviceVersion(deviceID string) string {
+func getAndroidDeviceVersion(ctx context.Context, deviceID string) string {
 	const property = "ro.build.version.release"
 
-	version, err := getAndroidProperty(deviceID, property)
+	version, err := runAndroidGetprop(ctx, deviceID, property)
 	if err == nil && version != "" {
 		return version
 	}
@@ -837,7 +843,7 @@ func getAndroidDeviceVersion(deviceID string) string {
 		return androidVersionUnknown
 	}
 
-	dump, err := getAllAndroidProperties(deviceID)
+	dump, err := getAllAndroidProperties(ctx, deviceID)
 	if err != nil {
 		return androidVersionUnknown
 	}
@@ -853,8 +859,15 @@ func getAndroidDeviceVersion(deviceID string) string {
 
 // GetAndroidDevices retrieves a list of connected Android devices
 func GetAndroidDevices() ([]ControllableDevice, error) {
-	command := exec.CommandContext(context.Background(), getAdbPath(), "devices")
+	return getAndroidDevices(context.Background())
+}
+
+func getAndroidDevices(ctx context.Context) ([]ControllableDevice, error) {
+	command := exec.CommandContext(ctx, getAdbPath(), "devices")
 	output, err := command.CombinedOutput()
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
+	}
 	if err != nil {
 		status := command.ProcessState.ExitCode()
 		if status < 0 {
@@ -865,8 +878,8 @@ func GetAndroidDevices() ([]ControllableDevice, error) {
 		return nil, fmt.Errorf("failed to run 'adb devices': %v", err)
 	}
 
-	androidDevices := parseAdbDevicesOutput(string(output))
-	return androidDevices, nil
+	androidDevices := parseAdbDevicesOutput(ctx, string(output))
+	return androidDevices, context.Cause(ctx)
 }
 
 func (d *AndroidDevice) StartAgent(config StartAgentConfig) error {
@@ -893,10 +906,10 @@ func (d *AndroidDevice) waitForEmulatorBootComplete(ctx context.Context, avdName
 	for {
 		select {
 		case <-ctx.Done():
-			return "", fmt.Errorf("emulator boot cancelled: %w", ctx.Err())
+			return "", context.Cause(ctx)
 		case <-ticker.C:
 			// check if emulator is in device list
-			devices, err := GetAndroidDevices()
+			devices, err := getAndroidDevices(ctx)
 			if err != nil {
 				continue // keep trying
 			}
@@ -913,8 +926,8 @@ func (d *AndroidDevice) waitForEmulatorBootComplete(ctx context.Context, avdName
 							if transportID == "" {
 								transportID = androidDev.id
 							}
-							bootComplete, _ := d.checkBootComplete(transportID)
-							if bootComplete {
+							bootComplete, _ := d.checkBootComplete(ctx, transportID)
+							if bootComplete && ctx.Err() == nil {
 								return androidDev.transportID, nil
 							}
 						}
@@ -942,35 +955,46 @@ func (d *AndroidDevice) Boot(opts BootOptions) error {
 	}
 	utils.Verbose("Starting Android emulator: %s", d.id)
 
-	// create context with timeout for the boot wait process
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-	defer cancel()
-
-	// launch emulator in background without context (so it persists after function returns)
+	// The emulator must outlive a successful boot.
 	cmd := exec.CommandContext(context.Background(), getEmulatorPath(), emulatorBootArgs(d.id, opts)...)
-	err := cmd.Start()
-	if err != nil {
+	return d.bootEmulator(cmd, 120*time.Second)
+}
+
+func (d *AndroidDevice) bootEmulator(cmd *exec.Cmd, timeout time.Duration) error {
+	// Windows reports fatal startup errors on stdout. On Unix keep the
+	// default /dev/null streams: a detached emulator writing to a pipe
+	// after the daemon exits could otherwise receive SIGPIPE.
+	output := &limitedBuffer{limit: 16 << 10}
+	if runtime.GOOS == goosWindows {
+		cmd.Stdout, cmd.Stderr = output, output
+		cmd.WaitDelay = time.Second
+	}
+	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("failed to start emulator: %w", err)
 	}
 
-	// monitor context cancellation to clean up the process only on timeout
+	deadline, stop := context.WithTimeoutCause(context.Background(), timeout,
+		fmt.Errorf("emulator boot cancelled: %w", context.DeadlineExceeded))
+	defer stop()
+	ctx, cancel := context.WithCancelCause(deadline)
+	defer cancel(nil)
+
+	// A successful launcher may hand off to another process. Only a failed
+	// launch should stop discovery. Always reap the process, even after boot.
 	go func() {
-		<-ctx.Done()
-		if cmd.Process != nil && ctx.Err() == context.DeadlineExceeded {
-			utils.Verbose("Boot timeout exceeded, killing emulator process")
-			_ = cmd.Process.Kill()
+		if err := cmd.Wait(); err != nil && ctx.Err() == nil && !errors.Is(err, exec.ErrWaitDelay) {
+			cancel(emulatorBootError(err, output.String()))
 		}
 	}()
 
-	utils.Verbose("Waiting for emulator to boot...")
-
-	// wait for emulator to boot and get its actual device ID
-	deviceID, err := d.waitForEmulatorBootComplete(ctx, d.id)
-	if err != nil {
-		// if boot failed, kill the emulator process
-		if cmd.Process != nil {
+	// Keep the timeout effective even during an adb discovery call.
+	context.AfterFunc(ctx, func() {
+		if ctx.Err() == context.DeadlineExceeded {
 			_ = cmd.Process.Kill()
 		}
+	})
+	deviceID, err := d.waitForEmulatorBootComplete(ctx, d.id)
+	if err != nil {
 		return err
 	}
 
@@ -982,9 +1006,20 @@ func (d *AndroidDevice) Boot(opts BootOptions) error {
 	return nil
 }
 
+// Keep the failure reason without copying unrelated startup logs into the error.
+func emulatorBootError(err error, output string) error {
+	for line := range strings.Lines(output) {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "FATAL") || strings.HasPrefix(line, "PANIC:") {
+			return fmt.Errorf("emulator exited before boot completed: %w: %s", err, line)
+		}
+	}
+	return fmt.Errorf("emulator exited before boot completed: %w (run the emulator directly for startup diagnostics)", err)
+}
+
 // checkBootComplete checks if an emulator has finished booting
-func (d *AndroidDevice) checkBootComplete(deviceID string) (bool, error) {
-	cmd := exec.CommandContext(context.Background(), getAdbPath(), "-s", deviceID, "shell", "getprop", "sys.boot_completed")
+func (d *AndroidDevice) checkBootComplete(ctx context.Context, deviceID string) (bool, error) {
+	cmd := exec.CommandContext(ctx, getAdbPath(), "-s", deviceID, "shell", "getprop", "sys.boot_completed")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return false, err
