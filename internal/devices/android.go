@@ -2217,7 +2217,18 @@ func readUiAutomatorXML(runDump uiAutomatorDumpRunner, retryDelay time.Duration)
 			continue
 		}
 
-		return dump[xmlStart:], nil
+		// adb exec-out also carries uiautomator's status line. Leaving it
+		// after the root element makes the raw dump invalid XML.
+		dump = dump[xmlStart:]
+		const endTag = "</hierarchy>"
+		if i := strings.LastIndex(dump, endTag); i >= 0 {
+			end := i + len(endTag)
+			switch strings.TrimSpace(dump[end:]) {
+			case "UI hierchary dumped to: /dev/tty", "UI hierarchy dumped to: /dev/tty":
+				return dump[:end], nil
+			}
+		}
+		return dump, nil
 	}
 
 	return "", fmt.Errorf("no XML content found in uiautomator dump after 10 tries: %q", lastLine)
