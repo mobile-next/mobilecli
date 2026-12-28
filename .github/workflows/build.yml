@@ -66,6 +66,7 @@ jobs:
       run: |
         make -C agents/ios/injected all
         make -C agents/ios/simcapture all
+        make -C agents/ios/simhelper all
 
     - name: Upload iOS agent binaries
       uses: actions/upload-artifact@v7
@@ -75,6 +76,7 @@ jobs:
           internal/agentassets/data/ios/agent-sim.dylib
           internal/agentassets/data/ios/agent-dev.dylib
           internal/agentassets/data/ios/simcapture
+          internal/agentassets/data/ios/simhelper
         retention-days: 1
 
   build_devicekit:
@@ -215,7 +217,7 @@ jobs:
     - name: Create placeholder agent binaries for typecheck
       run: |
         mkdir -p internal/agentassets/data/android internal/agentassets/data/ios
-        touch internal/agentassets/data/android/mobilecli-arm64-v8a.so internal/agentassets/data/android/mobilecli-x86_64.so internal/agentassets/data/android/mobilecli.dex internal/agentassets/data/ios/agent-sim.dylib internal/agentassets/data/ios/agent-dev.dylib internal/agentassets/data/ios/simcapture
+        touch internal/agentassets/data/android/mobilecli-arm64-v8a.so internal/agentassets/data/android/mobilecli-x86_64.so internal/agentassets/data/android/mobilecli.dex internal/agentassets/data/ios/agent-sim.dylib internal/agentassets/data/ios/agent-dev.dylib internal/agentassets/data/ios/simcapture internal/agentassets/data/ios/simhelper
 
     - name: Lint
       uses: golangci/golangci-lint-action@v9

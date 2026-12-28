@@ -33,6 +33,17 @@ var errAgentUnreachable = errors.New("agent unreachable")
 // twice.
 var errAgentTimedOut = errors.New("agent timed out")
 
+// AgentError is an error the agent itself answered with, so the agent did get the
+// request and is still there.
+type AgentError struct {
+	Code    int
+	Message string
+}
+
+func (e *AgentError) Error() string {
+	return fmt.Sprintf("agent error %d: %s", e.Code, e.Message)
+}
+
 // jsonRPCRequest is the envelope every agent call is wrapped in. Params is
 // whatever shape the method takes, typically a small struct declared next to
 // its caller; nil means the method takes none and the field is left out.
@@ -93,7 +104,7 @@ func agentRequestContext(ctx context.Context, port int, method string, params an
 		return nil, fmt.Errorf("parse agent response: %w", err)
 	}
 	if rpc.Error != nil {
-		return nil, fmt.Errorf("agent error %d: %s", rpc.Error.Code, rpc.Error.Message)
+		return nil, &AgentError{Code: rpc.Error.Code, Message: rpc.Error.Message}
 	}
 	return rpc.Result, nil
 }

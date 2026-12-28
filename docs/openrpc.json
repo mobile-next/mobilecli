@@ -1202,7 +1202,7 @@
         },
         {
           "name": "animations",
-          "description": "Toggle system animations (Android only)",
+          "description": "Toggle animations. On Android, those of the system. On an iOS simulator, the UIKit animations of the app in front, until it exits. Ignored on real iOS devices",
           "required": false,
           "schema": {
             "type": "string",
@@ -2350,6 +2350,328 @@
       }
     },
     {
+      "name": "device.network.enable",
+      "summary": "Start intercepting an app's network requests",
+      "description": "Attaches to a debuggable app and pauses every HTTP request it can intercept until each is answered with device.network.fulfill, device.network.continue or device.network.abort. There is no filter: the client continues the requests it does not care about. Returns once interception is on. The session stays with this app when a permission dialog covers it, and closes when nobody polls it for 60 seconds. Only one listener can run per device, this one or `mobilecli network listen`. Attaching can take well over 10 seconds on iOS.",
+      "params": [
+        {
+          "name": "deviceId",
+          "description": "ID of the target device",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "bundleId",
+          "description": "Bundle identifier (iOS) or package name (Android) of the app. It must be in the foreground",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "session",
+        "description": "The new session",
+        "schema": {
+          "type": "object",
+          "required": [
+            "sessionId"
+          ],
+          "properties": {
+            "sessionId": {
+              "type": "string",
+              "description": "ID for the other device.network methods"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "device.network.poll",
+      "summary": "Wait for paused network requests",
+      "description": "Returns the paused requests that were not acknowledged yet, waiting for one if there are none. Pass the cursor of each reply to the next call. Events are returned again until then, so a lost reply can be asked for again. A reply is at most 8 MiB, the rest comes with the next call. Fails with an error whose data starts with `network session` when the session is over.",
+      "params": [
+        {
+          "name": "deviceId",
+          "description": "ID of the target device",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "sessionId",
+          "description": "Session ID from device.network.enable",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cursor",
+          "description": "Cursor of the last reply received, which acknowledges its events. Omit on the first call",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        {
+          "name": "timeout",
+          "description": "How long to wait for an event, in milliseconds, at most 20000",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20000,
+            "default": 20000
+          }
+        }
+      ],
+      "result": {
+        "name": "page",
+        "description": "Paused requests, oldest first. Empty when none came in time",
+        "schema": {
+          "type": "object",
+          "required": [
+            "events",
+            "cursor"
+          ],
+          "properties": {
+            "events": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/NetworkEvent"
+              }
+            },
+            "cursor": {
+              "type": "integer",
+              "description": "Pass to the next call"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "device.network.fulfill",
+      "summary": "Fulfill a paused network request",
+      "description": "Answers a paused request with a response you supply. The request never reaches the server. Repeating the call returns the outcome of the first one, for the last 10,000 requests of the session, and a different answer to the same request is refused. The encoded answer can be at most 1 MiB, larger ones are refused and the request stays paused.",
+      "params": [
+        {
+          "name": "deviceId",
+          "description": "ID of the target device",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "sessionId",
+          "description": "Session ID from device.network.enable",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "requestId",
+          "description": "requestId of the paused request",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "status",
+          "description": "HTTP status code",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 599,
+            "default": 200
+          }
+        },
+        {
+          "name": "headers",
+          "description": "Response headers",
+          "required": false,
+          "schema": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "name": "body",
+          "description": "Response body, base64-encoded. An empty string is an empty body",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "success",
+        "description": "Operation result",
+        "schema": {
+          "$ref": "#/components/schemas/SuccessResult"
+        }
+      }
+    },
+    {
+      "name": "device.network.continue",
+      "summary": "Continue a paused network request",
+      "description": "Lets a paused request go to the real server, with optional overrides. Repeating the call returns the outcome of the first one, for the last 10,000 requests of the session, and a different answer to the same request is refused. The encoded answer can be at most 1 MiB, larger ones are refused and the request stays paused.",
+      "params": [
+        {
+          "name": "deviceId",
+          "description": "ID of the target device",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "sessionId",
+          "description": "Session ID from device.network.enable",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "requestId",
+          "description": "requestId of the paused request",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "url",
+          "description": "Replaces the URL",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "method",
+          "description": "Replaces the HTTP method",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "headers",
+          "description": "Request headers to add or replace. The others are kept",
+          "required": false,
+          "schema": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "name": "body",
+          "description": "Replaces the request body, base64-encoded. An empty string is an empty body",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "success",
+        "description": "Operation result",
+        "schema": {
+          "$ref": "#/components/schemas/SuccessResult"
+        }
+      }
+    },
+    {
+      "name": "device.network.abort",
+      "summary": "Abort a paused network request",
+      "description": "Makes a paused request fail in the app as a network error. Repeating the call returns the outcome of the first one, for the last 10,000 requests of the session, and a different answer to the same request is refused.",
+      "params": [
+        {
+          "name": "deviceId",
+          "description": "ID of the target device",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "sessionId",
+          "description": "Session ID from device.network.enable",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "requestId",
+          "description": "requestId of the paused request",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "errorCode",
+          "description": "Kind of failure, such as `timedout` or `connectionrefused`",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "success",
+        "description": "Operation result",
+        "schema": {
+          "$ref": "#/components/schemas/SuccessResult"
+        }
+      }
+    },
+    {
+      "name": "device.network.disable",
+      "summary": "Stop intercepting an app's network requests",
+      "description": "Ends the session. Requests that are still paused continue unchanged. Safe to repeat.",
+      "params": [
+        {
+          "name": "deviceId",
+          "description": "ID of the target device",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "sessionId",
+          "description": "Session ID from device.network.enable",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "success",
+        "description": "Operation result",
+        "schema": {
+          "$ref": "#/components/schemas/SuccessResult"
+        }
+      }
+    },
+    {
       "name": "server.info",
       "summary": "Get server information",
       "description": "Returns the server name and version",
@@ -2583,6 +2905,63 @@
           "width",
           "height"
         ]
+      },
+      "NetworkEvent": {
+        "type": "object",
+        "description": "An HTTP request an app is waiting on",
+        "required": [
+          "type",
+          "requestId",
+          "method",
+          "url",
+          "headers",
+          "body",
+          "stack"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `paused` for now"
+          },
+          "requestId": {
+            "type": "string",
+            "description": "Pass to device.network.fulfill, continue or abort. Unique while the app process lives"
+          },
+          "method": {
+            "type": "string",
+            "description": "HTTP method"
+          },
+          "url": {
+            "type": "string",
+            "description": "Full URL"
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Request headers"
+          },
+          "body": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Request body, base64-encoded, or null when there is none"
+          },
+          "bodyTruncated": {
+            "type": "boolean",
+            "description": "true when the body is over 256 KiB and only its start is in body"
+          },
+          "stack": {
+            "type": "string",
+            "description": "Which hook caught the request: `okhttp` or `urlsession`"
+          }
+        }
       },
       "WebView": {
         "type": "object",

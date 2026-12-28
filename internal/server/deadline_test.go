@@ -42,6 +42,7 @@ func TestRPCTimeoutIsLongerForSlowMethods(t *testing.T) {
 		"device.apps.install":   3 * time.Minute,
 		"device.apps.uninstall": 3 * time.Minute,
 		"device.io.picker.set":  90 * time.Second,
+		"device.network.enable": 90 * time.Second,
 	} {
 		assert.Equal(t, want, rpcTimeout(method, nil), method)
 	}

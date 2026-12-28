@@ -6,6 +6,7 @@ agents:
 	$(MAKE) -C agents/android all
 	$(MAKE) -C agents/ios/injected all
 	$(MAKE) -C agents/ios/simcapture all
+	$(MAKE) -C agents/ios/simhelper all
 
 # not part of `agents`: needs full Xcode and xcbeautify, and takes minutes.
 # outputs the runner + app .ipa and both simulator .zip files in agents/ios/devicekit/build/export
@@ -72,6 +73,7 @@ clean:
 	$(MAKE) -C agents/android clean
 	$(MAKE) -C agents/ios/injected clean
 	$(MAKE) -C agents/ios/simcapture clean
+	$(MAKE) -C agents/ios/simhelper clean
 	rm -rf agents/ios/devicekit/build
 	rm -f mobilecli coverage.out coverage.html
 

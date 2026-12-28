@@ -144,11 +144,64 @@ while read -r line; do
 done
 ```
 
+## From the JSON-RPC API
+
+A client of `mobilecli server` uses six methods, over WebSocket or HTTP. They
+have no stream, so the client opens a session and polls it. All parameters are in
+[openrpc.md](openrpc.md).
+
+| Method | Params | Returns |
+|---|---|---|
+| `device.network.enable` | `{deviceId, bundleId}` | `{sessionId}` |
+| `device.network.poll` | `{deviceId, sessionId, cursor?, timeout?}` | `{events, cursor}` |
+| `device.network.fulfill` | `{deviceId, sessionId, requestId, status?, headers?, body?}` | `{status:"ok"}` |
+| `device.network.continue` | `{deviceId, sessionId, requestId, url?, method?, headers?, body?}` | `{status:"ok"}` |
+| `device.network.abort` | `{deviceId, sessionId, requestId, errorCode?}` | `{status:"ok"}` |
+| `device.network.disable` | `{deviceId, sessionId}` | `{status:"ok"}` |
+
+- `enable` returns once interception is on. `bundleId` must be the app in front.
+  After that the session stays with that app, also when a permission dialog covers it.
+- Every request that [can be intercepted](#what-is-intercepted) is paused, and the
+  client decides what happens to each one. It has to `continue` the ones it does not
+  care about. The API has no URL patterns: `--pause` belongs to `network listen`.
+- Another app in front is different: the system may suspend the one behind it, on iOS
+  within seconds. A short visit is fine, but the session fails if the app stays
+  suspended for more than about 30 seconds, or if you answer one of its requests
+  meanwhile.
+- `poll` waits up to 20 seconds (`timeout`, in milliseconds) for a
+  [paused event](#the-paused-event). Pass the `cursor` of each reply to the next
+  poll. Until you do, the same events are returned again, so a poll whose reply was
+  lost can be repeated. A reply is at most 8 MiB, and the rest comes with the next
+  poll.
+- `fulfill`, `continue` and `abort` answer one paused request, like the commands of the
+  same name. `body` is base64, and `""` is an empty body. `status` is 200 when omitted.
+  Repeating a call returns the outcome of the first one, for the last 10,000 requests of
+  the session. A different answer to the same request is refused. An answer over 1 MiB
+  once encoded is refused too, and the request stays paused, so it can still be answered.
+- `disable` ends the session and lets paused requests continue. It is safe to repeat,
+  and also succeeds for a session that is not known. If the app cannot be reached, its
+  requests continue by themselves within about 45 seconds.
+
+Keep polling, even while answering: 60 seconds without a poll ends the session.
+Starting a session is refused while another one, or a `network listen`, is running on
+the device. So after a client crashes, the next one may have to wait up to 80 seconds:
+the last poll, and then the 60 seconds.
+
+Every error has code `-32000`, and `data` says what happened. These mean the session
+you asked for is over:
+
+| `data` starts with | Reason |
+|---|---|
+| `network session not found` | Unknown session ID, one replaced by a newer session, or the daemon was restarted |
+| `network session closed` | `disable` was called, or the daemon is stopping |
+| `network session expired` | Nobody polled for 60 seconds |
+| `network session failed` | Lost contact with the app, such as when it was closed or restarted, or more than 128 MiB of events were not acknowledged |
+
 ## It never leaves the app stuck
 
 A paused request continues **unchanged** whenever no answer can arrive:
 
-- the listener stops or crashes,
+- the listener stops or crashes, or the API session ends,
 - no answer comes within about 60 seconds,
 - more than 256 requests are already paused in the app (extra matching requests
   are not paused at all).
@@ -208,10 +261,11 @@ Known limits on iOS:
 | iOS simulator | Tested. |
 | iOS real device | Tested. The agent is loaded over the debugger connection with no re-signing. |
 
-Attaching to an iOS app pauses it for a few seconds the first time. After that
-the agent stays loaded until the app exits. On a simulator the agent is found
-again after the mobilecli daemon restarts; on a real device, restart the app
-after restarting the daemon.
+Attaching to an app on a real iOS device pauses it for a few seconds the first
+time. A simulator app is not paused, unless it runs as x86_64: that takes `lldb`,
+and about 5 seconds. After that the agent stays loaded until the app exits. On a
+simulator the agent is found again after the mobilecli daemon restarts; on a real
+device, restart the app after restarting the daemon.
 
 ## What is coming later
 
@@ -245,7 +299,8 @@ you. The model follows the Chrome DevTools `Fetch` domain, which is what
 Playwright's `route()` is built on.
 
 The daemon runs one poll loop per `network listen` and relays each event to the
-CLI. The in-app hooks live in `agents/android/java/` (`Network.java`,
+CLI. For `device.network.*` it runs the same loop and buffers the events until they
+are acknowledged. The in-app hooks live in `agents/android/java/` (`Network.java`,
 `OkHttpHook.java`) and `agents/ios/injected/network.m`. The host side lives in
-`internal/devices/network.go`, `internal/commands/network.go` and
-`internal/cli/network.go`.
+`internal/devices/network.go`, `internal/commands/network.go`,
+`internal/commands/network_session.go` and `internal/cli/network.go`.

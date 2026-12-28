@@ -8,7 +8,7 @@ OUTPUT_DIR := ../../../internal/agentassets/data/ios
 FLAGS = -dynamiclib -fPIC -fobjc-arc \
         -framework Foundation -framework UIKit -framework WebKit
 
-.PHONY: all clean test-glob
+.PHONY: all clean test-glob test-network
 
 all: $(OUTPUT_DIR)/agent-sim.dylib $(OUTPUT_DIR)/agent-dev.dylib
 
@@ -32,3 +32,7 @@ clean:
 test-glob:
 	clang -fobjc-arc -framework Foundation -o /tmp/mobilecli-network-glob-test network_glob.m test/network_glob.m
 	/tmp/mobilecli-network-glob-test
+
+test-network:
+	clang -fobjc-arc -framework Foundation -o /tmp/mobilecli-network-test network.m network_glob.m test/network.m
+	/tmp/mobilecli-network-test

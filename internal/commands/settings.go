@@ -43,7 +43,7 @@ func ApplySettingsCommand(req ApplySettingsRequest) *CommandResponse {
 
 // findDeviceForSettings starts the device agent only when a setting needs it:
 // appearance goes through DeviceKit on a real iOS device, while a simulator
-// takes it from simctl and animations are plain adb.
+// takes it from simctl and animations never need the agent.
 func findDeviceForSettings(req ApplySettingsRequest) (devices.ControllableDevice, error) {
 	if req.Appearance == nil {
 		return FindDeviceOrAutoSelect(req.DeviceID)

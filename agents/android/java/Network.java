@@ -28,6 +28,8 @@ final class Network {
 	private static final ArrayDeque<JSONObject> EVENTS = new ArrayDeque<>();
 	private static List<Route> routes = new ArrayList<>();
 	private static boolean enabled;
+	/** Counts enable and disable calls, so that a poll from before one leaves later events alone. */
+	private static int generation;
 	private static int pollers;
 	private static long lastPollEnd;
 
@@ -89,6 +91,7 @@ final class Network {
 			EVENTS.clear();
 			routes = next;
 			enabled = true;
+			generation++;
 			lastPollEnd = System.currentTimeMillis();
 			LOCK.notifyAll();
 		}
@@ -99,9 +102,10 @@ final class Network {
 		JSONArray batch = new JSONArray();
 		long deadline = System.currentTimeMillis() + POLL_TIMEOUT_MS;
 		synchronized (LOCK) {
+			int started = generation;
 			pollers++;
 			try {
-				while (enabled && EVENTS.isEmpty()) {
+				while (enabled && generation == started && EVENTS.isEmpty()) {
 					long remaining = deadline - System.currentTimeMillis();
 					if (remaining <= 0) {
 						break;
@@ -111,7 +115,7 @@ final class Network {
 						break;
 					}
 				}
-				while (!EVENTS.isEmpty()) {
+				while (generation == started && !EVENTS.isEmpty()) {
 					batch.put(EVENTS.removeFirst());
 				}
 			} finally {
@@ -141,6 +145,7 @@ final class Network {
 	static JSONObject disable(JSONObject params) throws JSONException {
 		synchronized (LOCK) {
 			enabled = false;
+			generation++;
 			routes = new ArrayList<>();
 			EVENTS.clear();
 			releaseAllLocked();

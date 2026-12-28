@@ -55,7 +55,7 @@ func networkInterceptor(deviceID string) (devices.NetworkInterceptable, error) {
 	if err != nil {
 		return nil, err
 	}
-	return provider.NetworkInterceptor()
+	return provider.NetworkInterceptor("")
 }
 
 // networkProvider resolves the device without attaching to its app, and returns
@@ -105,7 +105,7 @@ func NetworkListenCommand(ctx context.Context, req NetworkListenRequest, notify 
 		return NewErrorResponse(err)
 	}
 	defer release()
-	interceptor, err := provider.NetworkInterceptor()
+	interceptor, err := provider.NetworkInterceptor("")
 	if err != nil {
 		return NewErrorResponse(err)
 	}
