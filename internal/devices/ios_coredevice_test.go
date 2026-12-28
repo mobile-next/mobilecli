@@ -396,6 +396,54 @@ func TestCoreDeviceCleanupCancelsBackgroundAgent(t *testing.T) {
 	}
 }
 
+func TestCoreDeviceLaunchReturnsCanceledDuringBackgrounding(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX xcodebuild stub")
+	}
+	home := t.TempDir()
+	t.Setenv("MOBILECLI_HOME", home)
+	t.Setenv("PATH", home)
+	require.NoError(t, os.WriteFile(filepath.Join(home, "xcodebuild"), []byte("#!/bin/sh\nexec /bin/sleep 10\n"), 0o700))
+
+	d := newCoreDeviceIOSDevice(coreDevice{UDID: "phone"})
+	defer d.coreDevice.release()
+	dir, err := iosAgentDir(d.Udid)
+	require.NoError(t, err)
+	app := filepath.Join(dir, "Runner.app")
+	require.NoError(t, os.MkdirAll(app, 0o700))
+	info, err := plist.Marshal(map[string]string{"CFBundleIdentifier": "test.runner"}, plist.XMLFormat)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(app, "Info.plist"), info, 0o600))
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("POST /rpc", func(_ http.ResponseWriter, r *http.Request) {
+		var req struct{ Method string }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Method != "device.apps.foreground" {
+			t.Errorf("unexpected background request %q: %v", req.Method, err)
+			return
+		}
+		// Only release once waitForRunner has accepted the health response.
+		d.coreDevice.release()
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	d.deviceKitClient = devicekit.NewDeviceKitClient(server.URL)
+
+	d.coreDevice.lifecycle.Lock()
+	defer d.coreDevice.lifecycle.Unlock()
+	defer func() {
+		if cmd := d.coreDevice.runner; cmd != nil {
+			_ = cmd.Process.Kill()
+			<-d.coreDevice.exited
+		}
+	}()
+	err = d.launchRunnerOverCoreDevice("127.0.0.1", StartAgentConfig{})
+	require.ErrorIs(t, err, context.Canceled)
+}
+
 func TestCoreDeviceCleanupWaitsForRunnerExit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses cat as a stand-in for xcodebuild")
