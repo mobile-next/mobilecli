@@ -2340,13 +2340,26 @@ func setAndroidOrientation(orientation string, adb func(...string) ([]byte, erro
 	if err != nil {
 		return err
 	}
-	before, err := readRotationLock(adb, user)
+	// Rotation 0 follows the natural size, including any wm size override.
+	size, err := adb("shell", "wm", "size")
+	if err != nil {
+		return fmt.Errorf("get natural screen size: %w", err)
+	}
+	width, height, err := parseWmSize(string(size))
 	if err != nil {
 		return err
 	}
+	if width <= 0 || height <= 0 {
+		return fmt.Errorf("invalid screen size %dx%d", width, height)
+	}
 	angle := "0"
-	if orientation == devicekit.OrientationLandscape {
+	if (width > height) != (orientation == devicekit.OrientationLandscape) {
 		angle = "1"
+	}
+
+	before, err := readRotationLock(adb, user)
+	if err != nil {
+		return err
 	}
 	// During a switch, even an explicit write for the outgoing user can
 	// change the incoming user's angle on Android 11.

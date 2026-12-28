@@ -55,6 +55,12 @@ func TestSetOrientationForCurrentUser(t *testing.T) {
 	}{
 		{"owner", "0", "portrait", "1 1", "", "0 0", "off angle0", ""},
 		{"secondary", "10", "landscape", "0 0", "", "0 1", "angle1", ""},
+		{"wide owner", "0", "portrait", "1 0", "wide", "0 1", "off angle1", ""},
+		{"wide secondary", "10", "landscape", "0 1", "wide", "0 0", "angle0", ""},
+		{"wide override", "10", "portrait", "0 0", "override", "0 1", "angle1", ""},
+		{"unknown size", "10", "portrait", "1 1", "size", "1 1", "", "unavailable"},
+		{"zero width", "0", "portrait", "1 1", "zero", "1 1", "", "screen size"},
+		{"bad size", "0", "landscape", "1 0", "badSize", "1 0", "", "screen size"},
 		{"at target", "10", "portrait", "0 0", "", "0 0", "", ""},
 		{"angle already set", "10", "landscape", "1 1", "", "0 1", "off", ""},
 		{"ignored switch", "10", "landscape", "1 0", "ignoreOff", "1 0", "off", "unexpected"},
@@ -82,6 +88,20 @@ func TestSetOrientationForCurrentUser(t *testing.T) {
 			err := setAndroidOrientation(tc.request, func(args ...string) ([]byte, error) {
 				cmd := strings.Join(args, " ")
 				switch cmd {
+				case "shell wm size":
+					switch tc.fault {
+					case "wide":
+						return []byte("Physical size: 1280x800\n"), nil
+					case "override":
+						return []byte("Physical size: 720x1520\r\nOverride size: 1280x800\r\n"), nil
+					case "size":
+						return nil, errors.New("unavailable")
+					case "zero":
+						return []byte("Physical size: 0x800"), nil
+					case "badSize":
+						return []byte("unknown"), nil
+					}
+					return []byte("Physical size: 720x1520\n"), nil
 				case "shell am get-current-user":
 					if user == "" {
 						return nil, errors.New("unavailable")
