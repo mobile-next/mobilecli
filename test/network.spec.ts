@@ -1,6 +1,9 @@
 import {test, expect} from './fixtures';
 import {execFileSync, spawn, spawnSync, type ChildProcessWithoutNullStreams} from 'child_process';
+import * as http from 'http';
+import type {AddressInfo} from 'net';
 import * as path from 'path';
+import {gzipSync} from 'zlib';
 import {coverageEnv} from './coverage';
 import {eventually} from './poll';
 import {centerOf, flattenElements} from './webview';
@@ -23,12 +26,28 @@ type PlatformButtons = {
 
 // one paused request as emitted by `network listen` (see docs/network-interception.md)
 type PausedEvent = {
-	type: string;
+	type: 'paused';
 	requestId: string;
 	method: string;
 	url: string;
 	body?: string | null;
 };
+
+// the result of a device.network.fetch: a response, or an error
+type FetchedEvent = {
+	type: 'fetched';
+	requestId: string;
+	fetchId: string;
+	url?: string;
+	status?: number;
+	statusText?: string;
+	headers?: Record<string, string>;
+	body?: string;
+	error?: string;
+	canceled?: boolean;
+};
+
+type NetworkEvent = PausedEvent | FetchedEvent;
 
 // a running `network listen`: the paused events seen so far, what the process
 // printed if it exited on its own, and stop() to end it.
@@ -318,8 +337,8 @@ async function startRpcClient(): Promise<RpcClient> {
 	}
 }
 
-type PolledRequests = {
-	events: PausedEvent[];
+type PolledEvents = {
+	events: NetworkEvent[];
 	cursor: number;
 };
 
@@ -339,19 +358,23 @@ class ApiSession {
 		return this.rpc.call(`device.network.${method}`, {deviceId: this.deviceId, sessionId: this.sessionId, ...params});
 	}
 
-	// waits up to timeout ms for the requests the playground buttons send, and returns the
-	// ones not acknowledged yet, without keeping the new cursor. the api pauses every
-	// request the app makes, so this lets all others continue.
-	async poll(timeout = 20000): Promise<PolledRequests> {
+	// waits up to timeout ms for the requests the playground buttons send, or the results of
+	// fetches, and returns the ones not acknowledged yet, without keeping the new cursor. the
+	// api pauses every request the app makes, so this lets all others continue.
+	async poll(timeout = 20000): Promise<PolledEvents> {
 		const deadline = Date.now() + timeout;
 		for (;;) {
 			const response = await this.call('poll', {cursor: this.cursor, timeout: Math.max(deadline - Date.now(), 0)});
 			expect(response.error).toBeUndefined();
-			const polled: PolledRequests = response.result;
-			for (const event of polled.events.filter(event => !isButtonRequest(event))) {
-				await this.answer(event, 'continue', {});
+			const polled: PolledEvents = response.result;
+			const events: NetworkEvent[] = [];
+			for (const event of polled.events) {
+				if (event.type === 'fetched' || isButtonRequest(event)) {
+					events.push(event);
+				} else {
+					await this.answer(event, 'continue', {});
+				}
 			}
-			const events = polled.events.filter(isButtonRequest);
 			if (events.length > 0 || Date.now() >= deadline) {
 				return {events, cursor: polled.cursor};
 			}
@@ -359,12 +382,36 @@ class ApiSession {
 		}
 	}
 
-	// returns the next request, which the poll after this one acknowledges
-	async nextRequest(): Promise<PausedEvent> {
+	// returns the next event, which the poll after this one acknowledges
+	private async nextEvent(): Promise<NetworkEvent> {
 		const {events, cursor} = await this.poll();
 		expect(events).toHaveLength(1);
 		this.cursor = cursor;
 		return events[0];
+	}
+
+	async nextRequest(): Promise<PausedEvent> {
+		const event = await this.nextEvent();
+		if (event.type !== 'paused') {
+			throw new Error(`expected a paused request, got ${JSON.stringify(event)}`);
+		}
+		return event;
+	}
+
+	async startFetch(event: PausedEvent, fetchId: string, params: RpcParams = {}): Promise<void> {
+		const response = await this.call('fetch', {requestId: event.requestId, fetchId, ...params});
+		expect(response.result, JSON.stringify(response.error)).toEqual({status: 'ok'});
+	}
+
+	// sends a paused request and returns the response, or the error
+	async fetch(event: PausedEvent, fetchId: string, params: RpcParams = {}): Promise<FetchedEvent> {
+		await this.startFetch(event, fetchId, params);
+		const fetched = await this.nextEvent();
+		if (fetched.type !== 'fetched') {
+			throw new Error(`expected a response, got ${JSON.stringify(fetched)}`);
+		}
+		expect(fetched).toMatchObject({requestId: event.requestId, fetchId});
+		return fetched;
 	}
 
 	async answer(event: PausedEvent, method: 'fulfill' | 'continue' | 'abort', params: RpcParams): Promise<void> {
@@ -408,6 +455,59 @@ async function tapForRequest(deviceId: string, button: string, session: ApiSessi
 
 function base64(text: string): string {
 	return Buffer.from(text).toString('base64');
+}
+
+function bodyOf(event: FetchedEvent): Buffer {
+	expect(event.error).toBeUndefined();
+	return Buffer.from(event.body ?? '', 'base64');
+}
+
+const MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+type LocalServer = {
+	url: string;
+	// what the server got, as "METHOD path body"
+	requests: string[];
+	stop: () => void;
+};
+
+// a server on this machine, for what no public endpoint does. /slow never answers.
+async function startLocalServer(): Promise<LocalServer> {
+	const requests: string[] = [];
+	const server = http.createServer((request, response) => {
+		let body = '';
+		request.on('data', chunk => {
+			body += chunk;
+		});
+		request.on('end', () => {
+			const url = request.url ?? '';
+			requests.push(`${request.method} ${url} ${body}`.trim());
+			if (url === '/slow') {
+				return;
+			}
+			if (url === '/redirect') {
+				response.writeHead(302, {location: '/gzip'}).end();
+			} else if (url === '/gzip') {
+				response.writeHead(200, {'content-encoding': 'gzip'}).end(gzipSync('unzipped'));
+			} else if (url === '/largest' || url === '/too-large') {
+				// every base64 character of these bytes is a slash, which json may escape
+				response.end(Buffer.alloc(url === '/largest' ? MAX_BODY_BYTES : MAX_BODY_BYTES + 1, 0xff));
+			} else {
+				response.setHeader('set-cookie', ['a=1; Expires=Wed, 21 Oct 2037 07:28:00 GMT', 'b=2']);
+				response.end('local');
+			}
+		});
+	});
+	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+	const {port} = server.address() as AddressInfo;
+	return {
+		url: `http://127.0.0.1:${port}`,
+		requests,
+		stop: () => {
+			server.close();
+			server.closeAllConnections();
+		},
+	};
 }
 
 // installs over whatever build is there, so the screen the tests drive is the
@@ -560,9 +660,9 @@ for (const platform of ['android', 'ios'] as const) {
 					await tapForRequest(id, buttons.post, session);
 					const event = await session.nextRequest();
 					const oversized = await session.call('fulfill', {
-						requestId: event.requestId, body: base64('x'.repeat(1024 * 1024)),
+						requestId: event.requestId, body: base64('x'.repeat(MAX_BODY_BYTES + 1)),
 					});
-					expect(oversized.error?.data).toContain('answer is too large');
+					expect(oversized.error?.data).toBe('body is too large: 4194305 bytes, the limit is 4194304');
 					await session.answer(event, 'continue', {body: base64('{"title":"overridden","body":"ok","userId":2}')});
 					await expectResultToContain(id, 'overridden');
 				});
@@ -586,6 +686,122 @@ for (const platform of ['android', 'ios'] as const) {
 					await expectResultToContain(id, `${buttons.getResult} 200`);
 					expect((await session.call('poll')).error?.data).toBe('network session closed');
 				});
+			});
+
+			test('fetch returns the real response, and the app gets a changed one', async () => {
+				await withSession(buttons.get, async (id, session) => {
+					await tapForRequest(id, buttons.get, session);
+					const event = await session.nextRequest();
+					const real = await session.fetch(event, 'a');
+					expect(real).toMatchObject({url: event.url, status: 200});
+					const todo = JSON.parse(bodyOf(real).toString());
+					expect(todo).toMatchObject({id: 1});
+					// the app has got nothing yet
+					expect(readNetworkResult(id)).toContain('pending');
+					// a repeat is not sent, and so gives no second event
+					await session.startFetch(event, 'a');
+					expect((await session.poll(1000)).events).toEqual([]);
+					await session.answer(event, 'fulfill', {
+						status: real.status, headers: real.headers, body: base64(JSON.stringify({...todo, title: 'changed'})),
+					});
+					await expectResultToContain(id, 'changed');
+				});
+			});
+
+			test('fetch sends overrides, and can be repeated', async () => {
+				await withSession(buttons.post, async (id, session) => {
+					await tapForRequest(id, buttons.post, session);
+					const event = await session.nextRequest();
+					const first = await session.fetch(event, 'a');
+					expect(first.status).toBe(201);
+					expect(bodyOf(first).toString()).toContain('playground');
+					const second = await session.fetch(event, 'b', {body: base64('{"title":"overridden","body":"ok","userId":2}')});
+					expect(bodyOf(second).toString()).toContain('overridden');
+					const reused = await session.call('fetch', {requestId: event.requestId, fetchId: 'b'});
+					expect(reused.error?.data).toBe('fetchId was already used for a different fetch: b');
+					await session.answer(event, 'continue', {});
+					await expectResultToContain(id, `${buttons.postResult} 201`);
+				});
+			});
+
+			test('a request can be answered after its fetch failed, with the largest body', async () => {
+				await withSession(buttons.get, async (id, session) => {
+					await tapForRequest(id, buttons.get, session);
+					const event = await session.nextRequest();
+					const failed = await session.fetch(event, 'a', {url: 'https://127.0.0.1:1/'});
+					expect(failed.error).toBeTruthy();
+					expect(failed.body).toBeUndefined();
+					expect(failed.canceled).toBeUndefined();
+					await session.answer(event, 'fulfill', {body: base64('fallback'.padEnd(MAX_BODY_BYTES))});
+					await expectResultToContain(id, 'fallback');
+				});
+			});
+
+			test('disable fails a request that was fetched', async () => {
+				await withSession(buttons.get, async (id, session) => {
+					await tapForRequest(id, buttons.get, session);
+					await session.fetch(await session.nextRequest(), 'a');
+					expect((await session.call('disable')).result).toEqual({status: 'ok'});
+					await expectResultToContain(id, 'interception ended before the request was answered');
+				});
+			});
+
+			test('fetch from a local server', async () => {
+				const deviceId = deviceOrSkip();
+				test.skip(platform !== 'ios' || !isSimulator, 'the android playground allows no http, and a real device cannot reach this server');
+				const server = await startLocalServer();
+				try {
+					await withSession(buttons.post, async (id, session) => {
+						await tapForRequest(id, buttons.post, session);
+						const event = await session.nextRequest();
+
+						const posted = await session.fetch(event, 'post', {url: `${server.url}/post`, body: base64('hello')});
+						expect(bodyOf(posted).toString()).toBe('local');
+						expect(posted.headers?.['Set-Cookie']).toBe('a=1; Expires=Wed, 21 Oct 2037 07:28:00 GMT, b=2');
+						await session.startFetch(event, 'post', {url: `${server.url}/post`, body: base64('hello')});
+
+						// a client that lost the reply asks again with its old cursor
+						const redirect = {url: `${server.url}/redirect`, method: 'GET', body: ''};
+						await session.startFetch(event, 'redirect', redirect);
+						const lost = await session.poll();
+						expect((await session.poll()).events).toEqual(lost.events);
+						const [redirected] = lost.events;
+						expect(redirected).toMatchObject({fetchId: 'redirect', url: `${server.url}/gzip`, status: 200, body: base64('unzipped')});
+						expect(Object.keys(redirected.type === 'fetched' && redirected.headers || {})).not.toContain('Content-Encoding');
+						expect(server.requests).toEqual(['POST /post hello', 'GET /redirect', 'GET /gzip']);
+					});
+
+					await withSession(buttons.get, async (id, session) => {
+						await tapForRequest(id, buttons.get, session);
+						const event = await session.nextRequest();
+						for (let i = 0; i < 6; i++) {
+							const largest = await session.fetch(event, `large-${i}`, {url: `${server.url}/largest`});
+							expect(bodyOf(largest)).toHaveLength(MAX_BODY_BYTES);
+						}
+						const tooLarge = await session.fetch(event, 'too-large', {url: `${server.url}/too-large`});
+						expect(tooLarge.error).toBe('response body is too large, the limit is 4194304 bytes');
+
+						await session.startFetch(event, 'slow', {url: `${server.url}/slow`});
+						await expect.poll(() => server.requests).toContain('GET /slow');
+						const second = await session.call('fetch', {requestId: event.requestId, fetchId: 'other'});
+						expect(second.error?.data).toBe(`a fetch is already running for request: ${event.requestId}`);
+						await session.answer(event, 'fulfill', {body: base64('during a fetch')});
+						await expectResultToContain(id, 'during a fetch');
+					});
+
+					await withSession(buttons.get, async (id, session) => {
+						await tapForRequest(id, buttons.get, session);
+						await session.startFetch(await session.nextRequest(), 'slow', {url: `${server.url}/slow`});
+						runMobilecli(['apps', 'terminate', PLAYGROUND_PACKAGE, '--device', deviceId]);
+						let response = await session.call('poll');
+						for (let i = 0; i < 5 && !response.error; i++) {
+							response = await session.call('poll', {cursor: response.result.cursor});
+						}
+						expect(response.error?.data).toContain('network session failed: ');
+					});
+				} finally {
+					server.stop();
+				}
 			});
 
 			test('a session refuses the cli listener, and the other way around', async () => {

@@ -21,7 +21,7 @@ func paramsForLog(params json.RawMessage) string {
 }
 
 // secretParams are never logged: the p12Password of device.apps.install, and what
-// device.network.fulfill and device.network.continue send to the app.
+// device.network.fulfill, device.network.continue and device.network.fetch send to the app.
 var secretParams = []string{"p12Password", "headers", "body"}
 
 // withoutSecrets hides the values of secretParams. Names are compared like

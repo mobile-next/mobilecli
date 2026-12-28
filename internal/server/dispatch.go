@@ -79,6 +79,7 @@ func GetMethodRegistry() map[string]HandlerFunc {
 		"device.network.fulfill":                handleNetworkFulfill,
 		"device.network.continue":               handleNetworkContinue,
 		"device.network.abort":                  handleNetworkAbort,
+		"device.network.fetch":                  handleNetworkFetch,
 		"device.network.disable":                handleNetworkDisable,
 		"server.info":                           handleServerInfo,
 		"server.shutdown":                       handleServerShutdown,

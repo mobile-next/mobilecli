@@ -18,6 +18,10 @@ static BOOL send_all(int fd, NSData *data) {
     return YES;
 }
 
+// The largest request accepted, the same as on Android. The daemon knows it as
+// maxNetworkAnswerBytes.
+static const NSInteger kMaxContentLength = 6 << 20;
+
 static int activePort = 0;
 
 @implementation MobileServer {
@@ -122,15 +126,21 @@ static int activePort = 0;
 
     NSUInteger bodyStart = headerEnd.location + 4;
     NSMutableData *body = [NSMutableData dataWithData:[buf subdataWithRange:NSMakeRange(bodyStart, buf.length - bodyStart)]];
+    BOOL isTooLarge = contentLength > kMaxContentLength;
 
-    while ((NSInteger)body.length < contentLength) {
-        NSInteger remaining = contentLength - (NSInteger)body.length;
-        ssize_t n = recv(fd, tmp, (size_t)MIN((NSInteger)sizeof(tmp), remaining), 0);
+    NSInteger received = (NSInteger)body.length;
+    while (received < contentLength) {
+        ssize_t n = recv(fd, tmp, (size_t)MIN((NSInteger)sizeof(tmp), contentLength - received), 0);
         if (n <= 0) break;
-        [body appendBytes:tmp length:(NSUInteger)n];
+        received += n;
+        // the client sends everything before it reads the reply, so read it all but keep none
+        if (!isTooLarge) [body appendBytes:tmp length:(NSUInteger)n];
     }
 
-    NSData *response = _handler(body);
+    NSData *response = isTooLarge
+        ? [@"{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Content-Length out of bounds\"}}"
+            dataUsingEncoding:NSUTF8StringEncoding]
+        : _handler(body);
     if (!response) response = [@"{}" dataUsingEncoding:NSUTF8StringEncoding];
 
     NSString *headers = [NSString stringWithFormat:

@@ -53,6 +53,14 @@ func handleNetworkAbort(params json.RawMessage) (any, error) {
 	return voidOf(commands.NetworkSessionAbortCommand(req))
 }
 
+func handleNetworkFetch(params json.RawMessage) (any, error) {
+	req, err := unmarshal[commands.NetworkSessionFetchRequest](params)
+	if err != nil {
+		return nil, err
+	}
+	return voidOf(commands.NetworkSessionFetchCommand(req))
+}
+
 func handleNetworkDisable(params json.RawMessage) (any, error) {
 	req, err := unmarshal[commands.NetworkDisableRequest](params)
 	if err != nil {

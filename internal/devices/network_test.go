@@ -18,7 +18,7 @@ func TestEncodeNetworkAnswerLimit(t *testing.T) {
 	assert.Len(t, payload, maxNetworkAnswerBytes)
 
 	_, err = EncodeNetworkAnswer("fulfill", map[string]any{"body": strings.Repeat("A", room+1)})
-	assert.EqualError(t, err, "answer is too large: 1048577 bytes encoded, the limit is 1048576")
+	assert.EqualError(t, err, "answer is too large: 6291457 bytes encoded, the limit is 6291456")
 }
 
 func TestRequireForeground(t *testing.T) {

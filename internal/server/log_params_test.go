@@ -22,7 +22,7 @@ func TestTheP12PasswordIsNotLogged(t *testing.T) {
 }
 
 func TestNetworkHeadersAndBodiesAreNotLogged(t *testing.T) {
-	logged := paramsForLog(json.RawMessage(`{"requestId":"1","headers":{"Authorization":"hunter2"},"Body":"hunter2"}`))
+	logged := paramsForLog(json.RawMessage(`{"requestId":"1","headers":{"Authorization":"hunter2"},"Body":"hunter2","fetchId":"a"}`))
 	assert.NotContains(t, logged, "hunter2")
 	assert.Contains(t, logged, `"requestId":"1"`)
 	assert.Equal(t, `"***"`, paramsForLog(json.RawMessage(`[{"headers":{"Authorization":"hunter2"}}]`)))

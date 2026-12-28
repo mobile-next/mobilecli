@@ -6,15 +6,18 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
-/** Request routing and the fail-open handoff between an app thread and RPC threads. */
+/** Request routing and the handoff of paused requests between app threads and RPC threads. */
 final class Network {
 	private static final long REQUEST_TIMEOUT_MS = 60_000;
 	private static final long POLL_TIMEOUT_MS = 30_000;
@@ -22,10 +25,18 @@ final class Network {
 	// Bounds requests paused and not yet answered; past it, requests proceed unchanged.
 	private static final int MAX_PAUSED = 256;
 	private static final int MAX_BODY_BYTES = 256 * 1024;
+	// The daemon has the same limit for the body of an answer.
+	private static final int MAX_FETCHED_BODY_BYTES = 4 << 20;
+	// Bounds the response bodies being read together with those no poll has taken yet.
+	private static final int MAX_HELD_BYTES = 16 << 20;
+	private static final int MAX_FETCHED_EVENT_BYTES = 6 << 20;
+	private static final int MAX_POLL_BYTES = 8 << 20;
+	static final String ENDED = "interception ended before the request was answered";
 	private static final Object LOCK = new Object();
 	private static final AtomicLong IDS = new AtomicLong();
 	private static final Map<String, Pause> PAUSED = new HashMap<>();
-	private static final ArrayDeque<JSONObject> EVENTS = new ArrayDeque<>();
+	private static final ArrayDeque<Event> EVENTS = new ArrayDeque<>();
+	private static int heldBytes;
 	private static List<Route> routes = new ArrayList<>();
 	private static boolean enabled;
 	/** Counts enable and disable calls, so that a poll from before one leaves later events alone. */
@@ -33,7 +44,8 @@ final class Network {
 	private static int pollers;
 	private static long lastPollEnd;
 
-	static final class Verdict {
+	/** What the app thread has to do next with a paused request. */
+	static class Verdict {
 		final String action;
 		final JSONObject params;
 		private Verdict(String action, JSONObject params) {
@@ -43,10 +55,53 @@ final class Network {
 	}
 
 	private static final Verdict UNCHANGED = new Verdict("continue", new JSONObject());
+	/**
+	 * Ends a request that was fetched but not answered. It must not continue by itself: that
+	 * could send a POST twice.
+	 */
+	private static final Verdict LOST = new Verdict("lost", new JSONObject());
+	private static final Verdict CANCELLED = new Verdict("cancelled", new JSONObject());
 
-	private static final class Pause {
-		Verdict verdict;
-		JSONObject event;
+	/** Sends the request, reports the response as an event, and leaves the request paused. */
+	static final class Fetch extends Verdict {
+		private final Pause pause;
+		private final String id;
+		private int heldBytes;
+		private Fetch(Pause pause, String id, JSONObject params) {
+			super("fetch", params);
+			this.pause = pause;
+			this.id = id;
+		}
+	}
+
+	/** One paused request. The fields that change are guarded by LOCK. */
+	static final class Pause {
+		private final String id;
+		private final boolean isRepeatable;
+		private long deadline = System.currentTimeMillis() + REQUEST_TIMEOUT_MS;
+		private Verdict verdict;
+		/** From when it is asked for until its response was read. */
+		private Fetch fetch;
+		private boolean wasFetched;
+		/** The one that says the request is paused. */
+		private Event event;
+		private Pause(String id, boolean isRepeatable) {
+			this.id = id;
+			this.isRepeatable = isRepeatable;
+		}
+	}
+
+	static final class Event {
+		final Pause pause;
+		final JSONObject json;
+		final int encodedBytes;
+		final int heldBytes;
+		private Event(Pause pause, JSONObject json, int encodedBytes, int heldBytes) {
+			this.pause = pause;
+			this.json = json;
+			this.encodedBytes = encodedBytes;
+			this.heldBytes = heldBytes;
+		}
 	}
 
 	private static final class Route {
@@ -88,7 +143,6 @@ final class Network {
 		OkHttpHook.install();
 		synchronized (LOCK) {
 			releaseAllLocked();
-			EVENTS.clear();
 			routes = next;
 			enabled = true;
 			generation++;
@@ -115,8 +169,15 @@ final class Network {
 						break;
 					}
 				}
+				int bytes = 1024; // for what goes around the events
 				while (generation == started && !EVENTS.isEmpty()) {
-					batch.put(EVENTS.removeFirst());
+					bytes += EVENTS.getFirst().encodedBytes + 1; // the comma
+					if (bytes > MAX_POLL_BYTES && batch.length() > 0) {
+						break; // the rest goes to the next poll
+					}
+					Event event = EVENTS.removeFirst();
+					heldBytes -= event.heldBytes;
+					batch.put(event.json);
 				}
 			} finally {
 				pollers--;
@@ -147,9 +208,7 @@ final class Network {
 			enabled = false;
 			generation++;
 			routes = new ArrayList<>();
-			EVENTS.clear();
 			releaseAllLocked();
-			LOCK.notifyAll();
 		}
 		return ok();
 	}
@@ -166,19 +225,21 @@ final class Network {
 		}
 	}
 
-	/** Called only by the OkHttp interceptor on the app's request thread. */
-	static Verdict await(String method, String url, JSONObject headers, byte[] body) {
-		Pause pause = new Pause();
-		String id;
+	/**
+	 * Pauses a request until await returns, or returns null if it has to proceed. This, await,
+	 * hold, finishFetch and failFetch are called only by the OkHttp interceptor, on the app's
+	 * request thread. isRepeatable is false when the body can be written only once.
+	 */
+	static Pause pause(String method, String url, JSONObject headers, byte[] body, boolean isRepeatable) {
 		synchronized (LOCK) {
 			if (!enabled || !matchesLocked(url, method) || PAUSED.size() >= MAX_PAUSED) {
-				return UNCHANGED;
+				return null;
 			}
-			id = Long.toString(IDS.incrementAndGet());
+			Pause pause = new Pause(Long.toString(IDS.incrementAndGet()), isRepeatable);
 			JSONObject event = new JSONObject();
 			try {
 				event.put("type", "paused");
-				event.put("requestId", id);
+				event.put("requestId", pause.id);
 				event.put("method", method);
 				event.put("url", url);
 				event.put("headers", headers);
@@ -189,52 +250,226 @@ final class Network {
 				}
 				event.put("stack", "okhttp");
 			} catch (JSONException e) {
-				return UNCHANGED;
+				return null;
 			}
-			PAUSED.put(id, pause);
-			pause.event = event;
-			EVENTS.addLast(event);
+			PAUSED.put(pause.id, pause);
+			pause.event = new Event(pause, event, encodedBytes(event), 0);
+			EVENTS.addLast(pause.event);
 			LOCK.notifyAll();
+			return pause;
 		}
-		long deadline = System.currentTimeMillis() + REQUEST_TIMEOUT_MS;
+	}
+
+	/** Returns the answer to a paused request, or a Fetch to run before waiting again. */
+	static Verdict await(Pause pause) {
 		synchronized (LOCK) {
-			while (pause.verdict == null) {
+			while (pause.verdict == null && pause.fetch == null) {
 				long now = System.currentTimeMillis();
-				if (!enabled || now >= deadline || (pollers == 0 && now - lastPollEnd >= POLL_GRACE_MS)) {
-					pause.verdict = UNCHANGED;
+				if (now >= pause.deadline || isAbandonedLocked(now)) {
+					endUnansweredLocked(pause);
 					break;
 				}
-				long remaining = Math.min(deadline - now, 1000);
-				try { LOCK.wait(remaining); } catch (InterruptedException e) {
+				try { LOCK.wait(Math.min(pause.deadline - now, 1000)); } catch (InterruptedException e) {
 					Thread.currentThread().interrupt();
-					pause.verdict = UNCHANGED;
+					// something may have come in while this thread waited for the lock
+					if (pause.verdict == null && pause.fetch == null) {
+						endUnansweredLocked(pause);
+					}
 				}
 			}
-			PAUSED.remove(id);
-			EVENTS.remove(pause.event);
+			if (pause.verdict == null) {
+				pause.wasFetched = true;
+				return pause.fetch;
+			}
 			return pause.verdict;
 		}
 	}
 
+	static JSONObject fetch(JSONObject params) throws Exception {
+		String id = JsonRpcSocketServer.requireParam(params, "requestId");
+		String fetchId = JsonRpcSocketServer.requireParam(params, "fetchId");
+		checkBody(params);
+		synchronized (LOCK) {
+			Pause pause = pausedLocked(id);
+			if (pause.fetch != null) {
+				throw new RpcException(RpcException.INVALID_PARAMS, "a fetch is already running for request: " + id);
+			}
+			if (!pause.isRepeatable && !params.has("body")) {
+				throw new RpcException(RpcException.INVALID_PARAMS, "request body can only be sent once: " + id);
+			}
+			pause.fetch = new Fetch(pause, fetchId, params);
+			LOCK.notifyAll();
+		}
+		return ok();
+	}
+
+	/**
+	 * Blocks until a fetch is over, and runs cancel if its request ends first without a
+	 * response for the app. After a fulfill or continue the fetch has to end by itself,
+	 * because OkHttp returns nothing to the app for a call that was cancelled.
+	 */
+	static void watch(Fetch fetch, Runnable cancel) {
+		Pause pause = fetch.pause;
+		synchronized (LOCK) {
+			while (pause.fetch == fetch && pause.verdict == null) {
+				if (isAbandonedLocked(System.currentTimeMillis())) {
+					endUnansweredLocked(pause);
+					break;
+				}
+				try { LOCK.wait(1000); } catch (InterruptedException e) {
+					return;
+				}
+			}
+			if (pause.fetch != fetch || !(pause.verdict == LOST || "abort".equals(pause.verdict.action))) {
+				return;
+			}
+		}
+		cancel.run();
+	}
+
+	/** Makes room for more of a response body, or throws when reading it has to stop. */
+	static void hold(Fetch fetch, int bytes) throws IOException {
+		synchronized (LOCK) {
+			if (fetch.pause.verdict != null) {
+				throw new IOException("the request was answered");
+			}
+			if (fetch.heldBytes + bytes > MAX_FETCHED_BODY_BYTES) {
+				throw new IOException("response body is too large, the limit is " + MAX_FETCHED_BODY_BYTES + " bytes");
+			}
+			if (heldBytes + bytes > MAX_HELD_BYTES) {
+				throw new IOException("too many fetched responses at once, the limit is " + MAX_HELD_BYTES + " bytes");
+			}
+			fetch.heldBytes += bytes;
+			heldBytes += bytes;
+		}
+	}
+
+	/** The event for the response of a fetch, for finishFetch. The body must have been held. */
+	static Event responseEvent(Fetch fetch, JSONObject response, byte[] body) throws IOException, JSONException {
+		JSONObject event = fetchedEvent(fetch);
+		Iterator<String> names = response.keys();
+		while (names.hasNext()) {
+			String name = names.next();
+			event.put(name, response.get(name));
+		}
+		event.put("body", "");
+		String encodedBody = Base64.encodeToString(body, Base64.NO_WRAP);
+		int bytes = encodedBytes(event) + encodedBody.length(); // base64 needs no escaping
+		if (bytes > MAX_FETCHED_EVENT_BYTES) {
+			throw new IOException("response is too large: " + bytes + " bytes encoded, the limit is "
+				+ MAX_FETCHED_EVENT_BYTES);
+		}
+		event.put("body", encodedBody);
+		return new Event(fetch.pause, event, bytes, fetch.heldBytes);
+	}
+
+	static void finishFetch(Fetch fetch, Event event) {
+		synchronized (LOCK) {
+			finishFetchLocked(fetch, event);
+		}
+	}
+
+	/** Reports why a fetch has no response. isCancelled is true when the app gave up on the request. */
+	static void failFetch(Fetch fetch, String error, boolean isCancelled) throws JSONException {
+		JSONObject event = fetchedEvent(fetch).put("error", error);
+		if (isCancelled) {
+			event.put("canceled", true);
+		}
+		synchronized (LOCK) {
+			finishFetchLocked(fetch, new Event(fetch.pause, event, encodedBytes(event), 0));
+			if (isCancelled && fetch.pause.verdict == null) {
+				endLocked(fetch.pause, CANCELLED);
+			}
+		}
+	}
+
+	private static JSONObject fetchedEvent(Fetch fetch) throws JSONException {
+		return new JSONObject().put("type", "fetched").put("requestId", fetch.pause.id).put("fetchId", fetch.id);
+	}
+
+	/**
+	 * Every fetch gets one event, unless its request is answered first or interception is
+	 * turned off. If the request ended in another way, endUnansweredLocked reported it.
+	 */
+	private static void finishFetchLocked(Fetch fetch, Event event) {
+		Pause pause = fetch.pause;
+		heldBytes -= fetch.heldBytes;
+		pause.fetch = null;
+		if (pause.verdict == null) {
+			pause.deadline = System.currentTimeMillis() + REQUEST_TIMEOUT_MS;
+			heldBytes += event.heldBytes;
+			EVENTS.addLast(event);
+		}
+		LOCK.notifyAll();
+	}
+
 	private static JSONObject decide(JSONObject params, String action) throws Exception {
 		String id = JsonRpcSocketServer.requireParam(params, "requestId");
-		// Check payload before waking the app thread.
+		checkBody(params);
+		synchronized (LOCK) {
+			Pause pause = pausedLocked(id);
+			endLocked(pause, new Verdict(action, params));
+			dropEventsLocked(pause);
+		}
+		return ok();
+	}
+
+	/** Checks the payload before it wakes the app thread. */
+	private static void checkBody(JSONObject params) throws Exception {
 		if (params.has("body") && !params.isNull("body")) {
 			try { Base64.decode(params.getString("body"), Base64.DEFAULT); }
 			catch (IllegalArgumentException e) {
 				throw new RpcException(RpcException.INVALID_PARAMS, "body must be base64");
 			}
 		}
-		synchronized (LOCK) {
-			Pause pause = PAUSED.get(id);
-			if (pause == null || pause.verdict != null) {
-				throw new RpcException(RpcException.INVALID_PARAMS, "request is not paused: " + id);
-			}
-			pause.verdict = new Verdict(action, params);
-			PAUSED.remove(id);
-			LOCK.notifyAll();
+	}
+
+	private static Pause pausedLocked(String id) throws RpcException {
+		Pause pause = PAUSED.get(id);
+		if (pause == null) {
+			throw new RpcException(RpcException.INVALID_PARAMS, "request is not paused: " + id);
 		}
-		return ok();
+		return pause;
+	}
+
+	/** True once no answer can arrive any more. */
+	private static boolean isAbandonedLocked(long now) {
+		return !enabled || (pollers == 0 && now - lastPollEnd >= POLL_GRACE_MS);
+	}
+
+	/** Ends a request nobody answered. Responses that were fetched for it stay in the queue. */
+	private static void endUnansweredLocked(Pause pause) {
+		endLocked(pause, pause.wasFetched ? LOST : UNCHANGED);
+		EVENTS.remove(pause.event);
+		if (pause.fetch != null) {
+			try {
+				JSONObject event = fetchedEvent(pause.fetch).put("error", ENDED);
+				EVENTS.addLast(new Event(pause, event, encodedBytes(event), 0));
+			} catch (JSONException e) {
+				throw new IllegalStateException(e); // only for numbers that are not finite
+			}
+		}
+	}
+
+	private static void endLocked(Pause pause, Verdict verdict) {
+		pause.verdict = verdict;
+		PAUSED.remove(pause.id);
+		LOCK.notifyAll();
+	}
+
+	private static void dropEventsLocked(Pause pause) {
+		Iterator<Event> events = EVENTS.iterator();
+		while (events.hasNext()) {
+			Event event = events.next();
+			if (event.pause == pause) {
+				heldBytes -= event.heldBytes;
+				events.remove();
+			}
+		}
+	}
+
+	private static int encodedBytes(JSONObject json) {
+		return JsonRpcSocketServer.encode(json).getBytes(StandardCharsets.UTF_8).length;
 	}
 
 	private static boolean matchesLocked(String url, String method) {
@@ -247,10 +482,13 @@ final class Network {
 	}
 
 	private static void releaseAllLocked() {
-		for (Pause pause : PAUSED.values()) {
-			pause.verdict = UNCHANGED;
+		for (Pause pause : new ArrayList<>(PAUSED.values())) {
+			endUnansweredLocked(pause);
 		}
-		PAUSED.clear();
+		for (Event event : EVENTS) {
+			heldBytes -= event.heldBytes;
+		}
+		EVENTS.clear();
 		LOCK.notifyAll();
 	}
 

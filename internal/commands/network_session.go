@@ -28,14 +28,21 @@ const (
 	// for the envelope, so that the whole reply is at most 8 MiB.
 	networkPageMaxBytes = 8<<20 - 1024
 
+	// networkFetchedEventMaxBytes caps one encoded response. A larger one is replaced by
+	// an error, which must not happen to a body of the largest size with usual headers.
+	networkFetchedEventMaxBytes = 6 << 20
+
 	// networkBufferMaxBytes bounds the events nobody has acknowledged. The agent has at
 	// most 256 requests paused, each with up to 256 KiB of body, and all of them fit.
 	networkBufferMaxBytes = 128 << 20
 
 	// networkMaxRequests bounds the requests a session remembers with their outcomes. A
 	// forgotten one can no longer be answered. That takes 10,000 newer requests within the
-	// 60 seconds the agent keeps one paused.
+	// 60 seconds the agent keeps one paused, which start again when a fetch ends.
 	networkMaxRequests = 10_000
+
+	// networkMaxFetchIDBytes keeps the error of a fetch, which carries the id, small.
+	networkMaxFetchIDBytes = 256
 
 	// networkEmptyPollMinWait tells a quiet app from one that no longer intercepts: the
 	// agent holds a poll for about 30 seconds, but answers at once when it is disabled,
@@ -51,6 +58,13 @@ const (
 	networkFulfill  = "fulfill"
 	networkContinue = "continue"
 	networkAbort    = "abort"
+	networkFetch    = "fetch"
+)
+
+// The events of the agent that the session itself looks at.
+const (
+	networkEventPaused  = "paused"
+	networkEventFetched = "fetched"
 )
 
 // networkSessionLease is how long a session outlives its last poll. A variable for tests.
@@ -117,6 +131,18 @@ type NetworkSessionContinueRequest struct {
 	Body    *string           `json:"body,omitempty"`
 }
 
+// NetworkSessionFetchRequest are the params for device.network.fetch. FetchID is chosen
+// by the client, which makes repeating a call safe. Body is as in
+// NetworkSessionFulfillRequest.
+type NetworkSessionFetchRequest struct {
+	NetworkPausedRequest
+	FetchID string            `json:"fetchId"`
+	URL     string            `json:"url,omitempty"`
+	Method  string            `json:"method,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
+	Body    *string           `json:"body,omitempty"`
+}
+
 // NetworkSessionAbortRequest are the params for device.network.abort.
 type NetworkSessionAbortRequest struct {
 	NetworkPausedRequest
@@ -136,11 +162,23 @@ type networkEvent struct {
 	data json.RawMessage
 }
 
-// networkAnswer is the outcome of answering one request. err is set before done closes.
-type networkAnswer struct {
-	decision [sha256.Size]byte
-	done     chan struct{}
-	err      error
+// networkCall is the outcome of one call to the agent about a request. err is set before
+// done closes.
+type networkCall struct {
+	content [sha256.Size]byte
+	done    chan struct{}
+	err     error
+}
+
+func newNetworkCall(payload []byte) *networkCall {
+	return &networkCall{content: sha256.Sum256(payload), done: make(chan struct{})}
+}
+
+// networkRequest is what happened to a request that was paused.
+type networkRequest struct {
+	answer   *networkCall            // nil until answered
+	fetches  map[string]*networkCall // by fetch id
+	fetching string                  // id of the running fetch, if any. stays when an answer ends it
 }
 
 type networkSession struct {
@@ -162,8 +200,8 @@ type networkSession struct {
 	polls        int   // client polls in progress
 	idleSince    time.Time
 	leaseTimer   *time.Timer
-	answers      map[string]*networkAnswer // by id of every request seen, nil until answered
-	requestOrder []string                  // oldest first
+	requests     map[string]*networkRequest // every request seen, by id
+	requestOrder []string                   // oldest first
 }
 
 // startNetworkSession takes over an interceptor that is already enabled. unclaim gives
@@ -178,7 +216,7 @@ func startNetworkSession(interceptor devices.NetworkInterceptable, unclaim func(
 		lease:       networkSessionLease,
 		changed:     make(chan struct{}),
 		idleSince:   time.Now(),
-		answers:     map[string]*networkAnswer{},
+		requests:    map[string]*networkRequest{},
 	}
 	s.mu.Lock()
 	s.leaseTimer = time.AfterFunc(s.lease, s.expire)
@@ -215,20 +253,37 @@ func (s *networkSession) collect(ctx context.Context) {
 	}
 }
 
+// networkEventHeader is the part of an event that the session itself looks at.
+type networkEventHeader struct {
+	Type      string `json:"type"`
+	RequestID string `json:"requestId"`
+	FetchID   string `json:"fetchId,omitempty"`
+}
+
+// networkFetchError is the event of a fetch without a response.
+type networkFetchError struct {
+	networkEventHeader
+	Error string `json:"error"`
+}
+
 func (s *networkSession) buffer(event json.RawMessage) error {
 	// encoded the way the reply is, so that the size counted is the size sent
 	data, err := json.Marshal(event)
 	if err != nil {
 		return fmt.Errorf("invalid event from the app: %w", err)
 	}
+	var header networkEventHeader
+	if err := json.Unmarshal(data, &header); err != nil {
+		return fmt.Errorf("invalid event from the app: %w", err)
+	}
+	if header.Type == networkEventFetched && len(data) > networkFetchedEventMaxBytes {
+		if data, err = json.Marshal(networkFetchError{header, fmt.Sprintf("response is too large: %d bytes encoded, the limit is %d",
+			len(data), networkFetchedEventMaxBytes)}); err != nil {
+			return fmt.Errorf("replace a large response: %w", err)
+		}
+	}
 	if len(data) > networkPageMaxBytes {
 		return fmt.Errorf("an event of %d bytes is too large to return", len(data))
-	}
-	var request struct {
-		ID string `json:"requestId"`
-	}
-	if err := json.Unmarshal(data, &request); err != nil {
-		return fmt.Errorf("invalid event from the app: %w", err)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -241,7 +296,12 @@ func (s *networkSession) buffer(event json.RawMessage) error {
 	s.lastSeq++
 	s.events = append(s.events, networkEvent{seq: s.lastSeq, data: data})
 	s.eventBytes += len(data)
-	s.rememberLocked(request.ID)
+	switch header.Type {
+	case networkEventPaused:
+		s.rememberLocked(header.RequestID)
+	case networkEventFetched:
+		s.fetchEndedLocked(header.RequestID, header.FetchID)
+	}
 	close(s.changed)
 	s.changed = make(chan struct{})
 	return nil
@@ -338,49 +398,121 @@ func (s *networkSession) answer(requestID, action string, params map[string]any)
 	if err != nil {
 		return err
 	}
-	decision := sha256.Sum256(payload)
+	answer := newNetworkCall(payload)
 
 	s.mu.Lock()
 	if s.endErr != nil {
 		s.mu.Unlock()
 		return s.endErr
 	}
-	previous, seen := s.answers[requestID]
+	request, seen := s.requests[requestID]
 	if !seen {
 		s.mu.Unlock()
 		// not sent and not remembered, because the app may use this id later
 		return fmt.Errorf("request is not paused: %s", requestID)
 	}
-	if previous != nil {
+	if previous := request.answer; previous != nil {
 		s.mu.Unlock()
 		<-previous.done
-		if previous.err == nil && previous.decision != decision {
+		if previous.err == nil && previous.content != answer.content {
 			return fmt.Errorf("request already has a different answer: %s", requestID)
 		}
 		return previous.err
 	}
-	answer := &networkAnswer{decision: decision, done: make(chan struct{})}
-	s.answers[requestID] = answer
+	request.answer = answer
 	s.mu.Unlock()
 
-	defer close(answer.done)
-	answer.err = s.send(action, params)
-	var agentErr *devices.AgentError
-	if answer.err != nil && !errors.As(answer.err, &agentErr) {
-		// nobody can tell whether the app got the answer, so sending it again is not safe
-		answer.err = s.fail(fmt.Errorf("lost contact with the app: %w", answer.err))
-	}
+	s.deliver(answer, action, params)
 	return answer.err
 }
 
+// fetch makes the app send a paused request, which stays paused. The response comes as an
+// event. Repeating a fetch with the same id returns the outcome of the first call.
+func (s *networkSession) fetch(requestID, fetchID string, params map[string]any) error {
+	payload, err := devices.EncodeNetworkAnswer(networkFetch, params)
+	if err != nil {
+		return err
+	}
+	fetch := newNetworkCall(payload)
+
+	s.mu.Lock()
+	if s.endErr != nil {
+		s.mu.Unlock()
+		return s.endErr
+	}
+	request, seen := s.requests[requestID]
+	if !seen {
+		s.mu.Unlock()
+		return fmt.Errorf("request is not paused: %s", requestID)
+	}
+	if previous := request.fetches[fetchID]; previous != nil {
+		s.mu.Unlock()
+		if previous.content != fetch.content {
+			return fmt.Errorf("fetchId was already used for a different fetch: %s", fetchID)
+		}
+		<-previous.done
+		return previous.err
+	}
+	if request.answer != nil {
+		s.mu.Unlock()
+		return fmt.Errorf("request is already answered: %s", requestID)
+	}
+	if request.fetching != "" {
+		s.mu.Unlock()
+		return fmt.Errorf("a fetch is already running for request: %s", requestID)
+	}
+	if request.fetches == nil {
+		request.fetches = map[string]*networkCall{}
+	}
+	request.fetches[fetchID] = fetch
+	request.fetching = fetchID
+	s.mu.Unlock()
+
+	s.deliver(fetch, networkFetch, params)
+	if fetch.err != nil {
+		s.mu.Lock()
+		s.fetchEndedLocked(requestID, fetchID)
+		s.mu.Unlock()
+	}
+	return fetch.err
+}
+
+// fetchEndedLocked lets the request be fetched again, and counts it as a new one, because
+// the time to answer it starts again. The event of a fetch can come in before the reply to
+// the call that started it.
+func (s *networkSession) fetchEndedLocked(requestID, fetchID string) {
+	request := s.requests[requestID]
+	if request == nil || request.fetching != fetchID {
+		return
+	}
+	request.fetching = ""
+	oldest := slices.Index(s.requestOrder, requestID)
+	s.requestOrder = append(slices.Delete(s.requestOrder, oldest, oldest+1), requestID)
+}
+
+// deliver sends a call to the agent and settles it.
+func (s *networkSession) deliver(call *networkCall, action string, params map[string]any) {
+	defer close(call.done)
+	call.err = s.send(action, params)
+	var agentErr *devices.AgentError
+	if call.err != nil && !errors.As(call.err, &agentErr) {
+		// nobody can tell whether the app got the call, so sending it again is not safe
+		call.err = s.fail(fmt.Errorf("lost contact with the app: %w", call.err))
+	}
+}
+
 // rememberLocked lets a request be answered, and forgets the oldest one when there are
-// too many.
+// too many. One that is being fetched stays: that can take longer than any answer.
 func (s *networkSession) rememberLocked(requestID string) {
-	s.answers[requestID] = nil
+	s.requests[requestID] = &networkRequest{}
 	s.requestOrder = append(s.requestOrder, requestID)
 	if len(s.requestOrder) > networkMaxRequests {
-		delete(s.answers, s.requestOrder[0])
-		s.requestOrder = s.requestOrder[1:]
+		oldest := slices.IndexFunc(s.requestOrder, func(id string) bool {
+			request := s.requests[id]
+			return request == nil || request.answer != nil || request.fetching == ""
+		})
+		delete(s.requests, s.requestOrder[oldest])
+		s.requestOrder = slices.Delete(s.requestOrder, oldest, oldest+1)
 	}
 }
 
@@ -390,6 +522,8 @@ func (s *networkSession) send(action string, params map[string]any) error {
 		return s.interceptor.NetworkContinue(params)
 	case networkFulfill:
 		return s.interceptor.NetworkFulfill(params)
+	case networkFetch:
+		return s.interceptor.NetworkFetch(params)
 	default:
 		return s.interceptor.NetworkAbort(params)
 	}
@@ -444,19 +578,19 @@ func (s *networkSession) endLocked(reason error) {
 	s.endErr = reason
 	s.events = nil
 	s.eventBytes = 0
-	s.answers = nil
+	s.requests = nil
 	s.requestOrder = nil
 	s.leaseTimer.Stop()
 	close(s.changed)
 }
 
-// release turns interception off, so that paused requests continue, and only then lets
+// release turns interception off, so that no request stays paused, and only then lets
 // the next listener in. Every caller returns after that is done.
 func (s *networkSession) release() {
 	s.releaseOnce.Do(func() {
 		s.stopPolling()
-		// if this fails the app is gone or suspended. the agent lets every request
-		// continue 15 seconds after its last poll ended, which can take 30 seconds
+		// if this fails the app is gone or suspended. the agent releases every request
+		// 15 seconds after its last poll ended, which can take 30 seconds
 		if err := s.interceptor.NetworkDisable(); err != nil {
 			utils.Info("network session %s: disable interception: %v", s.id, err)
 		}
@@ -612,10 +746,24 @@ func NetworkSessionAbortCommand(req NetworkSessionAbortRequest) *CommandResponse
 	return answerNetworkRequest(req.NetworkPausedRequest, networkAbort, req.agentParams)
 }
 
-// answerNetworkRequest checks the session before anything else, so that a client always
+// NetworkSessionFetchCommand makes the app send a paused request, with optional overrides,
+// and returns before the response is there.
+func NetworkSessionFetchCommand(req NetworkSessionFetchRequest) *CommandResponse {
+	return callAboutNetworkRequest(req.NetworkPausedRequest, req.agentParams, func(session *networkSession, params map[string]any) error {
+		return session.fetch(req.RequestID, req.FetchID, params)
+	})
+}
+
+func answerNetworkRequest(paused NetworkPausedRequest, action string, agentParams func() (map[string]any, error)) *CommandResponse {
+	return callAboutNetworkRequest(paused, agentParams, func(session *networkSession, params map[string]any) error {
+		return session.answer(paused.RequestID, action, params)
+	})
+}
+
+// callAboutNetworkRequest checks the session before anything else, so that a client always
 // learns that its session is over. agentParams reports everything the agent would reject,
 // because a decision that reached the agent cannot be corrected.
-func answerNetworkRequest(paused NetworkPausedRequest, action string, agentParams func() (map[string]any, error)) *CommandResponse {
+func callAboutNetworkRequest(paused NetworkPausedRequest, agentParams func() (map[string]any, error), call func(*networkSession, map[string]any) error) *CommandResponse {
 	session, err := findNetworkSession(paused.DeviceID, paused.SessionID)
 	if err != nil {
 		return NewErrorResponse(err)
@@ -631,7 +779,7 @@ func answerNetworkRequest(paused NetworkPausedRequest, action string, agentParam
 		return NewErrorResponse(err)
 	}
 	params[networkRequestIDParam] = paused.RequestID
-	if err := session.answer(paused.RequestID, action, params); err != nil {
+	if err := call(session, params); err != nil {
 		return NewErrorResponse(err)
 	}
 	return NewSuccessResponse(OK)
@@ -650,14 +798,30 @@ func (req NetworkSessionFulfillRequest) agentParams() (map[string]any, error) {
 }
 
 func (req NetworkSessionContinueRequest) agentParams() (map[string]any, error) {
+	return requestOverrides(req.URL, req.Method, req.Headers, req.Body)
+}
+
+func (req NetworkSessionFetchRequest) agentParams() (map[string]any, error) {
+	if req.FetchID == "" {
+		return nil, fmt.Errorf("fetchId is required")
+	}
+	if len(req.FetchID) > networkMaxFetchIDBytes {
+		return nil, fmt.Errorf("fetchId is too long: %d bytes, the limit is %d", len(req.FetchID), networkMaxFetchIDBytes)
+	}
+	params, err := requestOverrides(req.URL, req.Method, req.Headers, req.Body)
+	params["fetchId"] = req.FetchID
+	return params, err
+}
+
+func requestOverrides(url, method string, headers map[string]string, body *string) (map[string]any, error) {
 	params := map[string]any{}
-	if req.URL != "" {
-		params["url"] = req.URL
+	if url != "" {
+		params["url"] = url
 	}
-	if req.Method != "" {
-		params["method"] = req.Method
+	if method != "" {
+		params["method"] = method
 	}
-	return params, addHeadersAndBody(params, req.Headers, req.Body)
+	return params, addHeadersAndBody(params, headers, body)
 }
 
 func (req NetworkSessionAbortRequest) agentParams() (map[string]any, error) {
@@ -678,6 +842,9 @@ func addHeadersAndBody(params map[string]any, headers map[string]string, body *s
 	decoded, err := base64.StdEncoding.DecodeString(*body)
 	if err != nil {
 		return fmt.Errorf("body must be base64")
+	}
+	if len(decoded) > devices.MaxNetworkBodyBytes {
+		return fmt.Errorf("body is too large: %d bytes, the limit is %d", len(decoded), devices.MaxNetworkBodyBytes)
 	}
 	// go accepts line breaks, the iOS agent does not
 	params["body"] = base64.StdEncoding.EncodeToString(decoded)
