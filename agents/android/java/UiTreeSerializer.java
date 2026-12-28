@@ -105,9 +105,12 @@ class UiTreeSerializer {
 		return roots;
 	}
 
-	/** A child, read with the prefetch strategy where the platform lets us choose it. */
+	/**
+	 * A child, read with the prefetch strategy where the platform lets us choose it,
+	 * and read again without it when that fails, as the dump does.
+	 */
 	static AccessibilityNodeInfo getChild(AccessibilityNodeInfo node, int index) {
-		return canChoosePrefetch() ? node.getChild(index, PREFETCH_STRATEGY) : node.getChild(index);
+		return readChild(node, index);
 	}
 
 	/**
