@@ -320,11 +320,17 @@ func TestNetworkPollPagesLargeEvents(t *testing.T) {
 
 func TestNetworkSessionFailsWhenEventsPileUp(t *testing.T) {
 	n := startNetworkTest(t, newFakeAgent())
-	event := json.RawMessage(`{"url":"` + strings.Repeat("x", 7<<20) + `"}`)
-	for range networkBufferMaxBytes/(7<<20) + 1 {
-		n.agent.events <- event
-	}
-	require.Eventually(t, func() bool { return !n.session.isOpen() }, 20*time.Second, 5*time.Millisecond)
+	event := json.RawMessage(`{"requestId":"1"}`)
+	// almost full already: really sending 128 MiB takes too long on a busy machine
+	n.session.mu.Lock()
+	n.session.eventBytes = networkBufferMaxBytes - len(event)
+	n.session.mu.Unlock()
+
+	n.agent.events <- event
+	n.pollFor(-1, 1) // exactly full is fine
+
+	n.agent.events <- event
+	require.Eventually(t, func() bool { return !n.session.isOpen() }, 5*time.Second, 5*time.Millisecond)
 	_, err := n.poll(-1, 0)
 	require.ErrorContains(t, err, "network session failed: more than 128 MiB of events were not acknowledged")
 }
