@@ -334,6 +334,9 @@ static bool resolveSymbols(void) {
         readString((uint64_t)images[i].imageFilePath, path, sizeof(path));
         const char *slash = strrchr(path, '/');
         const char *name = slash ? slash + 1 : path;
+        if (strcmp(name, "libobjcMsgSend.dylib") == 0) {
+            name = "libobjc.A.dylib"; // iOS 27 moved objc_msgSend out of it
+        }
         if (isWantedLibrary(name)) {
             resolveFromImage((uint64_t)images[i].imageLoadAddress, name);
         }
