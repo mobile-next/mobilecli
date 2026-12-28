@@ -108,14 +108,14 @@ class UiAutomationFactory {
 		throw new NoSuchMethodException("no usable UiAutomation constructor");
 	}
 
-	// connect() on older APIs, connect(int flags) on newer ones.
+	// Newer releases still expose connect(), but it suspends other accessibility
+	// services for the lifetime of the device server.
 	private static void connect(UiAutomation automation) throws Exception {
 		try {
-			Method connect = UiAutomation.class.getDeclaredMethod("connect");
-			connect.invoke(automation);
-		} catch (NoSuchMethodException e) {
 			Method connect = UiAutomation.class.getDeclaredMethod("connect", int.class);
-			connect.invoke(automation, 0);
+			connect.invoke(automation, UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+		} catch (NoSuchMethodException e) {
+			UiAutomation.class.getDeclaredMethod("connect").invoke(automation);
 		}
 	}
 }
