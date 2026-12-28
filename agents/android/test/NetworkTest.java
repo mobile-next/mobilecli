@@ -160,10 +160,19 @@ public final class NetworkTest {
 
 	/** Waits for events the agent has queued, without taking them like a poll does. */
 	private static void waitForQueuedEvents(int count) throws Exception {
-		Field queue = Network.class.getDeclaredField("EVENTS");
-		queue.setAccessible(true);
-		Collection<?> events = (Collection<?>) queue.get(null);
-		waitUntil(count + " queued events", () -> events.size() == count);
+		Object lock = networkField("LOCK");
+		Collection<?> events = (Collection<?>) networkField("EVENTS");
+		waitUntil(count + " queued events", () -> {
+			synchronized (lock) {
+				return events.size() == count;
+			}
+		});
+	}
+
+	private static Object networkField(String name) throws Exception {
+		Field field = Network.class.getDeclaredField(name);
+		field.setAccessible(true);
+		return field.get(null);
 	}
 
 	private static RequestBody text(String body) {
