@@ -2336,7 +2336,6 @@ func setAndroidOrientation(orientation string, adb func(...string) ([]byte, erro
 	}
 
 	// Unqualified settings and content commands can target different users.
-	// Resolve the foreground user once so a switch cannot split the two writes.
 	user, err := rotationUser(adb)
 	if err != nil {
 		return err
@@ -2348,11 +2347,22 @@ func setAndroidOrientation(orientation string, adb func(...string) ([]byte, erro
 	if _, err := adb("shell", "settings", "--user", user, "put", "system", "accelerometer_rotation", "0"); err != nil {
 		return fmt.Errorf("failed to disable auto-rotation: %w", err)
 	}
+	// During a switch, even an explicit user_rotation write for the outgoing
+	// user can change the incoming user's angle on Android 11.
+	current, err := rotationUser(adb)
+	if err != nil {
+		return fmt.Errorf("recheck user after disabling auto-rotation: %w", err)
+	}
+	if current != user {
+		return fmt.Errorf("Android user changed after disabling auto-rotation for user %s; skipped angle change", user)
+	}
 	if _, err := adb("shell", "settings", "--user", user, "put", "system", "user_rotation", angle); err != nil {
 		return fmt.Errorf("failed to set orientation: %w", err)
 	}
 	return nil
 }
+
+var currentAccessibilityUser = regexp.MustCompile(`(?m)^[ \t]*User state\[attributes:\{id=([0-9]+), currentUser=true,`)
 
 func rotationUser(adb func(...string) ([]byte, error)) (string, error) {
 	out, err := adb("shell", "am", "get-current-user")
@@ -2360,25 +2370,23 @@ func rotationUser(adb func(...string) ([]byte, error)) (string, error) {
 		return "", fmt.Errorf("read current Android user: %w", err)
 	}
 	user := strings.TrimSpace(string(out))
-	if _, err := strconv.ParseUint(user, 10, 31); err == nil {
-		return user, nil
-	}
-	// Android 6 lacks get-current-user. Window policy reports the current
-	// user even when the focused activity belongs to a managed profile.
+	// Android 6 lacks get-current-user. The accessibility dump marks the
+	// current user explicitly, even when it also lists inactive users.
 	if strings.Contains(user, "unknown command 'get-current-user'") {
-		policy, err := adb("shell", "dumpsys", "window", "policy")
+		state, err := adb("shell", "dumpsys", "accessibility")
 		if err != nil {
-			return "", fmt.Errorf("read Android window policy: %w", err)
+			return "", fmt.Errorf("read Android accessibility state: %w", err)
 		}
-		for line := range strings.SplitSeq(string(policy), "\n") {
-			if id, ok := strings.CutPrefix(strings.TrimSpace(line), "currentUser="); ok {
-				if _, err := strconv.ParseUint(id, 10, 31); err == nil {
-					return id, nil
-				}
-			}
+		matches := currentAccessibilityUser.FindAllSubmatch(state, 2)
+		if len(matches) != 1 {
+			return "", errors.New("cannot determine current Android user for rotation")
 		}
+		user = string(matches[0][1])
 	}
-	return "", errors.New("cannot determine current Android user for rotation")
+	if _, err := strconv.ParseUint(user, 10, 31); err != nil {
+		return "", errors.New("invalid Android user for rotation")
+	}
+	return user, nil
 }
 
 // SetHingeAngle folds or unfolds a foldable emulator by setting its hinge sensor:
