@@ -2037,6 +2037,14 @@ func unwrapNestedWebView(element *types.ScreenElement) {
 	element.Checked = cmp.Or(element.Checked, inner.Checked)
 	element.Selected = cmp.Or(element.Selected, inner.Selected)
 	element.Clickable = cmp.Or(element.Clickable, inner.Clickable)
+	element.Checkable = cmp.Or(element.Checkable, inner.Checkable)
+	element.Focusable = cmp.Or(element.Focusable, inner.Focusable)
+	element.LongClickable = cmp.Or(element.LongClickable, inner.LongClickable)
+	element.Password = cmp.Or(element.Password, inner.Password)
+	element.Scrollable = cmp.Or(element.Scrollable, inner.Scrollable)
+	element.Package = cmp.Or(element.Package, inner.Package)
+	// Visible is not taken from the page: it is only set when hidden, and the
+	// Android view decides whether the WebView is on the screen
 	element.Children = inner.Children
 }
 

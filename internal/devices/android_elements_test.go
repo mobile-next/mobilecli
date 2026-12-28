@@ -885,19 +885,25 @@ func webViewNode(rect uiRect, children ...uiNode) uiNode {
 
 func labeledWebViewNode(name string, rect uiRect, children ...uiNode) uiNode {
 	return uiNode{
-		Class:       androidWebViewClass,
-		Text:        name + " text",
-		Hint:        name + " hint",
-		ContentDesc: name + " label",
-		ResourceID:  name + " id",
-		PaneTitle:   name + " pane",
-		Range:       &types.ScreenElementRange{Max: 100, Current: float64(len(name))},
-		Focused:     true,
-		Checked:     true,
-		Selected:    true,
-		Clickable:   true,
-		Rect:        rect,
-		Children:    children,
+		Class:         androidWebViewClass,
+		Text:          name + " text",
+		Hint:          name + " hint",
+		ContentDesc:   name + " label",
+		ResourceID:    name + " id",
+		PaneTitle:     name + " pane",
+		Range:         &types.ScreenElementRange{Max: 100, Current: float64(len(name))},
+		Focused:       true,
+		Checked:       true,
+		Selected:      true,
+		Clickable:     true,
+		Checkable:     true,
+		Focusable:     true,
+		LongClickable: true,
+		Password:      true,
+		Scrollable:    true,
+		Package:       name + " package",
+		Rect:          rect,
+		Children:      children,
 	}
 }
 
@@ -920,6 +926,25 @@ func TestCollectUiNodeElementsPrefersOuterWebViewAttributes(t *testing.T) {
 
 	if expected := collectUiNodeElements([]uiNode{labeledWebViewNode("view", rect)}); !reflect.DeepEqual(output, expected) {
 		t.Errorf("expected what the outer WebView reports, %+v, got %+v", expected, output)
+	}
+}
+
+func TestCollectUiNodeElementsTakesVisibleFromOuterWebView(t *testing.T) {
+	rect := uiRect{X: 0, Y: 289, Width: 1080, Height: 2072}
+	hidden := false
+
+	inner := webViewNode(rect)
+	inner.Visible = &hidden
+	output := collectUiNodeElements([]uiNode{webViewNode(rect, inner)})
+	if len(output) != 1 || len(output[0].Children) != 0 || output[0].Visible != nil {
+		t.Errorf("expected one WebView that is not hidden, got %+v", output)
+	}
+
+	outer := webViewNode(rect, webViewNode(rect))
+	outer.Visible = &hidden
+	output = collectUiNodeElements([]uiNode{outer})
+	if len(output) != 1 || len(output[0].Children) != 0 || output[0].Visible == nil || *output[0].Visible {
+		t.Errorf("expected one hidden WebView, got %+v", output)
 	}
 }
 
