@@ -77,3 +77,29 @@ func TestEmulatorBootErrorWithoutFatalLine(t *testing.T) {
 		t.Errorf("expected just the launch failure, got %v", err)
 	}
 }
+
+func TestEmulatorBootFailureInterruptsDiscovery(t *testing.T) {
+	if runtime.GOOS == goosWindows {
+		t.Skip("uses a shell script in place of adb")
+	}
+	sdk := t.TempDir()
+	createFakeSdk(t, sdk, true)
+	t.Setenv("ANDROID_HOME", sdk)
+	t.Setenv("ANDROID_SDK_ROOT", sdk)
+	// Exit the launcher only once the boot poll is blocked in adb devices.
+	adb := "#!/bin/sh\ntouch \"$ANDROID_HOME/polling\"\nexec sleep 15\n"
+	if err := os.WriteFile(adbIn(sdk), []byte(adb), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "sh", "-c",
+		`while [ ! -f "$ANDROID_HOME/polling" ]; do sleep 0.1; done; exit 7`)
+	start := time.Now()
+	err := (&AndroidDevice{id: "Test"}).bootEmulator(cmd, 8*time.Second)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 7 {
+		t.Fatalf("expected the launcher error, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed >= 10*time.Second {
+		t.Fatalf("waited for blocked adb after launcher exit: %s", elapsed)
+	}
+}
