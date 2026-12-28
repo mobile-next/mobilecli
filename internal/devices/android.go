@@ -2139,16 +2139,20 @@ func collectUiNodeElements(nodes []uiNode) []types.ScreenElement {
 }
 
 // dropInvisibleUiNodes removes nodes the device server reports as not visible
-// to the user (AccessibilityNodeInfo.isVisibleToUser), together with their
-// subtrees: for example the off-screen pages of a ViewPager. uiautomator's own
-// dump leaves these out too, so both Android dump paths agree.
+// to the user (AccessibilityNodeInfo.isVisibleToUser): for example the
+// off-screen pages of a ViewPager. A hidden node is removed on its own, and any
+// visible descendants take its place, because a view can be hidden by its
+// parent's bounds while its child is still a real tap target (a button inside a
+// panel with overflow:visible in a WebView).
 func dropInvisibleUiNodes(nodes []uiNode) []uiNode {
 	var kept []uiNode
 	for _, node := range nodes {
+		children := dropInvisibleUiNodes(node.Children)
 		if !node.Visible {
+			kept = append(kept, children...)
 			continue
 		}
-		node.Children = dropInvisibleUiNodes(node.Children)
+		node.Children = children
 		kept = append(kept, node)
 	}
 	return kept
