@@ -42,7 +42,7 @@ func ApplySettingsCommand(req ApplySettingsRequest) *CommandResponse {
 }
 
 // findDeviceForSettings starts the device agent only when a setting needs it:
-// appearance goes through DeviceKit on iOS, while animations are plain adb.
+// appearance goes through DeviceKit on iOS, while animations never need the agent.
 func findDeviceForSettings(req ApplySettingsRequest) (devices.ControllableDevice, error) {
 	if req.Appearance != nil {
 		return FindDeviceWithAgent(req.DeviceID)

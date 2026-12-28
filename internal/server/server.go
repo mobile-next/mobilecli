@@ -407,8 +407,8 @@ func handleScreenshot(params json.RawMessage) (any, error) {
 
 type IoTapParams struct {
 	DeviceID string `json:"deviceId"`
-	X        int    `json:"x"`
-	Y        int    `json:"y"`
+	X        *int   `json:"x"`
+	Y        *int   `json:"y"`
 }
 
 // IoDoubleTapParams keeps x and y as pointers so a missing coordinate is
@@ -421,17 +421,17 @@ type IoDoubleTapParams struct {
 
 type IoLongPressParams struct {
 	DeviceID string `json:"deviceId"`
-	X        int    `json:"x"`
-	Y        int    `json:"y"`
+	X        *int   `json:"x"`
+	Y        *int   `json:"y"`
 	Duration int    `json:"duration"`
 }
 
 type IoSwipeParams struct {
 	DeviceID string `json:"deviceId"`
-	X1       int    `json:"x1"`
-	Y1       int    `json:"y1"`
-	X2       int    `json:"x2"`
-	Y2       int    `json:"y2"`
+	X1       *int   `json:"x1"`
+	Y1       *int   `json:"y1"`
+	X2       *int   `json:"x2"`
+	Y2       *int   `json:"y2"`
 	Duration int    `json:"duration"`
 }
 
@@ -460,6 +460,16 @@ type IoPinchParams struct {
 	Duration  int    `json:"duration"`
 }
 
+func requireXY(x, y *int) error {
+	if x == nil {
+		return fmt.Errorf("'x' is required")
+	}
+	if y == nil {
+		return fmt.Errorf("'y' is required")
+	}
+	return nil
+}
+
 func handleIoTap(params json.RawMessage) (any, error) {
 	if len(params) == 0 {
 		return nil, fmt.Errorf("'params' is required with fields: deviceId, x, y")
@@ -470,10 +480,14 @@ func handleIoTap(params json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("invalid parameters: %w. Expected fields: deviceId, x, y", err)
 	}
 
+	if err := requireXY(ioTapParams.X, ioTapParams.Y); err != nil {
+		return nil, err
+	}
+
 	req := commands.TapRequest{
 		DeviceID: ioTapParams.DeviceID,
-		X:        ioTapParams.X,
-		Y:        ioTapParams.Y,
+		X:        *ioTapParams.X,
+		Y:        *ioTapParams.Y,
 	}
 
 	response := commands.TapCommand(req)
@@ -517,6 +531,10 @@ func handleIoLongPress(params json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("invalid parameters: %w. Expected fields: deviceId, x, y", err)
 	}
 
+	if err := requireXY(ioLongPressParams.X, ioLongPressParams.Y); err != nil {
+		return nil, err
+	}
+
 	// default duration to 500ms if not provided
 	duration := ioLongPressParams.Duration
 	if duration == 0 {
@@ -525,8 +543,8 @@ func handleIoLongPress(params json.RawMessage) (any, error) {
 
 	req := commands.LongPressRequest{
 		DeviceID: ioLongPressParams.DeviceID,
-		X:        ioLongPressParams.X,
-		Y:        ioLongPressParams.Y,
+		X:        *ioLongPressParams.X,
+		Y:        *ioLongPressParams.Y,
 		Duration: duration,
 	}
 
@@ -548,25 +566,26 @@ func handleIoSwipe(params json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("'deviceId' is required")
 	}
 
-	// validate that coordinates are provided (x1,y1,x2,y2 must be present)
-	var rawParams map[string]any
-	if err := json.Unmarshal(params, &rawParams); err != nil {
-		return nil, fmt.Errorf("invalid parameters format")
-	}
-
-	requiredFields := []string{"x1", "y1", "x2", "y2"}
-	for _, field := range requiredFields {
-		if _, exists := rawParams[field]; !exists {
-			return nil, fmt.Errorf("'%s' is required", field)
+	for _, coordinate := range []struct {
+		name  string
+		value *int
+	}{
+		{"x1", ioSwipeParams.X1},
+		{"y1", ioSwipeParams.Y1},
+		{"x2", ioSwipeParams.X2},
+		{"y2", ioSwipeParams.Y2},
+	} {
+		if coordinate.value == nil {
+			return nil, fmt.Errorf("'%s' is required", coordinate.name)
 		}
 	}
 
 	req := commands.SwipeRequest{
 		DeviceID: ioSwipeParams.DeviceID,
-		X1:       ioSwipeParams.X1,
-		Y1:       ioSwipeParams.Y1,
-		X2:       ioSwipeParams.X2,
-		Y2:       ioSwipeParams.Y2,
+		X1:       *ioSwipeParams.X1,
+		Y1:       *ioSwipeParams.Y1,
+		X2:       *ioSwipeParams.X2,
+		Y2:       *ioSwipeParams.Y2,
 		Duration: ioSwipeParams.Duration,
 	}
 

@@ -33,6 +33,17 @@ var errAgentUnreachable = errors.New("agent unreachable")
 // twice.
 var errAgentTimedOut = errors.New("agent timed out")
 
+// AgentError is an error the agent itself answered with, so the agent did get the
+// request and is still there.
+type AgentError struct {
+	Code    int
+	Message string
+}
+
+func (e *AgentError) Error() string {
+	return fmt.Sprintf("agent error %d: %s", e.Code, e.Message)
+}
+
 // jsonRPCRequest is the envelope every agent call is wrapped in. Params is
 // whatever shape the method takes, typically a small struct declared next to
 // its caller; nil means the method takes none and the field is left out.
@@ -50,6 +61,13 @@ func agentRequest(port int, method string, params any) (json.RawMessage, error) 
 }
 
 func agentRequestWithTimeout(port int, method string, params any, timeout time.Duration) (json.RawMessage, error) {
+	return agentRequestContext(context.Background(), port, method, params, timeout)
+}
+
+// agentRequestContext is agentRequestWithTimeout with a caller-supplied context,
+// so a long call (e.g. network.poll's long-poll) aborts as soon as the context
+// is cancelled instead of blocking until the agent replies or the timeout.
+func agentRequestContext(ctx context.Context, port int, method string, params any, timeout time.Duration) (json.RawMessage, error) {
 	payload, err := json.Marshal(jsonRPCRequest{JSONRPC: jsonRPCVersion, ID: "1", Method: method, Params: params})
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
@@ -61,7 +79,7 @@ func agentRequestWithTimeout(port int, method string, params any, timeout time.D
 	}()
 
 	client := &http.Client{Timeout: timeout}
-	resp, err := postJSON(client, port, bytes.NewReader(payload))
+	resp, err := postJSONContext(ctx, client, port, bytes.NewReader(payload))
 	if err != nil {
 		if netErr := net.Error(nil); errors.As(err, &netErr) && netErr.Timeout() {
 			return nil, fmt.Errorf("%w on port %d after %s: %v", errAgentTimedOut, port, timeout, err)
@@ -86,7 +104,7 @@ func agentRequestWithTimeout(port int, method string, params any, timeout time.D
 		return nil, fmt.Errorf("parse agent response: %w", err)
 	}
 	if rpc.Error != nil {
-		return nil, fmt.Errorf("agent error %d: %s", rpc.Error.Code, rpc.Error.Message)
+		return nil, &AgentError{Code: rpc.Error.Code, Message: rpc.Error.Message}
 	}
 	return rpc.Result, nil
 }
@@ -103,7 +121,11 @@ func isAgentReady(port int) bool {
 }
 
 func postJSON(client *http.Client, port int, body io.Reader) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, fmt.Sprintf("http://localhost:%d/", port), body)
+	return postJSONContext(context.Background(), client, port, body)
+}
+
+func postJSONContext(ctx context.Context, client *http.Client, port int, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("http://localhost:%d/", port), body)
 	if err != nil {
 		return nil, err
 	}

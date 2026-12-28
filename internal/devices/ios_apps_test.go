@@ -2,6 +2,7 @@ package devices
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/danielpaulus/go-ios/ios/installationproxy"
@@ -47,5 +48,30 @@ func TestAppsListJSONCarriesExecutableOnlyWhenKnown(t *testing.T) {
 	android, _ := json.Marshal(InstalledAppInfo{PackageName: "com.example.app", AppName: "App"})
 	if string(android) != `{"packageName":"com.example.app","appName":"App"}` {
 		t.Errorf("an app without an executable must not gain the field: %s", android)
+	}
+}
+
+func TestTheScreenCaptureAppIsFoundByItsBundleID(t *testing.T) {
+	apps := []InstalledAppInfo{{PackageName: "com.mobilenext.devicekit-ios"}, {PackageName: "com.mobilenext.devicekit-h264"}}
+	id, err := findScreenCaptureAppBundleId(apps)
+	if err != nil || id != "com.mobilenext.devicekit-h264" {
+		t.Errorf("got %q, %v, want com.mobilenext.devicekit-h264", id, err)
+	}
+}
+
+func TestAMissingScreenCaptureAppSaysWhatToInstall(t *testing.T) {
+	for name, apps := range map[string][]InstalledAppInfo{
+		"no apps":            nil,
+		"only devicekit-ios": {{PackageName: "com.mobilenext.devicekit-ios"}},
+	} {
+		_, err := findScreenCaptureAppBundleId(apps)
+		for _, want := range []string{
+			"https://github.com/mobile-next/devicekit-ios-h264/releases",
+			"`mobilecli apps install devicekit.h264.ipa --force-resign`",
+		} {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: error = %v, want one with %s", name, err, want)
+			}
+		}
 	}
 }

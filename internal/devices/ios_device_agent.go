@@ -114,6 +114,12 @@ func (d *IOSDevice) agentCallWithTimeout(method string, params any, timeout time
 // ensureIOSDeviceAgentReady returns a local port connected to a live agent in
 // the foreground app, injecting one if that app process has none yet.
 func (d *IOSDevice) ensureIOSDeviceAgentReady() (int, error) {
+	return d.ensureIOSDeviceAgentReadyFor("")
+}
+
+// ensureIOSDeviceAgentReadyFor is ensureIOSDeviceAgentReady for one app: it fails when
+// bundleID is set and another app is in the foreground.
+func (d *IOSDevice) ensureIOSDeviceAgentReadyFor(bundleID string) (int, error) {
 	if err := d.startTunnel(); err != nil {
 		return 0, fmt.Errorf("start tunnel: %w", err)
 	}
@@ -130,6 +136,9 @@ func (d *IOSDevice) ensureIOSDeviceAgentReady() (int, error) {
 	}
 	if activeApp.ProcessID == 0 {
 		return 0, fmt.Errorf("no foreground app (pid 0) — open an app first")
+	}
+	if err := requireForeground(bundleID, activeApp.BundleID); err != nil {
+		return 0, err
 	}
 
 	lock := deviceAgentLock(d.Udid)

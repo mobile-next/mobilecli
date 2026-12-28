@@ -12,7 +12,7 @@ extension Logger {
         let result = try block()
 
         let duration = Date().timeIntervalSince(start)
-        NSLog("\(message) - duration \(duration)")
+        NSLog("%@", "\(message) - duration \(duration)")
 
         return result
     }

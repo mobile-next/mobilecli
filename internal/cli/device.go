@@ -221,6 +221,6 @@ func init() {
 	voiceOverSpeechCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to read VoiceOver speech from")
 	voiceOverMoveCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to move the VoiceOver cursor on")
 	settingsApplyCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to apply settings to")
-	settingsApplyCmd.Flags().StringVar(&settingsAnimations, "animations", "", "Toggle system animations: 'on' or 'off'")
+	settingsApplyCmd.Flags().StringVar(&settingsAnimations, "animations", "", "Toggle animations: 'on' or 'off'. On an iOS simulator, only of the app in front and until it exits")
 	settingsApplyCmd.Flags().StringVar(&settingsAppearance, "appearance", "", "System appearance: 'light' or 'dark'")
 }

@@ -1642,7 +1642,7 @@ func findScreenCaptureAppBundleId(apps []InstalledAppInfo) (string, error) {
 			return app.PackageName, nil
 		}
 	}
-	return "", fmt.Errorf("DeviceKit main app not found. Please install devicekit-ios on the device")
+	return "", fmt.Errorf("DeviceKit H.264 app not found on the device, download devicekit.h264.ipa from https://github.com/mobile-next/devicekit-ios-h264/releases and run `mobilecli apps install devicekit.h264.ipa --force-resign`")
 }
 
 // startDeviceKitAvcForwarders sets up the HTTP and H.264 stream port forwarders,

@@ -654,6 +654,16 @@ test.describe('iOS Simulator Tests', () => {
 					}
 				});
 
+				test('should turn animations off and on without restarting the app', () => {
+					const pidBefore = simulatorAppPid(simulatorId, PLAYGROUND_PACKAGE);
+					expect(pidBefore, 'playground is not running').toBeDefined();
+
+					setAnimations(simulatorId, 'off');
+					setAnimations(simulatorId, 'on');
+
+					expect(simulatorAppPid(simulatorId, PLAYGROUND_PACKAGE), 'playground was restarted').toBe(pidBefore);
+				});
+
 				test('should report an error when the device does not exist', () => {
 					const message = webViewCommandError('no-such-device', ['list']);
 					expect(message).toContain('error finding device');
@@ -1311,6 +1321,11 @@ function verifyRawViewtreeDump(response: any): void {
 	// rawData should contain the tree structure directly from the agent
 	const rawData = data.rawData;
 	expect(Array.isArray(rawData.children)).toBe(true);
+}
+
+function setAnimations(simulatorId: string, state: 'on' | 'off'): void {
+	const response = mobilecli(['device', 'settings', 'apply', '--device', simulatorId, `--animations=${state}`]);
+	expect(response.status).toBe('ok');
 }
 
 async function openPlaygroundWebViewScreen(simulatorId: string): Promise<void> {
