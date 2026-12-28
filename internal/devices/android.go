@@ -2330,7 +2330,7 @@ func (d *AndroidDevice) SetOrientation(orientation string) error {
 	return setAndroidOrientation(orientation, d.runAdbCommand)
 }
 
-func setAndroidOrientation(orientation string, adb func(...string) ([]byte, error)) error {
+func setAndroidOrientation(orientation string, adb func(...string) ([]byte, error)) (err error) {
 	if orientation != devicekit.OrientationPortrait && orientation != devicekit.OrientationLandscape {
 		return fmt.Errorf("invalid orientation value '%s', must be 'portrait' or 'landscape'", orientation)
 	}
@@ -2340,24 +2340,103 @@ func setAndroidOrientation(orientation string, adb func(...string) ([]byte, erro
 	if err != nil {
 		return err
 	}
+	before, err := readRotationLock(adb, user)
+	if err != nil {
+		return err
+	}
 	angle := "0"
 	if orientation == devicekit.OrientationLandscape {
 		angle = "1"
 	}
-	if _, err := adb("shell", "settings", "--user", user, "put", "system", "accelerometer_rotation", "0"); err != nil {
-		return fmt.Errorf("failed to disable auto-rotation: %w", err)
+	// During a switch, even an explicit write for the outgoing user can
+	// change the incoming user's angle on Android 11.
+	checkUser := func() error {
+		current, err := rotationUser(adb)
+		if err != nil {
+			return err
+		}
+		if current != user {
+			return errors.New("Android user changed while setting the rotation lock")
+		}
+		return nil
 	}
-	// During a switch, even an explicit user_rotation write for the outgoing
-	// user can change the incoming user's angle on Android 11.
-	current, err := rotationUser(adb)
-	if err != nil {
-		return fmt.Errorf("recheck user after disabling auto-rotation: %w", err)
+	if err := checkUser(); err != nil {
+		return err
 	}
-	if current != user {
-		return fmt.Errorf("Android user changed after disabling auto-rotation for user %s; skipped angle change", user)
+	if before.auto != "0" {
+		if _, err := adb("shell", "settings", "--user", user, "put", "system", "accelerometer_rotation", "0"); err != nil {
+			return fmt.Errorf("failed to disable auto-rotation: %w", err)
+		}
+		if before.auto == "1" {
+			defer func() {
+				if err != nil {
+					err = errors.Join(err, restoreAutoRotation(adb, user, before.angle))
+				}
+			}()
+		}
+		disabled, err := readRotationLock(adb, user)
+		if err != nil {
+			return err
+		}
+		if disabled.auto != "0" || disabled.angle != before.angle {
+			return errors.New("unexpected Android rotation lock after disabling auto-rotation")
+		}
+		if err := checkUser(); err != nil {
+			return err
+		}
+	}
+	if before.angle == angle {
+		return nil
 	}
 	if _, err := adb("shell", "settings", "--user", user, "put", "system", "user_rotation", angle); err != nil {
-		return fmt.Errorf("failed to set orientation: %w", err)
+		return fmt.Errorf("write user_rotation: %w", err)
+	}
+	lock, err := readRotationLock(adb, user)
+	if err != nil {
+		return err
+	}
+	if lock.auto != "0" || lock.angle != angle {
+		return errors.New("Android did not apply the requested rotation lock")
+	}
+	return nil
+}
+
+type androidRotationLock struct {
+	auto, angle string
+}
+
+func readRotationLock(adb func(...string) ([]byte, error), user string) (androidRotationLock, error) {
+	settings := "settings --user " + user + " get system "
+	out, err := adb("shell", settings+"accelerometer_rotation; "+settings+"user_rotation")
+	if err != nil {
+		return androidRotationLock{}, fmt.Errorf("read Android rotation lock: %w", err)
+	}
+	values := strings.Fields(string(out))
+	// A fresh device may have no saved angle yet.
+	if len(values) != 2 || !slices.Contains([]string{"0", "1", "null"}, values[0]) || !slices.Contains([]string{"0", "1", "2", "3", "null"}, values[1]) {
+		return androidRotationLock{}, errors.New("invalid Android rotation settings")
+	}
+	return androidRotationLock{auto: values[0], angle: values[1]}, nil
+}
+
+func restoreAutoRotation(adb func(...string) ([]byte, error), user, angle string) error {
+	lock, err := readRotationLock(adb, user)
+	if err != nil {
+		return fmt.Errorf("cannot check whether to restore auto-rotation: %w", err)
+	}
+	// A new angle may be a manual change. Only undo our own switch.
+	if lock.auto != "0" || lock.angle != angle {
+		return nil
+	}
+	if _, err := adb("shell", "settings", "--user", user, "put", "system", "accelerometer_rotation", "1"); err != nil {
+		return fmt.Errorf("failed to restore auto-rotation: %w", err)
+	}
+	lock, err = readRotationLock(adb, user)
+	if err != nil {
+		return fmt.Errorf("verify restored auto-rotation: %w", err)
+	}
+	if lock.auto != "1" {
+		return errors.New("could not confirm that auto-rotation was restored")
 	}
 	return nil
 }

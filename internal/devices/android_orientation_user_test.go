@@ -7,27 +7,27 @@ import (
 	"testing"
 )
 
-func TestSetOrientationUsesOneAndroidUser(t *testing.T) {
+func TestRotationUser(t *testing.T) {
 	const unknown = "usage: am [subcommand] [options]\r\nError: unknown command 'get-current-user'\r\n"
 	const owner = "User state[attributes:{id=0, currentUser=true, accessibilityEnabled=false}\r\n"
 	const inactive = "User state[attributes:{id=0, currentUser=false, accessibilityEnabled=false}\r\n"
 	const secondary = "User state[attributes:{id=10, currentUser=true, accessibilityEnabled=false}\r\n"
 	for _, tc := range []struct {
-		name, orientation, current, accessibility, user, angle string
+		name, current, accessibility, user string
 	}{
-		{"owner", "portrait", "0\n", "", "0", "0"},
-		{"secondary", "landscape", "10\r\n", "", "10", "1"},
-		{"Android 6 owner", "portrait", unknown, owner, "0", "0"},
-		{"Android 6 secondary", "landscape", unknown, inactive + secondary, "10", "1"},
-		{"missing user", "portrait", "", "", "", ""},
-		{"invalid user", "portrait", "-1", "", "", ""},
-		{"no active user", "portrait", unknown, inactive, "", ""},
-		{"ambiguous user", "portrait", unknown, owner + secondary, "", ""},
-		{"invalid active user", "portrait", unknown, "User state[attributes:{id=2147483648, currentUser=true,", "", ""},
+		{"owner", "0\n", "", "0"},
+		{"secondary", "10\r\n", "", "10"},
+		{"Android 6 owner", unknown, owner, "0"},
+		{"Android 6 secondary", unknown, inactive + secondary, "10"},
+		{"missing user", "", "", ""},
+		{"invalid user", "-1", "", ""},
+		{"no active user", unknown, inactive, ""},
+		{"ambiguous user", unknown, owner + secondary, ""},
+		{"invalid active user", unknown, "User state[attributes:{id=2147483648, currentUser=true,", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var got []string
-			err := setAndroidOrientation(tc.orientation, func(args ...string) ([]byte, error) {
+			user, err := rotationUser(func(args ...string) ([]byte, error) {
 				cmd := strings.Join(args, " ")
 				got = append(got, cmd)
 				switch cmd {
@@ -42,53 +42,112 @@ func TestSetOrientationUsesOneAndroidUser(t *testing.T) {
 			if tc.accessibility != "" {
 				want = append(want, "shell dumpsys accessibility")
 			}
-			if tc.user != "" {
-				put := "shell settings --user " + tc.user + " put system "
-				want = append(want, put+"accelerometer_rotation 0", "shell am get-current-user")
-				if tc.accessibility != "" {
-					want = append(want, "shell dumpsys accessibility")
+			if user != tc.user || (err == nil) != (tc.user != "") || !slices.Equal(got, want) {
+				t.Fatalf("got user %q, calls %q, error %v; want user %q, calls %q", user, got, err, tc.user, want)
+			}
+		})
+	}
+}
+
+func TestSetOrientationForCurrentUser(t *testing.T) {
+	for _, tc := range []struct {
+		name, user, request, initial, fault, final, writes, wantErr string
+	}{
+		{"owner", "0", "portrait", "1 1", "", "0 0", "off angle0", ""},
+		{"secondary", "10", "landscape", "0 0", "", "0 1", "angle1", ""},
+		{"at target", "10", "portrait", "0 0", "", "0 0", "", ""},
+		{"angle already set", "10", "landscape", "1 1", "", "0 1", "off", ""},
+		{"ignored switch", "10", "landscape", "1 0", "ignoreOff", "1 0", "off", "unexpected"},
+		{"ignored angle", "10", "landscape", "1 0", "ignoreAngle", "1 0", "off angle1 on", "not apply"},
+		{"user lookup failed", "", "portrait", "1 0", "", "1 0", "", "unavailable"},
+		{"switch before write", "10", "landscape", "1 0", "early", "1 0", "", "user changed"},
+		{"switch while locking", "10", "landscape", "1 0", "switch", "1 0", "off on", "user changed"},
+		{"unknown user", "10", "landscape", "1 0", "unknown", "1 0", "off on", "unavailable"},
+		{"missing angle", "10", "landscape", "1 null", "deny", "1 null", "off angle1 on", "denied"},
+		{"already locked", "10", "landscape", "0 0", "deny", "0 0", "angle1", "denied"},
+		{"newer angle", "10", "landscape", "1 0", "manual", "0 2", "off angle1", "denied"},
+		{"restore failed", "10", "landscape", "1 0", "restore", "0 0", "off angle1 on", "restore"},
+		{"rollback read failed", "10", "landscape", "1 0", "lost", "0 0", "off angle1", "restore"},
+		{"restore ignored", "10", "landscape", "1 0", "ignored", "0 0", "off angle1 on", "restore"},
+		{"malformed read", "10", "landscape", "1", "", "1", "", "rotation"},
+		{"read failed", "10", "landscape", "1 0", "read", "1 0", "", "unavailable"},
+		{"disable failed", "10", "landscape", "1 0", "off", "1 0", "off", "unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			user, state := tc.user, tc.initial
+			denied := errors.New("angle denied")
+			var writes []string
+			settings := "settings --user " + tc.user + " "
+			put := "shell " + settings + "put system "
+			err := setAndroidOrientation(tc.request, func(args ...string) ([]byte, error) {
+				cmd := strings.Join(args, " ")
+				switch cmd {
+				case "shell am get-current-user":
+					if user == "" {
+						return nil, errors.New("unavailable")
+					}
+					return []byte(user), nil
+				case "shell " + settings + "get system accelerometer_rotation; " + settings + "get system user_rotation":
+					switch tc.fault {
+					case "early":
+						user = "0"
+					case "lost":
+						if len(writes) >= 2 {
+							return nil, errors.New("read unavailable")
+						}
+					case "read":
+						return nil, errors.New("unavailable")
+					}
+					return []byte(strings.ReplaceAll(state, " ", "\r\n")), nil
+				case put + "accelerometer_rotation 0":
+					writes = append(writes, "off")
+					switch tc.fault {
+					case "switch":
+						user = "0"
+					case "unknown":
+						user = ""
+					case "ignoreOff":
+						return nil, nil
+					case "off":
+						return nil, errors.New("unavailable")
+					}
+					state = "0" + state[1:]
+				case put + "accelerometer_rotation 1":
+					writes = append(writes, "on")
+					switch tc.fault {
+					case "restore":
+						return nil, errors.New("write failed")
+					case "ignored":
+						return nil, nil
+					}
+					state = "1" + state[1:]
+				case put + "user_rotation 0", put + "user_rotation 1":
+					angle := args[len(args)-1]
+					writes = append(writes, "angle"+angle)
+					switch tc.fault {
+					case "ignoreAngle":
+						return nil, nil
+					case "manual":
+						state = "0 2"
+						return nil, denied
+					case "deny", "restore", "ignored", "lost":
+						return nil, denied
+					}
+					state = state[:2] + angle
+				default:
+					t.Fatalf("unexpected command %q", cmd)
 				}
-				want = append(want, put+"user_rotation "+tc.angle)
+				return nil, nil
+			})
+			if (err == nil) != (tc.wantErr == "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("error %v, want %q", err, tc.wantErr)
 			}
-			if (err == nil) != (tc.user != "") || !slices.Equal(got, want) {
-				t.Fatalf("got %q, error %v; want %q", got, err, want)
+			if tc.wantErr == "restore" && !errors.Is(err, denied) {
+				t.Errorf("lost original error: %v", err)
+			}
+			if state != tc.final || strings.Join(writes, " ") != tc.writes {
+				t.Errorf("got state %q, writes %v; want %q, %q", state, writes, tc.final, tc.writes)
 			}
 		})
-	}
-}
-
-func TestSetOrientationStopsOnADBError(t *testing.T) {
-	for fail := 1; fail <= 4; fail++ {
-		var calls int
-		denied := errors.New("denied")
-		err := setAndroidOrientation("portrait", func(args ...string) ([]byte, error) {
-			calls++
-			if calls == fail {
-				return nil, denied
-			}
-			return []byte("10"), nil
-		})
-		if !errors.Is(err, denied) || calls != fail {
-			t.Fatalf("failure on call %d: got %d calls and error %v", fail, calls, err)
-		}
-	}
-}
-
-func TestSetOrientationStopsWhenUserChanges(t *testing.T) {
-	user := "10"
-	err := setAndroidOrientation("landscape", func(args ...string) ([]byte, error) {
-		switch strings.Join(args, " ") {
-		case "shell am get-current-user":
-			return []byte(user), nil
-		case "shell settings --user 10 put system accelerometer_rotation 0":
-			user = "0"
-			return nil, nil
-		default:
-			t.Fatalf("unexpected command after user switch: %v", args)
-			return nil, nil
-		}
-	})
-	if err == nil || !strings.Contains(err.Error(), "user changed") {
-		t.Fatalf("expected user switch error, got %v", err)
 	}
 }
