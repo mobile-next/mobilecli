@@ -52,13 +52,16 @@ the child of an `Offstage`, a list row kept alive after it scrolled away.
 
 ## Is it working?
 
-Run with `-v`:
+The dump runs in the daemon, which logs how it went only if it was started with
+`-v`. Stop the running one, so that the next command starts it that way. This also
+ends any recording or log stream in progress:
 
 ```sh
+mobilecli daemon stop
 mobilecli dump ui -v
 ```
 
-Look for one of these lines:
+Look for one of these lines in the daemon's log, `~/.mobilecli/daemon.log`:
 
 ```
 flutter: render-tree dump produced 42 elements in 1.2s     # VM service path used
@@ -67,7 +70,7 @@ flutter: no Dart VM service URI found for ... (release build, ...)  # sim: relea
 flutter: render-tree dump failed, falling back: ...        # VM path broke, a11y dump used
 ```
 
-Without `-v`, the tell is in the output: the accessibility dump reports generic
+Without the log, the tell is in the output: the accessibility dump reports generic
 types (`android.view.View`, `Other`) and no `CustomPaint` or `Text` types.
 
 ## Demo app

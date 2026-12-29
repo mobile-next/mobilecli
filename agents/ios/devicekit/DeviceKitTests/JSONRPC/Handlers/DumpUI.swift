@@ -60,7 +60,7 @@ struct DumpUIMethodHandler: RPCMethodHandler {
         let request = try decodeParams(DumpUIRequest.self, from: params)
 
         let format = DumpUIFormat(from: request.format)
-        logger.info("dump_ui requested with format: \(format.rawValue)")
+        logger.info("device.dump.ui requested with format: \(format.rawValue)")
 
         do {
             let foregroundApp = await RunningApp.foregroundAppAfterAnimations(

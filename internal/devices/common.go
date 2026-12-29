@@ -294,8 +294,9 @@ type LocationSettable interface {
 	ClearLocation() error
 }
 
-// AnimationConfigurable is implemented by devices that can toggle system
-// animations. Devices that don't implement it are treated as a no-op by callers.
+// AnimationConfigurable is implemented by devices that can toggle animations: of
+// the whole system on Android, of the app in front on an iOS simulator. Devices
+// that don't implement it are treated as a no-op by callers.
 type AnimationConfigurable interface {
 	SetAnimationsEnabled(enabled bool) error
 }
@@ -389,15 +390,17 @@ type AppLinksApprovable interface {
 // NetworkInterceptorProvider is implemented by devices that can attach a network
 // interceptor to the debuggable foreground app. Resolving the interceptor
 // injects/locates the in-app agent, so it can fail when no debuggable app is in
-// front; callers resolve it once per operation.
+// front; callers resolve it once per operation. A non-empty bundleID requires
+// that app to be the one in front; empty accepts any app.
 type NetworkInterceptorProvider interface {
-	NetworkInterceptor() (NetworkInterceptable, error)
+	NetworkInterceptor(bundleID string) (NetworkInterceptable, error)
 }
 
 // NetworkInterceptable observes and intercepts the HTTP traffic of the app the
 // agent is attached to. It is a thin relay over the in-app agent's network.*
 // RPC methods; see docs/network-interception.md for the contract. Everything is
-// fail-open: a paused request the host never answers continues unchanged.
+// fail-open: a paused request the host never answers continues unchanged, unless
+// NetworkFetch was used on it, and then it fails, because it may have been sent already.
 type NetworkInterceptable interface {
 	// NetworkEnable turns on interception for the given routes. A request is
 	// paused only when it matches a route, so unmatched traffic is untouched.
@@ -411,7 +414,11 @@ type NetworkInterceptable interface {
 	NetworkContinue(params map[string]any) error
 	NetworkFulfill(params map[string]any) error
 	NetworkAbort(params map[string]any) error
-	// NetworkDisable turns interception off; any still-paused request continues.
+	// NetworkFetch sends one paused request and leaves it paused. It returns at once;
+	// the response comes as a "fetched" event.
+	NetworkFetch(params map[string]any) error
+	// NetworkDisable turns interception off; any still-paused request continues, or
+	// fails when it was fetched.
 	NetworkDisable() error
 }
 

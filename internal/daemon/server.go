@@ -81,27 +81,36 @@ func Run(ctx context.Context, opts Options) error {
 		_ = conn.Close()
 		return fmt.Errorf("daemon already running on %s", opts.Paths.Socket)
 	}
+	// a client that can connect reads the pid file, so write it before Listen.
+	// it also has to come before the socket is removed: if Listen then fails
+	// because another daemon bound first, that daemon's ownPidFile call below
+	// runs after this write and corrects the file.
+	pid := pidInfo{PID: os.Getpid(), Version: opts.Version, StartedAt: time.Now()}
+	if err := writePidFile(opts.Paths.Pid, pid); err != nil {
+		return fmt.Errorf("write pid file: %w", err)
+	}
 	// a leftover socket file from a crashed daemon would make Listen fail
 	_ = os.Remove(opts.Paths.Socket)
 
 	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "unix", opts.Paths.Socket)
 	if err != nil {
+		// from here on a failed start leaves the pid file: it may belong to the
+		// daemon that won the socket, and the next client cleans up a stale one
 		return fmt.Errorf("listen on %s: %w", opts.Paths.Socket, err)
 	}
 	if err := os.Chmod(opts.Paths.Socket, 0o600); err != nil {
 		_ = ln.Close()
 		return fmt.Errorf("restrict %s: %w", opts.Paths.Socket, err)
 	}
-
-	handlers, cancelHandlers := context.WithCancel(context.Background())
-	defer cancelHandlers()
-	s := &server{opts: opts, startedAt: time.Now(), shutdown: make(chan struct{}), handlers: handlers, cancelHandlers: cancelHandlers}
-	s.touch()
-
-	if err := writePidFile(opts.Paths.Pid, pidInfo{PID: os.Getpid(), Version: opts.Version, StartedAt: s.startedAt}); err != nil {
+	if err := ownPidFile(opts.Paths.Pid, pid); err != nil {
 		_ = ln.Close()
 		return fmt.Errorf("write pid file: %w", err)
 	}
+
+	handlers, cancelHandlers := context.WithCancel(context.Background())
+	defer cancelHandlers()
+	s := &server{opts: opts, startedAt: pid.StartedAt, shutdown: make(chan struct{}), handlers: handlers, cancelHandlers: cancelHandlers}
+	s.touch()
 
 	accepting := make(chan struct{})
 	go func() {
