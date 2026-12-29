@@ -126,7 +126,7 @@ message (`mobilecli network abort: timedout`).
 | `requestId` | Use this as `--id`. Unique while the app process lives. |
 | `method`, `url`, `headers` | The request as the app built it. |
 | `body` | The request body, **base64-encoded**, or `null` when there is none. |
-| `bodyTruncated` | Present and `true` when the body is larger than 256 KiB. Only the event is cut short; the app still sends the full body. |
+| `bodyTruncated` | Present and `true` when the body is larger than 256 KiB, or on iOS a stream of unknown length. `body` then has only its start, or is `null`. Only the event is cut short; the app still sends the full body. |
 | `stack` | Which hook caught the request: `okhttp` on Android, `urlsession` on iOS. |
 
 ## Scripting it
@@ -317,6 +317,8 @@ Known limits on iOS:
   cookie store, or handles authentication or certificate pinning in delegate
   callbacks, those do not apply to the re-sent request.
 - Only `http` and `https` URLs are considered.
+- Invalidating a `URLSession` (`invalidateAndCancel()`) does not cancel its intercepted
+  requests. Cancelling a request does.
 
 ### Devices
 
