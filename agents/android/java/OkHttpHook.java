@@ -329,22 +329,24 @@ final class OkHttpHook {
 		if (body != call(request, "body") || params.has("method")) {
 			call(builder, "method", method, body);
 		}
+		if (body == null) {
+			// the server would wait for a body that these announce
+			call(builder, "removeHeader", "Content-Length");
+			call(builder, "removeHeader", "Transfer-Encoding");
+		}
 		return call(builder, "build");
 	}
 
 	private static Object overrideBody(Object request, JSONObject params, String method) throws Throwable {
 		Object body = call(request, "body");
 		byte[] bytes = params.has("body") ? Base64.decode(params.getString("body"), Base64.DEFAULT) : null;
-		boolean isEmpty = bytes == null || bytes.length == 0;
-		if (params.has("method") && isEmpty) {
-			// OkHttp refuses the first two with a body, such as the one of a POST that
-			// became a GET, and the others without one
-			if (Arrays.asList("GET", "HEAD").contains(method)) {
-				return null;
-			}
-			if (body == null && bytes == null && Arrays.asList("POST", "PUT", "PATCH", "PROPPATCH", "REPORT").contains(method)) {
-				bytes = new byte[0];
-			}
+		if (Network.becomesBodyless(params)) {
+			return null;
+		}
+		// and it refuses these without one
+		if (body == null && bytes == null && params.has("method")
+			&& Arrays.asList("POST", "PUT", "PATCH", "PROPPATCH", "REPORT").contains(method)) {
+			bytes = new byte[0];
 		}
 		boolean isNewType = body != null && hasContentType(params.optJSONObject("headers"));
 		if (bytes == null && !isNewType) {

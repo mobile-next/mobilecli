@@ -306,6 +306,9 @@ static void testBodyThatCannotBeReadIsMarked(void) {
         NSDictionary *event = nextEvent();
         NSCAssert([event[@"bodyTruncated"] isEqual:@YES] && event[@"body"] == NSNull.null, @"%@", event);
         app.requestId = event[@"requestId"];
+        // it can only be sent once, which does not matter without it
+        event = fetched(app, @"a", @{@"method": @"GET"});
+        NSCAssert([event[@"status"] isEqual:@200], @"%@", event);
         answer(app, @"network.abort", @{});
         waitForApp(app);
     }

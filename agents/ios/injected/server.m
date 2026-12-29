@@ -22,6 +22,11 @@ static BOOL send_all(int fd, NSData *data) {
 // maxNetworkAnswerBytes.
 static const NSInteger kMaxContentLength = 6 << 20;
 
+// At most this many calls at once. The daemon makes a few, and one of them polls.
+static const long kMaxConnections = 32;
+// A client that sends nothing for this long is gone.
+static const time_t kReceiveTimeout = 30;
+
 static int activePort = 0;
 
 @implementation MobileServer {
@@ -88,17 +93,22 @@ static int activePort = 0;
 }
 
 - (void)run {
+    dispatch_semaphore_t slots = dispatch_semaphore_create(kMaxConnections);
     while (1) {
         int clientFd = accept(_serverFd, NULL, NULL);
         if (clientFd < 0) {
             usleep(100000); // a failed listening socket must not spin a core in the app
             continue;
         }
+        struct timeval timeout = {.tv_sec = kReceiveTimeout};
+        setsockopt(clientFd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+        dispatch_semaphore_wait(slots, DISPATCH_TIME_FOREVER);
         // not on a global queue: the app may block all of its threads
         [NSThread detachNewThreadWithBlock:^{
             @autoreleasepool {
                 [self handleConnection:clientFd];
             }
+            dispatch_semaphore_signal(slots);
         }];
     }
 }

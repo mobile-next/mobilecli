@@ -321,6 +321,20 @@ public final class NetworkTest {
 		equal("real", app.body());
 		equal(1, timesServed("PUT /type text/html bye"));
 
+		// nor the length of the body it had, or the server would wait for it
+		Call withLength = CLIENT.newCall(new Request.Builder().url(base + "/length").header("Content-Length", "5").post(text("hello")).build());
+		CompletableFuture<String> answered = new CompletableFuture<>();
+		withLength.enqueue(new Callback() {
+			@Override public void onFailure(Call failed, IOException e) {
+				answered.completeExceptionally(e);
+			}
+			@Override public void onResponse(Call succeeded, Response response) throws IOException {
+				answered.complete(response.body().string());
+			}
+		});
+		Network.continueRequest(new JSONObject().put("requestId", nextEvent().getString("requestId")).put("method", "GET"));
+		equal("real", answered.get(10, TimeUnit.SECONDS));
+
 		// and a POST has one, also when the request had none
 		app = new AppRequest("/type/get", null);
 		Network.continueRequest(app.params().put("method", "POST"));
@@ -460,6 +474,7 @@ public final class NetworkTest {
 		refuses("request body can only be sent once: " + app.id, () -> app.startFetch("a", new JSONObject()));
 		equal(200, app.fetch("b", new JSONObject().put("body", "Ynll")).getInt("status"));
 		equal(1, timesServed("POST /once bye"));
+		equal(200, app.fetch("c", new JSONObject().put("method", "GET")).optInt("status"));
 		Network.continueRequest(app.params());
 		equal("real", app.body());
 		equal(1, timesServed("POST /once once"));

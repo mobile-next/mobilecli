@@ -294,6 +294,12 @@ static NSURLSession *interceptClone(NSURLSession *session) {
 }
 @end
 
+// URLSession refuses to send a GET or HEAD with a body, such as that of the POST it was before.
+static BOOL becomesBodyless(NSDictionary *params) {
+    return [params[@"method"] isKindOfClass:[NSString class]] && ![params[@"body"] length] &&
+        [@[@"GET", @"HEAD"] containsObject:[params[@"method"] uppercaseString]];
+}
+
 @implementation MobileNetwork
 + (void)initialize {
     if (self != [MobileNetwork class]) {
@@ -582,7 +588,7 @@ static NSURLSession *interceptClone(NSURLSession *session) {
             dropEventsLocked(requestId, NO);
         } else if (pause.fetch) {
             problem = @"a fetch is already running for request";
-        } else if (!pause.isRepeatable && !params[@"body"]) {
+        } else if (!pause.isRepeatable && !params[@"body"] && !becomesBodyless(params)) {
             problem = @"request body can only be sent once";
         } else {
             pause.fetch = [MobileFetch new];
@@ -630,9 +636,7 @@ static NSMutableURLRequest *applyOverrides(NSURLRequest *source, NSDictionary *p
         // server would wait for the rest
         [request setValue:nil forHTTPHeaderField:@"Content-Length"];
     }
-    // URLSession refuses to send these with a body, such as the one of a POST that became a GET
-    BOOL isWithoutBody = [@[@"GET", @"HEAD"] containsObject:request.HTTPMethod.uppercaseString];
-    if (isWithoutBody && params[@"method"] && ![params[@"body"] length]) {
+    if (becomesBodyless(params)) {
         request.HTTPBodyStream = nil;
         request.HTTPBody = nil;
         [request setValue:nil forHTTPHeaderField:@"Content-Length"];
