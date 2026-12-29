@@ -192,15 +192,8 @@ static NSDictionary *nextEvent(void) {
     return events[0];
 }
 
-static AppRequest *pauseRequest(NSString *path, NSString *body) {
+static AppRequest *startRequest(NSURLRequest *request) {
     AppRequest *app = [AppRequest new];
-    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:
-        [NSURL URLWithString:[NSString stringWithFormat:@"http://127.0.0.1:%d%@", serverPort, path]]];
-    request.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
-    if (body) {
-        request.HTTPMethod = @"POST";
-        request.HTTPBody = [body dataUsingEncoding:NSUTF8StringEncoding];
-    }
     app.task = [NSURLSession.sharedSession dataTaskWithRequest:request
         completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
             app.status = [(NSHTTPURLResponse *)response statusCode];
@@ -209,6 +202,22 @@ static AppRequest *pauseRequest(NSString *path, NSString *body) {
             app.isDone = YES;
         }];
     [app.task resume];
+    return app;
+}
+
+static NSMutableURLRequest *requestTo(NSString *path, NSString *body) {
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:
+        [NSURL URLWithString:[NSString stringWithFormat:@"http://127.0.0.1:%d%@", serverPort, path]]];
+    request.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+    if (body) {
+        request.HTTPMethod = @"POST";
+        request.HTTPBody = [body dataUsingEncoding:NSUTF8StringEncoding];
+    }
+    return request;
+}
+
+static AppRequest *pauseRequest(NSString *path, NSString *body) {
+    AppRequest *app = startRequest(requestTo(path, body));
     app.requestId = nextEvent()[@"requestId"];
     return app;
 }
@@ -273,6 +282,52 @@ static void testFetchReturnsTheResponseAndKeepsTheRequestPaused(void) {
     NSCAssert(app.status == 201 && [app.body isEqual:@"mock"], @"%ld %@", (long)app.status, app.body);
     NSCAssert(timesServed(@"POST /post hello") == 1, @"sent once: %@", served);
     NSCAssert(timesServed(@"PUT /other bye") == 1, @"sent once: %@", served);
+}
+
+// a GET has no body, also when the request had one or the new one is empty
+static void testPostBecomesGet(void) {
+    AppRequest *app = pauseRequest(@"/get", @"hello");
+    NSDictionary *event = fetched(app, @"a", @{@"method": @"GET"});
+    NSCAssert([event[@"status"] isEqual:@200], @"%@", event);
+    event = fetched(app, @"b", @{@"method": @"GET", @"body": @""});
+    NSCAssert([event[@"status"] isEqual:@200], @"%@", event);
+    answer(app, @"network.continue", @{@"method": @"GET"});
+    waitForApp(app);
+    NSCAssert(app.status == 200 && timesServed(@"GET /get") == 3, @"%@ %@", app.error, served);
+}
+
+static void testBodyThatCannotBeReadIsMarked(void) {
+    for (NSNumber *size in @[@10, @(kMaxEventBody + 1)]) {
+        NSMutableURLRequest *request = requestTo(@"/stream", @"");
+        NSData *body = [[@"" stringByPaddingToLength:size.unsignedIntegerValue withString:@"a" startingAtIndex:0]
+            dataUsingEncoding:NSUTF8StringEncoding];
+        request.HTTPBodyStream = [NSInputStream inputStreamWithData:body];
+        AppRequest *app = startRequest(request);
+        NSDictionary *event = nextEvent();
+        NSCAssert([event[@"bodyTruncated"] isEqual:@YES] && event[@"body"] == NSNull.null, @"%@", event);
+        app.requestId = event[@"requestId"];
+        answer(app, @"network.abort", @{});
+        waitForApp(app);
+    }
+}
+
+// The global queues have 64 threads for the whole app, and the server of the agent takes the answers.
+static void testManyRequestsLeaveTheAppItsThreads(void) {
+    NSMutableArray<AppRequest *> *apps = [NSMutableArray array];
+    for (int i = 0; i < 200; i++) {
+        [apps addObject:pauseRequest(@"/many", nil)];
+    }
+    dispatch_semaphore_t ran = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ dispatch_semaphore_signal(ran); });
+    long isLate = dispatch_semaphore_wait(ran, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+    NSCAssert(!isLate, @"the waiting requests block the queues of the app");
+    for (AppRequest *app in apps) {
+        answer(app, @"network.fulfill", @{@"status": @200, @"body": @"bW9jaw=="});
+    }
+    for (AppRequest *app in apps) {
+        waitForApp(app);
+        NSCAssert([app.body isEqual:@"mock"], @"%@ %@", app.body, app.error);
+    }
 }
 
 static void testFetchFollowsRedirectsAndDecompresses(void) {
@@ -435,6 +490,9 @@ int main(void) {
         startServer();
         perform(@"network.enable", @{@"routes": @[]});
         testFetchReturnsTheResponseAndKeepsTheRequestPaused();
+        testPostBecomesGet();
+        testBodyThatCannotBeReadIsMarked();
+        testManyRequestsLeaveTheAppItsThreads();
         testFetchFollowsRedirectsAndDecompresses();
         testFailedFetchCanBeAnswered();
         testFetchLimits();

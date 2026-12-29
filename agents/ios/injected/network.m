@@ -354,7 +354,8 @@ static NSURLSession *interceptClone(NSURLSession *session) {
                          base64EncodedStringWithOptions:0] : [NSNull null],
         @"stack": @"urlsession",
     } mutableCopy];
-    if (body.length > kMaxEventBody) {
+    // a stream that is still there is too long, or its length is not known
+    if (body.length > kMaxEventBody || (!body && request.HTTPBodyStream)) {
         event[@"bodyTruncated"] = @YES;
     }
     MobilePause *pause = [MobilePause new];
@@ -629,6 +630,13 @@ static NSMutableURLRequest *applyOverrides(NSURLRequest *source, NSDictionary *p
         // server would wait for the rest
         [request setValue:nil forHTTPHeaderField:@"Content-Length"];
     }
+    // URLSession refuses to send these with a body, such as the one of a POST that became a GET
+    BOOL isWithoutBody = [@[@"GET", @"HEAD"] containsObject:request.HTTPMethod.uppercaseString];
+    if (isWithoutBody && params[@"method"] && ![params[@"body"] length]) {
+        request.HTTPBodyStream = nil;
+        request.HTTPBody = nil;
+        [request setValue:nil forHTTPHeaderField:@"Content-Length"];
+    }
     return request;
 }
 
@@ -815,15 +823,20 @@ static NSURLRequest *materializeSmallBody(NSURLRequest *request) {
         return;
     }
     _requestId = pause.requestId;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSDictionary *verdict;
-        do {
-            verdict = [MobileNetwork waitFor:pause];
-            [self onClientThread:^{
-                [self applyVerdict:verdict];
-            }];
-        } while (verdict[@"fetch"]);
-    });
+    // A thread of its own, because this blocks. The global queues have 64 threads for the
+    // whole app, and with that many requests waiting nothing else in it would run, not
+    // even the server that takes the answers.
+    [NSThread detachNewThreadWithBlock:^{
+        @autoreleasepool {
+            NSDictionary *verdict;
+            do {
+                verdict = [MobileNetwork waitFor:pause];
+                [self onClientThread:^{
+                    [self applyVerdict:verdict];
+                }];
+            } while (verdict[@"fetch"]);
+        }
+    }];
 }
 
 - (void)applyVerdict:(NSDictionary *)verdict {

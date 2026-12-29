@@ -94,9 +94,12 @@ static int activePort = 0;
             usleep(100000); // a failed listening socket must not spin a core in the app
             continue;
         }
-        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-            [self handleConnection:clientFd];
-        });
+        // not on a global queue: the app may block all of its threads
+        [NSThread detachNewThreadWithBlock:^{
+            @autoreleasepool {
+                [self handleConnection:clientFd];
+            }
+        }];
     }
 }
 

@@ -724,6 +724,19 @@ for (const platform of ['android', 'ios'] as const) {
 				});
 			});
 
+			test('a POST can become a GET, in fetch and continue', async () => {
+				await withSession(buttons.post, async (id, session) => {
+					await tapForRequest(id, buttons.post, session);
+					const event = await session.nextRequest();
+					const get = {url: new URL('/todos/1', event.url).href, method: 'GET'};
+					const fetched = await session.fetch(event, 'a', get);
+					expect(fetched.error).toBeUndefined();
+					expect(JSON.parse(bodyOf(fetched).toString())).toMatchObject({id: 1});
+					await session.answer(event, 'continue', get);
+					await expectResultToContain(id, 'delectus aut autem');
+				});
+			});
+
 			test('a request can be answered after its fetch failed, with the largest body', async () => {
 				await withSession(buttons.get, async (id, session) => {
 					await tapForRequest(id, buttons.get, session);
