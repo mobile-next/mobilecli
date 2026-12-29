@@ -1,5 +1,6 @@
 #import "dispatcher.h"
 #import "bridge.h"
+#import "network.h"
 
 static const int kRPCParseError     = -32700;
 static const int kRPCMethodNotFound = -32601;
@@ -8,7 +9,8 @@ static const int kRPCServerError    = -32000;
 
 static NSData *rpc_result(id reqId, id value) {
     NSDictionary *resp = @{@"jsonrpc": @"2.0", @"id": reqId ?: [NSNull null], @"result": value};
-    return [NSJSONSerialization dataWithJSONObject:resp options:0 error:nil];
+    // an escaped slash is two bytes, which can double the size of a base64 body
+    return [NSJSONSerialization dataWithJSONObject:resp options:NSJSONWritingWithoutEscapingSlashes error:nil];
 }
 
 static NSData *rpc_error(id reqId, int code, NSString *message) {
@@ -39,6 +41,13 @@ NSData *dispatch_rpc(NSData *body) {
     id reqId         = req[@"id"] ?: [NSNull null];
     NSString *method = req[@"method"];
     NSDictionary *params = req[@"params"];
+
+    if ([method hasPrefix:@"network."]) {
+        NSError *networkError = nil;
+        NSDictionary *value = [MobileNetwork perform:method params:params error:&networkError];
+        if (networkError) return rpc_error(reqId, (int)networkError.code, networkError.localizedDescription);
+        return rpc_result(reqId, value);
+    }
 
     if ([method isEqualToString:@"device.io.keyboard.hide"]) {
         [IosBridge dismissKeyboard];

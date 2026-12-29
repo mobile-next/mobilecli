@@ -64,3 +64,23 @@ func TestReadUiAutomatorXMLRetriesNullRootNode(t *testing.T) {
 		t.Errorf("expected 2 dump calls, got %d", *calls)
 	}
 }
+
+// adb exec-out can join the command's status line directly to the closing tag.
+func TestReadUiAutomatorXMLStripsDumpStatus(t *testing.T) {
+	for _, suffix := range []string{"UI hierchary dumped to: /dev/tty\n", "\r\nUI hierarchy dumped to: /dev/tty\r\n"} {
+		runDump, calls := dumpOutputsInOrder("notice\n" + validUiAutomatorDump + suffix)
+		got, err := readUiAutomatorXML(runDump, noRetryDelay)
+		if err != nil || got != validUiAutomatorDump || *calls != 1 {
+			t.Errorf("suffix %q: got %q, %v after %d calls", suffix, got, err, *calls)
+		}
+	}
+}
+
+func TestReadUiAutomatorXMLKeepsStatusTextInsideNode(t *testing.T) {
+	const dump = `<?xml version="1.0"?><hierarchy><node text="UI hierchary dumped to: /dev/tty" /></hierarchy>`
+	runDump, _ := dumpOutputsInOrder(dump)
+	got, err := readUiAutomatorXML(runDump, noRetryDelay)
+	if err != nil || got != dump {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}

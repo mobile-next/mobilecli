@@ -41,6 +41,9 @@ func rpcTimeout(method string, params json.RawMessage) time.Duration {
 	case "device.io.picker.set":
 		// the agent steps a long wheel row by row
 		return 90 * time.Second
+	case "device.network.enable":
+		// attaching to the app may inject the in-app agent first
+		return 90 * time.Second
 	case "device.webview.waitForLoadState":
 		return daemon.DefaultCallTimeout + loadStateTimeout(params)
 	}

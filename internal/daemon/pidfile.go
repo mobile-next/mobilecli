@@ -20,6 +20,15 @@ func writePidFile(path string, info pidInfo) error {
 	return os.WriteFile(path, data, 0o600)
 }
 
+// ownPidFile rewrites the pid file only if it no longer names info's process,
+// which happens when another daemon started at the same moment.
+func ownPidFile(path string, info pidInfo) error {
+	if current, err := readPidFile(path); err == nil && current.PID == info.PID {
+		return nil
+	}
+	return writePidFile(path, info)
+}
+
 func readPidFile(path string) (pidInfo, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
