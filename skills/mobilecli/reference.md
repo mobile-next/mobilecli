@@ -135,7 +135,8 @@ All commands support the global `--device <id>` flag to specify the target devic
   ```
 * **Hardware Buttons**:
   ```bash
-  # All platforms: HOME, POWER (alias LOCK), VOLUME_UP, VOLUME_DOWN, ENTER
+  # All platforms: HOME, POWER (alias LOCK), ENTER
+  # All except iOS simulators: VOLUME_UP, VOLUME_DOWN
   # Android only: BACK, BACKSPACE, APP_SWITCH,
   #               DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT, DPAD_CENTER
   mobilecli io button --device <device-id> HOME
@@ -173,7 +174,7 @@ All commands support the global `--device <id>` flag to specify the target devic
   # Raw XML/JSON source from agent
   mobilecli dump ui --device <device-id> --format raw
 
-  # Include elements normally left out, such as the on-screen keyboard and status bar (Android)
+  # Include elements normally left out, such as the status bar and, on Android, the on-screen keyboard
   mobilecli dump ui --device <device-id> --full
   ```
 * **List Webviews**:

@@ -126,6 +126,8 @@ func writeIOSAgentDylib() (string, error) {
 	return f.Name(), nil
 }
 
+var simulatorListeningPort = regexp.MustCompile(`TCP 127\.0\.0\.1:(\d+) \(LISTEN\)`)
+
 // portFromLLDB matches the result of mobilecli_get_port(), as in: (int) $2 = 27042
 var portFromLLDB = regexp.MustCompile(`\(int\) \$\d+ = (\d+)`)
 
@@ -140,9 +142,61 @@ var psLineRegex = regexp.MustCompile(`^\S+\s+(\d+)(?:\s+\S+){8}\s+(.+)$`)
 
 const lldbTimeout = 30 * time.Second
 
-// injectIOSAgent attaches lldb to the given PID, loads the dylib, reads the
-// bound port via mobilecli_get_port(), then detaches. Returns the port.
+// findRunningSimulatorAgent finds the agent socket owned by this app process.
+// The daemon's in-memory port cache is lost when it restarts, while the dylib
+// stays loaded until the app exits. Loading another copy into that process
+// would run its constructor and URLSession swizzles a second time.
+func findRunningSimulatorAgent(pid int) (int, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "lsof", "-nP", "-a", "-p", strconv.Itoa(pid), "-iTCP").Output()
+	if err != nil {
+		return 0, false
+	}
+	for _, port := range parseSimulatorListeningPorts(string(out)) {
+		if _, err := agentRequestWithTimeout(port, "device.webview.list", nil, time.Second); err == nil {
+			return port, true
+		}
+	}
+	return 0, false
+}
+
+func parseSimulatorListeningPorts(output string) []int {
+	var ports []int
+	for _, line := range strings.Split(output, "\n") {
+		match := simulatorListeningPort.FindStringSubmatch(line)
+		if match == nil {
+			continue
+		}
+		if port, err := strconv.Atoi(match[1]); err == nil {
+			ports = append(ports, port)
+		}
+	}
+	return ports
+}
+
+// injectIOSAgent loads the dylib into the app and returns the port its server bound.
+// simhelper does it in milliseconds; lldb takes seconds, and is only for apps that
+// simhelper cannot control, such as x86_64 ones.
 func injectIOSAgent(pid int, dylibPath string) (int, error) {
+	out, err := runSimHelper("load-agent", strconv.Itoa(pid), dylibPath)
+	if shouldFallBackToLLDB(err) {
+		utils.Verbose("using lldb: %v", err)
+		return injectIOSAgentWithLLDB(pid, dylibPath)
+	}
+	if err != nil {
+		return 0, err
+	}
+	port, err := strconv.Atoi(out)
+	if err != nil {
+		return 0, fmt.Errorf("simhelper did not print a port: %w", err)
+	}
+	return port, nil
+}
+
+// injectIOSAgentWithLLDB attaches lldb to the given PID, loads the dylib, reads the
+// bound port via mobilecli_get_port(), then detaches. Returns the port.
+func injectIOSAgentWithLLDB(pid int, dylibPath string) (int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), lldbTimeout)
 	defer cancel()
 
@@ -177,6 +231,9 @@ func portFromInjectOutput(out string) (int, error) {
 	if m := dlerrorFromLLDB.FindStringSubmatch(out); m != nil {
 		return 0, fmt.Errorf("could not load the agent into the app: %s", m[1])
 	}
+	if lldbAttachRefused.MatchString(out) {
+		return 0, errAppControlRefused
+	}
 	return 0, fmt.Errorf("could not parse port from lldb output:\n%s", out)
 }
 
@@ -206,6 +263,12 @@ func (s *SimulatorDevice) safariInForeground() (safariWebViews, bool) {
 // ensureIOSAgentReady ensures the iOS agent is running inside the simulator
 // and returns the local TCP port to connect to.
 func (s *SimulatorDevice) ensureIOSAgentReady() (int, error) {
+	return s.ensureIOSAgentReadyFor("")
+}
+
+// ensureIOSAgentReadyFor is ensureIOSAgentReady for one app: it fails when bundleID
+// is set and another app is in the foreground.
+func (s *SimulatorDevice) ensureIOSAgentReadyFor(bundleID string) (int, error) {
 	if s.deviceKitClient == nil {
 		if err := s.StartAgent(StartAgentConfig{}); err != nil {
 			return 0, fmt.Errorf("webview commands require DeviceKit to be running — %w", err)
@@ -214,6 +277,9 @@ func (s *SimulatorDevice) ensureIOSAgentReady() (int, error) {
 	foreground, err := s.GetForegroundApp()
 	if err != nil {
 		return 0, fmt.Errorf("could not determine foreground app: %w", err)
+	}
+	if err := requireForeground(bundleID, foreground.PackageName); err != nil {
+		return 0, err
 	}
 
 	// fast path: reuse the port if the same app is still in the foreground
@@ -224,6 +290,10 @@ func (s *SimulatorDevice) ensureIOSAgentReady() (int, error) {
 	pid, appBundlePath, err := findSimulatorPIDForBundle(s.UDID, foreground.PackageName)
 	if err != nil {
 		return 0, fmt.Errorf("cannot attach to %s: app does not have get-task-allow entitlement — use a debug build", foreground.PackageName)
+	}
+	if port, ok := findRunningSimulatorAgent(pid); ok {
+		setCachedAgentPort(s.UDID, foreground.PackageName, port)
+		return port, nil
 	}
 
 	utils.Verbose("attaching to %s (pid %d, bundle %s)", appBundlePath, pid, foreground.PackageName)

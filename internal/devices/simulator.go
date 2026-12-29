@@ -362,6 +362,13 @@ func isSimctlNothingToTerminate(err error) bool {
 	return errors.As(err, &exitErr) && exitErr.ExitCode() == 3
 }
 
+// isLaunchctlNoProcessToSignal reports whether a runSimctl error is `launchctl
+// kill`'s exit status 3, "No process to signal", which simctl spawn passes on.
+func isLaunchctlNoProcessToSignal(err error) bool {
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr) && exitErr.ExitCode() == 3
+}
+
 // terminateErrorForMissingProcess mirrors IOSDevice.TerminateApp's errors for
 // an app that has no running process.
 func terminateErrorForMissingProcess(bundleID string, installed bool) error {
@@ -1179,7 +1186,9 @@ func (s SimulatorDevice) ClearApp(bundleID string) error {
 
 	// cfprefsd caches the app's UserDefaults in memory, so deleting the plist alone isn't enough: the next
 	// launch reads the old values back. restart it so the cache is dropped; launchd brings it back on demand.
-	if _, err := runSimctl("spawn", s.UDID, "launchctl", "kill", "SIGKILL", "user/foreground/com.apple.cfprefsd.xpc.daemon"); err != nil {
+	// so it may not be running yet after an earlier clear, and then there is no cache to drop.
+	_, err = runSimctl("spawn", s.UDID, "launchctl", "kill", "SIGKILL", "user/foreground/com.apple.cfprefsd.xpc.daemon")
+	if err != nil && !isLaunchctlNoProcessToSignal(err) {
 		return fmt.Errorf("failed to restart cfprefsd to drop cached preferences of %s: %w", bundleID, err)
 	}
 
