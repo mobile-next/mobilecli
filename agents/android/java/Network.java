@@ -288,7 +288,8 @@ final class Network {
 	/** OkHttp refuses to send a GET or HEAD with a body, such as that of the POST it was before. */
 	static boolean becomesBodyless(JSONObject params) {
 		String method = params.optString("method");
-		return ("GET".equals(method) || "HEAD".equals(method)) && params.optString("body").isEmpty();
+		return ("GET".equals(method) || "HEAD".equals(method))
+			&& Base64.decode(params.optString("body"), Base64.DEFAULT).length == 0;
 	}
 
 	static JSONObject fetch(JSONObject params) throws Exception {

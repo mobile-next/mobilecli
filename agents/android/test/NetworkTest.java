@@ -312,7 +312,8 @@ public final class NetworkTest {
 		// a GET has no body, also when the request had one or the new one is empty
 		equal(200, app.fetch("a", new JSONObject().put("method", "GET")).optInt("status"));
 		equal(200, app.fetch("b", new JSONObject().put("method", "GET").put("body", "")).optInt("status"));
-		equal(2, timesServed("GET /type null"));
+		equal(200, app.fetch("e", new JSONObject().put("method", "GET").put("body", "\n")).optInt("status"));
+		equal(3, timesServed("GET /type null"));
 		equal(200, app.fetch("c", new JSONObject().put("headers", html)).optInt("status"));
 		equal(1, timesServed("POST /type text/html hello"));
 		equal(200, app.fetch("d", new JSONObject().put("body", "Ynll")).optInt("status"));
