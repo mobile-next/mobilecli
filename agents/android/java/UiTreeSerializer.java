@@ -11,16 +11,15 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
-import java.util.Iterator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeoutException;
 
 /** Serializes every accessibility window's node tree to the devicekit JSON shape. */
 class UiTreeSerializer {
 
 	private static final String TAG = "UiTreeSerializer";
-
-	private static final String SYSTEM_UI_PACKAGE = "com.android.systemui";
 
 	// The UI must be quiet for this long before waitForIdle returns, bounded by
 	// the caller-supplied global timeout. Mirrors UiDevice.waitForIdle semantics.
@@ -74,8 +73,8 @@ class UiTreeSerializer {
 			roots.add(root);
 		}
 
-		if (!full && !activeWindowIsSystemUi) {
-			dropSystemUiBesideApps(roots);
+		if (!full) {
+			roots = withoutOverlays(roots, activeWindowIsSystemUi);
 		}
 
 		// Windows can be present yet expose null roots (not queryable at the
@@ -118,35 +117,74 @@ class UiTreeSerializer {
 	}
 
 	// The status bar clock ticks every second, so a dump with it never matches the
-	// one before. It is only noise next to an app: on the lock screen, the
-	// notification shade, or mid launch before the app has a window, System UI is
-	// the screen itself and stays.
+	// one before. OverlayWindows says which windows go.
 	@SuppressWarnings("deprecation") // recycle() is a no-op on API 33+, still frees pools below
-	private static void dropSystemUiBesideApps(List<AccessibilityNodeInfo> roots) {
-		boolean hasApp = false;
+	private static List<AccessibilityNodeInfo> withoutOverlays(List<AccessibilityNodeInfo> roots,
+			boolean activeWindowIsSystemUi) {
+		List<RootWindow> windows = new ArrayList<>();
 		for (AccessibilityNodeInfo root : roots) {
-			if (!isSystemUi(root)) {
-				hasApp = true;
-				break;
+			windows.add(new RootWindow(root));
+		}
+		List<RootWindow> kept = OverlayWindows.withoutOverlays(windows, activeWindowIsSystemUi);
+
+		List<AccessibilityNodeInfo> keptRoots = new ArrayList<>();
+		for (RootWindow window : windows) {
+			if (kept.contains(window)) {
+				keptRoots.add(window.root);
+			} else {
+				window.root.recycle();
 			}
 		}
-		if (!hasApp) {
-			return;
-		}
-		Iterator<AccessibilityNodeInfo> it = roots.iterator();
-		while (it.hasNext()) {
-			AccessibilityNodeInfo root = it.next();
-			if (isSystemUi(root)) {
-				root.recycle();
-				it.remove();
-			}
-		}
+		return keptRoots;
 	}
 
-	// Status bar, navigation bar and notification shade all belong to System UI.
 	private static boolean isSystemUi(AccessibilityNodeInfo root) {
-		CharSequence packageName = root.getPackageName();
-		return packageName != null && SYSTEM_UI_PACKAGE.contentEquals(packageName);
+		return OverlayWindows.SYSTEM_UI_PACKAGE.equals(str(root.getPackageName()));
+	}
+
+	/** A window as OverlayWindows sees it, read through its root node. */
+	private static final class RootWindow implements OverlayWindows.Window {
+		private final AccessibilityNodeInfo root;
+		private Set<String> resourceIds;
+
+		RootWindow(AccessibilityNodeInfo root) {
+			this.root = root;
+		}
+
+		@Override
+		public String packageName() {
+			return str(root.getPackageName());
+		}
+
+		@Override
+		public long area() {
+			Rect bounds = new Rect();
+			root.getBoundsInScreen(bounds);
+			return (long) bounds.width() * bounds.height();
+		}
+
+		// Reads the ids once, and only of the windows that are asked about.
+		// findAccessibilityNodeInfosByViewId can't stand in for the walk: it doesn't
+		// find the ids of a System UI plugin, which are in another package.
+		@Override
+		public boolean contains(String resourceId) {
+			if (resourceIds == null) {
+				resourceIds = new HashSet<>();
+				collectResourceIds(root);
+			}
+			return resourceIds.contains(resourceId);
+		}
+
+		@SuppressWarnings("deprecation") // recycle() is a no-op on API 33+, still frees pools below
+		private void collectResourceIds(AccessibilityNodeInfo node) {
+			resourceIds.add(str(node.getViewIdResourceName()));
+			for (int i = 0; i < node.getChildCount(); i++) {
+				AccessibilityNodeInfo child = readChild(node, i);
+				if (child == null) continue;
+				collectResourceIds(child);
+				child.recycle();
+			}
+		}
 	}
 
 	// This connection is long-lived, so node reads are served from the framework's
