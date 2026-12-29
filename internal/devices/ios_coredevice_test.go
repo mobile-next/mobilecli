@@ -403,7 +403,7 @@ func TestCoreDeviceLaunchReturnsCanceledDuringBackgrounding(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("MOBILECLI_HOME", home)
 	t.Setenv("PATH", home)
-	require.NoError(t, os.WriteFile(filepath.Join(home, "xcodebuild"), []byte("#!/bin/sh\nexec /bin/sleep 10\n"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(home, "xcodebuild"), []byte("#!/bin/sh\nexec /bin/sleep 300\n"), 0o700))
 
 	d := newCoreDeviceIOSDevice(coreDevice{UDID: "phone"})
 	defer d.coreDevice.release()
