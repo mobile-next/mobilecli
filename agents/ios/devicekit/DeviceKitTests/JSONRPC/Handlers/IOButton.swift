@@ -33,13 +33,13 @@ struct IOButtonMethodHandler: RPCMethodHandler {
             XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
         case .volumeUp:
             #if targetEnvironment(simulator)
-            logger.warning("volumeUp button is not available on the Simulator")
+            throw RPCMethodError.internalError("volumeUp button is not available on the Simulator")
             #else
             XCUIDevice.shared.press(.volumeUp)
             #endif
         case .volumeDown:
             #if targetEnvironment(simulator)
-            logger.warning("volumeDown button is not available on the Simulator")
+            throw RPCMethodError.internalError("volumeDown button is not available on the Simulator")
             #else
             XCUIDevice.shared.press(.volumeDown)
             #endif

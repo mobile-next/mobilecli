@@ -31,12 +31,16 @@ func DaemonDispatch(ctx context.Context, method string, params json.RawMessage, 
 	if httpOnlyMethods[method] {
 		return nil, fmt.Errorf("method '%s' not found", method)
 	}
+	if method == networkPollMethod {
+		// a long poll: ctx ends it when the client leaves or the daemon stops
+		return pollNetwork(ctx, params)
+	}
 	return Execute(method, params)
 }
 
 // DaemonBusy reports work that must keep the daemon alive past its idle timeout.
 func DaemonBusy() bool {
-	return recorder.active() || commands.HoldingLocationOverride()
+	return recorder.active() || commands.HoldingLocationOverride() || commands.HasOpenNetworkSession()
 }
 
 type cliStreamHandler func(ctx context.Context, params json.RawMessage, notify func(any) error) (any, error)
@@ -44,8 +48,9 @@ type cliStreamHandler func(ctx context.Context, params json.RawMessage, notify f
 // cliStreamRegistry holds CLI methods that emit stream.data notifications.
 func cliStreamRegistry() map[string]cliStreamHandler {
 	return map[string]cliStreamHandler{
-		"cli.device.logs":   streamLogs,
-		"cli.screencapture": streamScreenCapture,
-		"cli.screenrecord":  streamScreenRecord,
+		"cli.device.logs":    streamLogs,
+		"cli.screencapture":  streamScreenCapture,
+		"cli.screenrecord":   streamScreenRecord,
+		"cli.network.listen": streamNetwork,
 	}
 }

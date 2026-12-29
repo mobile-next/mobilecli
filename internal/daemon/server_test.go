@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
@@ -229,6 +230,24 @@ func TestRunRefusesToStartWhenAnotherDaemonIsListening(t *testing.T) {
 	st, err := Status()
 	require.NoError(t, err)
 	assert.Equal(t, "test-1", st.Version, "the original daemon must be untouched")
+}
+
+// a client that can connect must find the pid file, so it has to be written
+// before Listen: when Listen cannot succeed, the file is there anyway.
+func TestRunWritesPidFileBeforeListening(t *testing.T) {
+	t.Setenv(HomeEnv, shortTempDir(t))
+	paths, err := Paths()
+	require.NoError(t, err)
+	// a non-empty directory can be neither removed nor listened on
+	require.NoError(t, os.MkdirAll(filepath.Join(paths.Socket, "x"), 0o700))
+
+	err = Run(context.Background(), Options{Paths: paths, Version: "test-1"})
+
+	require.ErrorContains(t, err, "listen on")
+	info, err := readPidFile(paths.Pid)
+	require.NoError(t, err)
+	assert.Equal(t, os.Getpid(), info.PID)
+	assert.Equal(t, "test-1", info.Version)
 }
 
 func TestOnShutdownRunsAfterRunStopsServing(t *testing.T) {

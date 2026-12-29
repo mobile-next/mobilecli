@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"net"
 	"os"
 	"testing"
 	"time"
@@ -89,6 +90,50 @@ func TestEnsureRunningRestartsDaemonOnVersionMismatch(t *testing.T) {
 	assert.Equal(t, "v2", st.Version)
 	assert.NotEqual(t, old.PID, st.PID)
 	assert.False(t, utils.ProcessExists(old.PID), "old daemon should be gone")
+}
+
+// two clients of different versions can both spawn. the loser's daemon exits, but its pid
+// file stays and names a version that is not the one listening
+func TestEnsureRunningReplacesAnotherVersionThatThePidFileHides(t *testing.T) {
+	setupSpawnEnv(t, "v1")
+	require.NoError(t, EnsureRunning("v1", spawnArgs))
+	old, err := Status()
+	require.NoError(t, err)
+	paths, err := Paths()
+	require.NoError(t, err)
+	require.NoError(t, writePidFile(paths.Pid, pidInfo{PID: 2_000_000_000, Version: "v2"}))
+
+	t.Setenv(testDaemonVersionEnv, "v2")
+	require.NoError(t, EnsureRunning("v2", spawnArgs))
+
+	st, err := Status()
+	require.NoError(t, err)
+	assert.Equal(t, "v2", st.Version)
+	assert.False(t, utils.ProcessExists(old.PID), "old daemon should be gone")
+}
+
+func TestEnsureRunningDoesNotWaitForAStuckDaemon(t *testing.T) {
+	t.Setenv(HomeEnv, shortTempDir(t))
+	limit := controlTimeout
+	controlTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { controlTimeout = limit })
+	paths, err := Paths()
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(paths.Dir, 0o700))
+	// accepts connections, by way of the backlog, and never answers
+	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "unix", paths.Socket)
+	require.NoError(t, err)
+	defer func() { _ = listener.Close() }()
+
+	start := time.Now()
+	_, statusErr := Status()
+	shutdownErr := Shutdown()
+	err = EnsureRunning("v1", spawnArgs)
+
+	require.Error(t, statusErr)
+	require.Error(t, shutdownErr)
+	require.ErrorContains(t, err, "stop outdated daemon")
+	assert.Less(t, time.Since(start), 5*time.Second)
 }
 
 func TestEnsureRunningCleansStalePidFile(t *testing.T) {

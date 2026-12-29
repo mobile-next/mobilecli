@@ -17,11 +17,14 @@ const (
 	startTimeout = 5 * time.Second
 	logTailBytes = 4096
 
-	// spawnLockStale is how old a spawn lock may be before it is treated as
-	// abandoned by a client that died mid-spawn (a spawn is bounded by startTimeout)
-	spawnLockStale = 2 * startTimeout
-	spawnLockPoll  = 20 * time.Millisecond
+	spawnLockPoll = 20 * time.Millisecond
 )
+
+// spawnLockStale is how old a spawn lock may be before it is treated as
+// abandoned by a client that died mid-spawn. Replacing a daemon may take three
+// controlTimeout, two ShutdownGrace (see Shutdown) and one startTimeout, and
+// breaking the lock before that lets two clients spawn at once
+var spawnLockStale = 3*controlTimeout + 2*ShutdownGrace + 2*startTimeout
 
 // EnsureRunning makes sure a daemon of exactly `version` is listening. It
 // cleans up stale files, replaces a daemon of a different version, and spawns
@@ -46,11 +49,16 @@ func EnsureRunning(version string, spawnArgs []string) error {
 
 	if conn, err := dial(paths.Socket); err == nil {
 		_ = conn.Close()
-		info, err := readPidFile(paths.Pid)
-		if err == nil && info.Version == version {
+		// ask the daemon itself: the pid file may belong to one that lost the race for the socket
+		running, err := Status()
+		if err == nil && running.Version == version {
 			return nil
 		}
-		fmt.Fprintf(os.Stderr, "Restarting daemon (pid %d, %s): version mismatch, client is %s\n", info.PID, info.Version, version)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Restarting daemon: it does not report its version: %v\n", err)
+		} else {
+			fmt.Fprintf(os.Stderr, "Restarting daemon (pid %d, %s): version mismatch, client is %s\n", running.PID, running.Version, version)
+		}
 		if err := Shutdown(); err != nil {
 			return fmt.Errorf("stop outdated daemon: %w", err)
 		}

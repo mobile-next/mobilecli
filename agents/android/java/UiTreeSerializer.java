@@ -253,7 +253,7 @@ class UiTreeSerializer {
 
 		JSONArray children = new JSONArray();
 		for (int i = 0; i < node.getChildCount(); i++) {
-			AccessibilityNodeInfo child = canChoosePrefetch() ? node.getChild(i, PREFETCH_STRATEGY) : node.getChild(i);
+			AccessibilityNodeInfo child = readChild(node, i);
 			if (child == null) continue;
 			try {
 				children.put(nodeToJson(child, i));
@@ -265,5 +265,19 @@ class UiTreeSerializer {
 			obj.put("children", children);
 		}
 		return obj;
+	}
+
+	private static AccessibilityNodeInfo readChild(AccessibilityNodeInfo node, int index) {
+		if (canChoosePrefetch()) {
+			try {
+				return node.getChild(index, PREFETCH_STRATEGY);
+			} catch (NullPointerException e) {
+				// A vanished virtual child can produce a list containing null. On
+				// debuggable builds the framework crashes while checking that list.
+				// Retry just this child using the single-result path.
+				Log.w(TAG, "Child prefetch failed, retrying with default flags", e);
+			}
+		}
+		return node.getChild(index);
 	}
 }
