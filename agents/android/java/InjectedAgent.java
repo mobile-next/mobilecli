@@ -42,6 +42,9 @@ public class InjectedAgent implements JsonRpcSocketServer.Dispatcher {
 			case "network.abort":
 				return Network.abort(params);
 
+			case "network.fetch":
+				return Network.fetch(params);
+
 			case "network.disable":
 				return Network.disable(params);
 

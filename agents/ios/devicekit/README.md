@@ -8,7 +8,7 @@ Control any iOS device or simulator over a simple JSON-RPC API. Tap, swipe, stre
 
 ## Table of Contents
 
-- [Features](#features)
+- [What You Can Build](#what-you-can-build)
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [Usage](#usage)

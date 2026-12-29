@@ -1,6 +1,7 @@
 package devices
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,26 +47,40 @@ func convertAPILevelToVersion(apiLevel string) string {
 	return apiLevel
 }
 
+// Like the emulator, use an existing ANDROID_AVD_HOME even when it is empty.
+func avdDirectory() (string, error) {
+	if dir := os.Getenv("ANDROID_AVD_HOME"); dir != "" {
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			return dir, nil
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".android", "avd"), nil
+}
+
 // getAVDDetails retrieves AVD information by reading .ini files directly
 func getAVDDetails() (map[string]AVDInfo, error) {
 	avdMap := make(map[string]AVDInfo)
 
-	homeDir, err := os.UserHomeDir()
+	avdDir, err := avdDirectory()
 	if err != nil {
 		return avdMap, err
 	}
 
-	avdDir := filepath.Join(homeDir, ".android", "avd")
-	pattern := filepath.Join(avdDir, "*.ini")
-
-	matches, err := filepath.Glob(pattern)
+	// Read the directory literally. A path such as "AVDs [1]" is not a glob.
+	matches, err := fs.Glob(os.DirFS(avdDir), "*.ini")
 	if err != nil {
 		return avdMap, err
 	}
 
-	for _, iniFile := range matches {
+	for _, name := range matches {
+		iniFile := filepath.Join(avdDir, name)
+
 		// extract avd name from .ini filename
-		avdName := strings.TrimSuffix(filepath.Base(iniFile), ".ini")
+		avdName := strings.TrimSuffix(name, ".ini")
 
 		// read the .ini file to get the path
 		iniConfig, err := ini.Load(iniFile)

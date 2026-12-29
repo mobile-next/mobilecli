@@ -41,7 +41,7 @@ endif
 JAVA_SRCS := $(wildcard java/*.java)
 OUTPUT_DIR := ../../internal/agentassets/data/android
 
-.PHONY: all clean lint
+.PHONY: all clean lint test-network
 
 all: $(OUTPUT_DIR)/mobilecli-arm64-v8a.so $(OUTPUT_DIR)/mobilecli-x86_64.so $(OUTPUT_DIR)/mobilecli.dex
 
@@ -64,6 +64,28 @@ $(OUTPUT_DIR)/mobilecli.dex: $(JAVA_SRCS) | $(OUTPUT_DIR)
 lint:
 	$(JAVAC) --release 8 -Xlint:all,-options -Werror -cp $(ANDROID_JAR) -d $(shell mktemp -d) $(JAVA_SRCS)
 
+# runs the network interceptor in a real OkHttp client on this machine, no device needed.
+# android-json is the org.json of Android itself
+TEST_DIR  := build/test
+MAVEN     := https://repo1.maven.org/maven2
+TEST_JARS := com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.jar \
+	com/squareup/okio/okio-jvm/3.6.0/okio-jvm-3.6.0.jar \
+	org/jetbrains/kotlin/kotlin-stdlib/1.9.10/kotlin-stdlib-1.9.10.jar \
+	com/vaadin/external/google/android-json/0.0.20131108.vaadin1/android-json-0.0.20131108.vaadin1.jar
+
+$(TEST_DIR)/jars.ok: test/jars.sha256
+	mkdir -p $(TEST_DIR)/jars
+	cd $(TEST_DIR)/jars && curl -sSfL --remote-name-all $(addprefix $(MAVEN)/,$(TEST_JARS))
+	cd $(TEST_DIR)/jars && shasum -a 256 -c $(CURDIR)/test/jars.sha256
+	touch $@
+
+test-network: $(TEST_DIR)/jars.ok
+	mkdir -p $(TEST_DIR)/classes
+	$(JAVAC) -nowarn -cp '$(TEST_DIR)/jars/*:$(ANDROID_JAR)' -d $(TEST_DIR)/classes \
+		test/stubs/android/util/*.java test/NetworkTest.java \
+		java/Network.java java/NetworkGlob.java java/OkHttpHook.java java/JsonRpcSocketServer.java java/RpcException.java
+	$(dir $(JAVAC))java -cp '$(TEST_DIR)/classes:$(TEST_DIR)/jars/*:$(ANDROID_JAR)' com.mobilenext.mobilecli.NetworkTest
+
 clean:
 	rm -f $(OUTPUT_DIR)/mobilecli-*.so $(OUTPUT_DIR)/mobilecli.dex
-	rm -rf .dex_build
+	rm -rf .dex_build $(TEST_DIR)
