@@ -439,7 +439,7 @@ curl -N http://localhost:12000/sessions/<session-id>/logs
 
 ```bash
 # Allocate a remote iOS device
-mobilecli remote allocate --platform ios --version ">=18" --name "iPhone*" --wait
+mobilecli remote allocate --platform ios --version ">=18" --name "Apple iPhone*" --wait
 
 # Allocate a remote Android device (exact OS version)
 mobilecli remote allocate --platform android --version 14 --wait

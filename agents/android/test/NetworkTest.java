@@ -76,7 +76,8 @@ public final class NetworkTest {
 		for (int count; (count = exchange.getRequestBody().read(buffer)) != -1;) {
 			received.write(buffer, 0, count);
 		}
-		SERVED.merge((exchange.getRequestMethod() + " " + path + " " + received).trim(), 1, Integer::sum);
+		String type = path.startsWith("/type") ? exchange.getRequestHeaders().getFirst("Content-Type") + " " : "";
+		SERVED.merge((exchange.getRequestMethod() + " " + path + " " + type + received).trim(), 1, Integer::sum);
 		int status = 200;
 		byte[] body = "real".getBytes(StandardCharsets.UTF_8);
 		if (path.startsWith("/slow")) {
@@ -305,6 +306,47 @@ public final class NetworkTest {
 		equal(1, timesServed("PUT /other bye"));
 	}
 
+	private static void testOverridesOfMethodAndContentType() throws Exception {
+		JSONObject html = new JSONObject().put("Content-Type", "text/html");
+		AppRequest app = new AppRequest("/type", "hello");
+		// a GET has no body, also when the request had one or the new one is empty
+		equal(200, app.fetch("a", new JSONObject().put("method", "GET")).optInt("status"));
+		equal(200, app.fetch("b", new JSONObject().put("method", "GET").put("body", "")).optInt("status"));
+		equal(200, app.fetch("e", new JSONObject().put("method", "GET").put("body", "\n")).optInt("status"));
+		equal(3, timesServed("GET /type null"));
+		equal(200, app.fetch("c", new JSONObject().put("headers", html)).optInt("status"));
+		equal(1, timesServed("POST /type text/html hello"));
+		equal(200, app.fetch("d", new JSONObject().put("body", "Ynll")).optInt("status"));
+		equal(1, timesServed("POST /type text/plain; charset=utf-8 bye"));
+		Network.continueRequest(app.params().put("method", "PUT").put("headers", html).put("body", "Ynll"));
+		equal("real", app.body());
+		equal(1, timesServed("PUT /type text/html bye"));
+
+		// nor the length of the body it had, or the server would wait for it
+		Call withLength = CLIENT.newCall(new Request.Builder().url(base + "/length").header("Content-Length", "5").post(text("hello")).build());
+		CompletableFuture<String> answered = new CompletableFuture<>();
+		withLength.enqueue(new Callback() {
+			@Override public void onFailure(Call failed, IOException e) {
+				answered.completeExceptionally(e);
+			}
+			@Override public void onResponse(Call succeeded, Response response) throws IOException {
+				answered.complete(response.body().string());
+			}
+		});
+		Network.continueRequest(new JSONObject().put("requestId", nextEvent().getString("requestId")).put("method", "GET"));
+		equal("real", answered.get(10, TimeUnit.SECONDS));
+
+		// and a POST has one, also when the request had none
+		app = new AppRequest("/type/get", null);
+		Network.continueRequest(app.params().put("method", "POST"));
+		equal("real", app.body());
+		equal(1, timesServed("POST /type/get null"));
+
+		app = new AppRequest(CLIENT, "/type/large", text(new String(new char[256 * 1024 + 1])));
+		check(app.fetch("a", new JSONObject().put("headers", html)).getString("error").startsWith("the content-type of a body"), app.id);
+		app.abort();
+	}
+
 	private static void testFetchFollowsRedirects() throws Exception {
 		AppRequest app = new AppRequest("/redirect", null);
 		JSONObject event = app.fetch("a");
@@ -433,6 +475,7 @@ public final class NetworkTest {
 		refuses("request body can only be sent once: " + app.id, () -> app.startFetch("a", new JSONObject()));
 		equal(200, app.fetch("b", new JSONObject().put("body", "Ynll")).getInt("status"));
 		equal(1, timesServed("POST /once bye"));
+		equal(200, app.fetch("c", new JSONObject().put("method", "GET")).optInt("status"));
 		Network.continueRequest(app.params());
 		equal("real", app.body());
 		equal(1, timesServed("POST /once once"));
@@ -478,6 +521,7 @@ public final class NetworkTest {
 		startServer();
 		enable();
 		testFetchReturnsTheResponseAndKeepsTheRequestPaused();
+		testOverridesOfMethodAndContentType();
 		testFetchFollowsRedirects();
 		testFailedFetchCanBeAnswered();
 		testFetchLimits();
