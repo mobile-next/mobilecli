@@ -44,6 +44,11 @@ jobs:
       env:
         ANDROID_HOME: /usr/local/lib/android/sdk
 
+    - name: Test the network agent
+      run: make -C agents/android test-network
+      env:
+        ANDROID_HOME: /usr/local/lib/android/sdk
+
     - name: Upload Android agent binaries
       uses: actions/upload-artifact@v7
       with:
@@ -67,6 +72,9 @@ jobs:
         make -C agents/ios/injected all
         make -C agents/ios/simcapture all
         make -C agents/ios/simhelper all
+
+    - name: Test the network agent
+      run: make -C agents/ios/injected test-network
 
     - name: Upload iOS agent binaries
       uses: actions/upload-artifact@v7
