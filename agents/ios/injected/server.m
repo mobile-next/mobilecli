@@ -22,6 +22,24 @@ static BOOL send_all(int fd, NSData *data) {
 // maxNetworkAnswerBytes.
 static const NSInteger kMaxContentLength = 6 << 20;
 
+// At most this many calls at once. The daemon makes a few, and one of them polls.
+static const long kMaxConnections = 32;
+// A client has this many seconds to send its whole call, and as many to take each part of
+// the reply. The time the call itself takes is not limited here.
+static const time_t kClientTimeout = 30;
+
+// recv() until the deadline, however slowly the bytes come in.
+static ssize_t recv_until(int fd, void *buffer, size_t length, NSDate *deadline) {
+    NSTimeInterval left = deadline.timeIntervalSinceNow;
+    if (left <= 0) {
+        return -1;
+    }
+    // rounded up, because 0 waits forever
+    struct timeval timeout = {.tv_sec = (time_t)left + 1};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    return recv(fd, buffer, length, 0);
+}
+
 static int activePort = 0;
 
 @implementation MobileServer {
@@ -88,19 +106,28 @@ static int activePort = 0;
 }
 
 - (void)run {
+    dispatch_semaphore_t slots = dispatch_semaphore_create(kMaxConnections);
     while (1) {
         int clientFd = accept(_serverFd, NULL, NULL);
         if (clientFd < 0) {
             usleep(100000); // a failed listening socket must not spin a core in the app
             continue;
         }
-        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-            [self handleConnection:clientFd];
-        });
+        dispatch_semaphore_wait(slots, DISPATCH_TIME_FOREVER);
+        // not on a global queue: the app may block all of its threads
+        [NSThread detachNewThreadWithBlock:^{
+            @autoreleasepool {
+                [self handleConnection:clientFd];
+            }
+            dispatch_semaphore_signal(slots);
+        }];
     }
 }
 
 - (void)handleConnection:(int)fd {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:kClientTimeout];
+    struct timeval sendTimeout = {.tv_sec = kClientTimeout};
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, sizeof(sendTimeout));
     NSMutableData *buf = [NSMutableData data];
     char tmp[4096];
     NSData *separator = [@"\r\n\r\n" dataUsingEncoding:NSASCIIStringEncoding];
@@ -108,7 +135,7 @@ static int activePort = 0;
 
     // read until the header/body separator is found
     while (headerEnd.location == NSNotFound) {
-        ssize_t n = recv(fd, tmp, sizeof(tmp), 0);
+        ssize_t n = recv_until(fd, tmp, sizeof(tmp), deadline);
         if (n <= 0) { close(fd); return; }
         [buf appendBytes:tmp length:(NSUInteger)n];
         headerEnd = [buf rangeOfData:separator options:0 range:NSMakeRange(0, buf.length)];
@@ -130,8 +157,8 @@ static int activePort = 0;
 
     NSInteger received = (NSInteger)body.length;
     while (received < contentLength) {
-        ssize_t n = recv(fd, tmp, (size_t)MIN((NSInteger)sizeof(tmp), contentLength - received), 0);
-        if (n <= 0) break;
+        ssize_t n = recv_until(fd, tmp, (size_t)MIN((NSInteger)sizeof(tmp), contentLength - received), deadline);
+        if (n <= 0) { close(fd); return; }
         received += n;
         // the client sends everything before it reads the reply, so read it all but keep none
         if (!isTooLarge) [body appendBytes:tmp length:(NSUInteger)n];

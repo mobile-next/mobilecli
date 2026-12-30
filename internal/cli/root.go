@@ -167,7 +167,7 @@ AGENT:
 
 REMOTE DEVICES:
   # Allocate a remote iOS device
-  mobilecli remote allocate --platform ios --version ">=18" --name "iPhone*" --wait
+  mobilecli remote allocate --platform ios --version ">=18" --name "Apple iPhone*" --wait
 
   # List remote device models
   mobilecli remote list-devices
