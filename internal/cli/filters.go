@@ -41,7 +41,7 @@ func parseVersionFilter(value string) (commands.DeviceFilter, error) {
 }
 
 // parseNameFilter parses a name flag value into a DeviceFilter.
-// Supports: "iPhone*" (starts with), "iPhone 16" (exact match).
+// Supports: "Apple iPhone*" (starts with), "Apple iPhone 17" (exact match).
 func parseNameFilter(value string) (commands.DeviceFilter, error) {
 	value = strings.TrimSpace(value)
 	f := commands.DeviceFilter{Attribute: "name"}

@@ -294,6 +294,12 @@ static NSURLSession *interceptClone(NSURLSession *session) {
 }
 @end
 
+// URLSession refuses to send a GET or HEAD with a body, such as that of the POST it was before.
+static BOOL becomesBodyless(NSDictionary *params) {
+    return [params[@"method"] isKindOfClass:[NSString class]] && ![params[@"body"] length] &&
+        [@[@"GET", @"HEAD"] containsObject:[params[@"method"] uppercaseString]];
+}
+
 @implementation MobileNetwork
 + (void)initialize {
     if (self != [MobileNetwork class]) {
@@ -354,7 +360,8 @@ static NSURLSession *interceptClone(NSURLSession *session) {
                          base64EncodedStringWithOptions:0] : [NSNull null],
         @"stack": @"urlsession",
     } mutableCopy];
-    if (body.length > kMaxEventBody) {
+    // a stream that is still there is too long, or its length is not known
+    if (body.length > kMaxEventBody || (!body && request.HTTPBodyStream)) {
         event[@"bodyTruncated"] = @YES;
     }
     MobilePause *pause = [MobilePause new];
@@ -581,7 +588,7 @@ static NSURLSession *interceptClone(NSURLSession *session) {
             dropEventsLocked(requestId, NO);
         } else if (pause.fetch) {
             problem = @"a fetch is already running for request";
-        } else if (!pause.isRepeatable && !params[@"body"]) {
+        } else if (!pause.isRepeatable && !params[@"body"] && !becomesBodyless(params)) {
             problem = @"request body can only be sent once";
         } else {
             pause.fetch = [MobileFetch new];
@@ -627,6 +634,11 @@ static NSMutableURLRequest *applyOverrides(NSURLRequest *source, NSDictionary *p
         request.HTTPBody = [[NSData alloc] initWithBase64EncodedString:params[@"body"] options:0];
         // the length of the original body would be sent along with an empty one, and the
         // server would wait for the rest
+        [request setValue:nil forHTTPHeaderField:@"Content-Length"];
+    }
+    if (becomesBodyless(params)) {
+        request.HTTPBodyStream = nil;
+        request.HTTPBody = nil;
         [request setValue:nil forHTTPHeaderField:@"Content-Length"];
     }
     return request;
@@ -815,15 +827,20 @@ static NSURLRequest *materializeSmallBody(NSURLRequest *request) {
         return;
     }
     _requestId = pause.requestId;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSDictionary *verdict;
-        do {
-            verdict = [MobileNetwork waitFor:pause];
-            [self onClientThread:^{
-                [self applyVerdict:verdict];
-            }];
-        } while (verdict[@"fetch"]);
-    });
+    // A thread of its own, because this blocks. The global queues have 64 threads for the
+    // whole app, and with that many requests waiting nothing else in it would run, not
+    // even the server that takes the answers.
+    [NSThread detachNewThreadWithBlock:^{
+        @autoreleasepool {
+            NSDictionary *verdict;
+            do {
+                verdict = [MobileNetwork waitFor:pause];
+                [self onClientThread:^{
+                    [self applyVerdict:verdict];
+                }];
+            } while (verdict[@"fetch"]);
+        }
+    }];
 }
 
 - (void)applyVerdict:(NSDictionary *)verdict {

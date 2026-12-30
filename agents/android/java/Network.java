@@ -285,6 +285,13 @@ final class Network {
 		}
 	}
 
+	/** OkHttp refuses to send a GET or HEAD with a body, such as that of the POST it was before. */
+	static boolean becomesBodyless(JSONObject params) {
+		String method = params.optString("method");
+		return ("GET".equals(method) || "HEAD".equals(method))
+			&& Base64.decode(params.optString("body"), Base64.DEFAULT).length == 0;
+	}
+
 	static JSONObject fetch(JSONObject params) throws Exception {
 		String id = JsonRpcSocketServer.requireParam(params, "requestId");
 		String fetchId = JsonRpcSocketServer.requireParam(params, "fetchId");
@@ -294,7 +301,7 @@ final class Network {
 			if (pause.fetch != null) {
 				throw new RpcException(RpcException.INVALID_PARAMS, "a fetch is already running for request: " + id);
 			}
-			if (!pause.isRepeatable && !params.has("body")) {
+			if (!pause.isRepeatable && !params.has("body") && !becomesBodyless(params)) {
 				throw new RpcException(RpcException.INVALID_PARAMS, "request body can only be sent once: " + id);
 			}
 			pause.fetch = new Fetch(pause, fetchId, params);
