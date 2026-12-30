@@ -1145,19 +1145,52 @@ func isAscii(text string) bool {
 	return true
 }
 
+// deleteCharacters are the characters of a text that delete instead of typing:
+// \b the character before the cursor, \x7f the one after it.
+const deleteCharacters = "\b\x7f"
+
+// SendKeys types text into the focused field. The keyboard's character map has no
+// key for the delete characters and a paste would insert them, so runs of them are
+// pressed as keys, in order with the text around them.
 func (d *AndroidDevice) SendKeys(text string) error {
+	for text != "" {
+		afterDeletes := strings.TrimLeft(text, deleteCharacters)
+		deletes := text[:len(text)-len(afterDeletes)]
+		if err := d.pressDeletes(deletes); err != nil {
+			return err
+		}
+
+		end := strings.IndexAny(afterDeletes, deleteCharacters)
+		if end == -1 {
+			end = len(afterDeletes)
+		}
+		if err := d.typeText(afterDeletes[:end]); err != nil {
+			return err
+		}
+		text = afterDeletes[end:]
+	}
+	return nil
+}
+
+func (d *AndroidDevice) pressDeletes(deletes string) error {
+	combos := make([]KeyCombo, len(deletes))
+	for i, char := range deletes {
+		combos[i].Key = "backspace"
+		if char == '\x7f' {
+			combos[i].Key = "forwarddelete"
+		}
+	}
+	return d.PressKeys(combos)
+}
+
+func (d *AndroidDevice) typeText(text string) error {
 	if text == "" {
-		// bailing early, so we don't run adb shell with empty string.
-		// this happens when you prompt with a simple "submit".
+		// nothing follows the last run of deletes
 		return nil
 	}
 
 	// a line break is typed like any other character, not pressed as the enter
 	// button: typed keys keep the device in touch mode, a pressed button does not
-	if text == "\b" {
-		return d.PressButton("BACKSPACE")
-	}
-
 	if isAscii(text) {
 		// the virtual keyboard's character map only covers what a physical
 		// keyboard can type, which is ascii
