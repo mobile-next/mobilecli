@@ -167,7 +167,7 @@ Token lookup order: `MOBILECLI_TOKEN` env var, then the OS keyring (or the crede
 mobilecli remote list-devices
 
 # allocate and block until the device is ready (default timeout 900s)
-mobilecli remote allocate --platform ios --version ">=18" --name "iPhone*" --wait
+mobilecli remote allocate --platform ios --version ">=18" --name "Apple iPhone*" --wait
 mobilecli remote allocate --platform android --version 14 --wait
 
 # the response includes the device id; from here it is a normal device
