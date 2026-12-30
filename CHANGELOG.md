@@ -1,3 +1,9 @@
+## [1.0.32](https://github.com/mobile-next/mobilecli/releases/tag/1.0.32) (2026-12-29)
+* Fix(ios): network interception works with up to 256 requests waiting at once. With 64 or more it was lost after 10 seconds, and the requests went to the real server ([#779](https://github.com/mobile-next/mobilecli/pull/779))
+* Fix(network): a `POST` can be continued or fetched as a `GET`, with `network continue --method`, `device.network.continue` and `device.network.fetch`. It failed on iOS and Android. On Android, a `GET` can become a `POST` too ([#779](https://github.com/mobile-next/mobilecli/pull/779))
+* Fix(android): a changed `content-type` header reaches the server, instead of being replaced by the original one. For a request body that cannot be read, such as one over 256 KiB, changing only its type is now an error ([#779](https://github.com/mobile-next/mobilecli/pull/779))
+* Fix(ios): a paused request whose body cannot be read, because it is a stream or over 256 KiB, has `bodyTruncated`, instead of looking like it has no body ([#779](https://github.com/mobile-next/mobilecli/pull/779))
+
 ## [1.0.31](https://github.com/mobile-next/mobilecli/releases/tag/1.0.31) (2026-12-28)
 * Feat(server): network interception over JSON-RPC, for clients of `mobilecli server`. `device.network.enable` pauses every request of the app in front, `device.network.poll` returns them, `device.network.fulfill`, `device.network.continue` and `device.network.abort` answer them, and `device.network.disable` ends the session. See [docs/network-interception.md](https://github.com/mobile-next/mobilecli/blob/main/docs/network-interception.md#from-the-json-rpc-api) ([#764](https://github.com/mobile-next/mobilecli/pull/764))
 * Feat(server): new `device.network.fetch` gets the real response of a paused request, so a client can change it before the app sees it, like Playwright's `route.fetch()` ([#766](https://github.com/mobile-next/mobilecli/pull/766))

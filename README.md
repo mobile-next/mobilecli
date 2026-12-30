@@ -531,7 +531,7 @@ The session expires one minute after creation and accepts a single connection. D
 
 ```bash
 # Allocate a remote iOS device
-mobilecli remote allocate --platform ios --version ">=18" --name "iPhone*" --wait
+mobilecli remote allocate --platform ios --version ">=18" --name "Apple iPhone*" --wait
 
 # Allocate a remote Android device (exact OS version)
 mobilecli remote allocate --platform android --version 14 --wait
