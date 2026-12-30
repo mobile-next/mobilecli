@@ -12,6 +12,7 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Locale;
@@ -324,17 +325,53 @@ final class OkHttpHook {
 			}
 		}
 		String method = params.optString("method", (String) call(request, "method"));
-		Object body = call(request, "body");
-		if (params.has("body")) {
-			// Keep the original body's media type; otherwise OkHttp's bridge
-			// interceptor emits the request with no Content-Type and servers reject it.
-			Object mediaType = body == null ? null : call(body, "contentType");
-			body = responseBody(request, Base64.decode(params.getString("body"), Base64.DEFAULT), true, mediaType);
-		}
-		if (params.has("method") || params.has("body")) {
+		Object body = overrideBody(request, params, method);
+		if (body != call(request, "body") || params.has("method")) {
 			call(builder, "method", method, body);
 		}
+		if (body == null) {
+			// the server would wait for a body that these announce
+			call(builder, "removeHeader", "Content-Length");
+			call(builder, "removeHeader", "Transfer-Encoding");
+		}
 		return call(builder, "build");
+	}
+
+	private static Object overrideBody(Object request, JSONObject params, String method) throws Throwable {
+		Object body = call(request, "body");
+		byte[] bytes = params.has("body") ? Base64.decode(params.getString("body"), Base64.DEFAULT) : null;
+		if (Network.becomesBodyless(params)) {
+			return null;
+		}
+		// and it refuses these without one
+		if (body == null && bytes == null && params.has("method")
+			&& Arrays.asList("POST", "PUT", "PATCH", "PROPPATCH", "REPORT").contains(method)) {
+			bytes = new byte[0];
+		}
+		boolean isNewType = body != null && hasContentType(params.optJSONObject("headers"));
+		if (bytes == null && !isNewType) {
+			return body;
+		}
+		if (bytes == null) {
+			bytes = requestBodyBytes(request);
+			if (bytes == null) {
+				throw new IOException("the content-type of a body that is over 256 KiB, or can only be sent once, cannot be changed without a new body");
+			}
+		}
+		// OkHttp's bridge interceptor replaces the Content-Type header by the media type of the
+		// body. So keep the one of the original body, unless there is a new header.
+		return responseBody(request, bytes, true, body == null || isNewType ? null : call(body, "contentType"));
+	}
+
+	private static boolean hasContentType(JSONObject headers) {
+		if (headers != null) {
+			for (Iterator<String> names = headers.keys(); names.hasNext();) {
+				if ("content-type".equalsIgnoreCase(names.next())) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	private static Object syntheticResponse(Object request, JSONObject params) throws Throwable {
