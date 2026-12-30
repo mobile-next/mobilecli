@@ -139,6 +139,8 @@ public class DeviceServer {
 			case "device.io.swipe":
 				return Input.swipe(automation, requireInt(p, "x1"), requireInt(p, "y1"), requireInt(p, "x2"), requireInt(p, "y2"),
 						optionalInt(p, "duration", 1000));
+			case "device.io.scrollUntil":
+				return ScrollUntil.run(automation, p);
 			case "device.io.button":
 				return Input.pressKey(automation, JsonRpcSocketServer.requireParam(params, "button"), null);
 			case "device.io.keys":
