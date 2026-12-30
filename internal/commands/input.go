@@ -42,6 +42,8 @@ type LongPressRequest struct {
 type TextRequest struct {
 	DeviceID string `json:"deviceId"`
 	Text     string `json:"text"`
+	// characters per second on iOS; 0 leaves it to the agent
+	TypingFrequency int `json:"typingFrequency,omitempty"`
 }
 
 // ButtonRequest represents the parameters for a button press command
@@ -439,13 +441,16 @@ func TextCommand(req TextRequest) *CommandResponse {
 	if req.Text == "" {
 		return NewErrorResponse(fmt.Errorf("text is required"))
 	}
+	if err := validateTypingFrequency(req.TypingFrequency); err != nil {
+		return NewErrorResponse(err)
+	}
 
 	targetDevice, err := FindDeviceWithAgent(req.DeviceID)
 	if err != nil {
 		return NewErrorResponse(err)
 	}
 
-	err = targetDevice.SendKeys(req.Text)
+	err = targetDevice.SendKeys(req.Text, devices.TextOptions{TypingFrequency: req.TypingFrequency})
 	if err != nil {
 		return NewErrorResponse(fmt.Errorf("failed to send text to device %s: %v", targetDevice.ID(), err))
 	}

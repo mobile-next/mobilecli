@@ -722,6 +722,19 @@ func handleClipboardSet(params json.RawMessage) (any, error) {
 type IoTextParams struct {
 	DeviceID string `json:"deviceId"`
 	Text     string `json:"text"`
+	// characters per second on iOS, at least 1; left out, the agent picks it
+	TypingFrequency *int `json:"typingFrequency"`
+}
+
+// typingFrequencyParam turns an optional typingFrequency into the commands' int, where 0 is the default
+func typingFrequencyParam(typingFrequency *int) (int, error) {
+	if typingFrequency == nil {
+		return 0, nil
+	}
+	if *typingFrequency < 1 {
+		return 0, fmt.Errorf("'typingFrequency' must be at least 1 character per second")
+	}
+	return *typingFrequency, nil
 }
 
 func handleIoText(params json.RawMessage) (any, error) {
@@ -731,12 +744,17 @@ func handleIoText(params json.RawMessage) (any, error) {
 
 	var ioTextParams IoTextParams
 	if err := json.Unmarshal(params, &ioTextParams); err != nil {
-		return nil, fmt.Errorf("invalid parameters: %w. Expected fields: deviceId, text", err)
+		return nil, fmt.Errorf("invalid parameters: %w. Expected fields: deviceId, text, typingFrequency (optional)", err)
+	}
+	typingFrequency, err := typingFrequencyParam(ioTextParams.TypingFrequency)
+	if err != nil {
+		return nil, err
 	}
 
 	req := commands.TextRequest{
-		DeviceID: ioTextParams.DeviceID,
-		Text:     ioTextParams.Text,
+		DeviceID:        ioTextParams.DeviceID,
+		Text:            ioTextParams.Text,
+		TypingFrequency: typingFrequency,
 	}
 
 	response := commands.TextCommand(req)
@@ -771,6 +789,8 @@ type IoFillParams struct {
 	DeviceID string `json:"deviceId"`
 	// a pointer, so a missing text is told apart from "", which clears the field
 	Text *string `json:"text"`
+	// characters per second on iOS, at least 1; left out, the agent picks it
+	TypingFrequency *int `json:"typingFrequency"`
 }
 
 func handleIoFill(params json.RawMessage) (any, error) {
@@ -780,15 +800,20 @@ func handleIoFill(params json.RawMessage) (any, error) {
 
 	var ioFillParams IoFillParams
 	if err := json.Unmarshal(params, &ioFillParams); err != nil {
-		return nil, fmt.Errorf("invalid parameters: %w. Expected fields: deviceId, text", err)
+		return nil, fmt.Errorf("invalid parameters: %w. Expected fields: deviceId, text, typingFrequency (optional)", err)
 	}
 	if ioFillParams.Text == nil {
 		return nil, fmt.Errorf("'text' is required; pass \"\" to clear the field")
 	}
+	typingFrequency, err := typingFrequencyParam(ioFillParams.TypingFrequency)
+	if err != nil {
+		return nil, err
+	}
 
 	req := commands.FillRequest{
-		DeviceID: ioFillParams.DeviceID,
-		Text:     *ioFillParams.Text,
+		DeviceID:        ioFillParams.DeviceID,
+		Text:            *ioFillParams.Text,
+		TypingFrequency: typingFrequency,
 	}
 
 	response := commands.FillCommand(req)
