@@ -47,7 +47,8 @@ final class EventRecord: NSObject {
         return add(path)
     }
 
-    func addSwipeEvent(start: CGPoint, end: CGPoint, duration: TimeInterval) -> Self {
+    /// - Parameter hold: how long the finger stands still at the end before it lifts
+    func addSwipeEvent(start: CGPoint, end: CGPoint, duration: TimeInterval, hold: TimeInterval = 0) -> Self {
         var path = PointerEventPath.pathForTouch(at: start)
         path.offset += Self.defaultTapDuration
 
@@ -62,6 +63,7 @@ final class EventRecord: NSObject {
             ))
         }
 
+        path.offset += hold
         path.liftUp()
         return add(path)
     }

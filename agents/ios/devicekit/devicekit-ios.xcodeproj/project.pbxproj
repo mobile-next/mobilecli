@@ -38,6 +38,7 @@
 		78E4A1B12F5C110200D4F1AA /* IOKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78E4A1B02F5C110200D4F1AA /* IOKeys.swift */; };
 		78147F3D2F27BDBC00E61E3B /* AppsLaunch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78147F3C2F27BDBC00E61E3B /* AppsLaunch.swift */; };
 		78147FCB2F27C04400E61E3B /* IOSwipe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78147FCA2F27C03500E61E3B /* IOSwipe.swift */; };
+		5C0A11D12F2E000100A1B2C3 /* IOScrollUntil.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C0A11D02F2E000100A1B2C3 /* IOScrollUntil.swift */; };
 		A1B2C3D42F50000100000001 /* IOPickerSet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42F50000100000002 /* IOPickerSet.swift */; };
 		7814800B2F27C56100E61E3B /* IOLongpress.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7814800A2F27C55500E61E3B /* IOLongpress.swift */; };
 		781480372F27CEF000E61E3B /* Screenshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 781480362F27CEF000E61E3B /* Screenshot.swift */; };
@@ -125,6 +126,7 @@
 		78E4A1B02F5C110200D4F1AA /* IOKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOKeys.swift; sourceTree = "<group>"; };
 		78147F3C2F27BDBC00E61E3B /* AppsLaunch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppsLaunch.swift; sourceTree = "<group>"; };
 		78147FCA2F27C03500E61E3B /* IOSwipe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSwipe.swift; sourceTree = "<group>"; };
+		5C0A11D02F2E000100A1B2C3 /* IOScrollUntil.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOScrollUntil.swift; sourceTree = "<group>"; };
 		A1B2C3D42F50000100000002 /* IOPickerSet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOPickerSet.swift; sourceTree = "<group>"; };
 		7814800A2F27C55500E61E3B /* IOLongpress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOLongpress.swift; sourceTree = "<group>"; };
 		781480362F27CEF000E61E3B /* Screenshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screenshot.swift; sourceTree = "<group>"; };
@@ -349,6 +351,7 @@
 				78A190D22F3A3ADA007F24E2 /* ClipboardSet.swift */,
 				78A190D02F3A3ADA007F24E2 /* ClipboardGet.swift */,
 				78147FCA2F27C03500E61E3B /* IOSwipe.swift */,
+				5C0A11D02F2E000100A1B2C3 /* IOScrollUntil.swift */,
 				7865E50E2F42596200D0F45F /* AppsForeground.swift */,
 				78147F3C2F27BDBC00E61E3B /* AppsLaunch.swift */,
 				78EA9F902F36611B008B17D3 /* AppsTerminate.swift */,
@@ -526,6 +529,7 @@
 				78A190D12F3A3ADA007F24E2 /* ClipboardGet.swift in Sources */,
 				613E87D7299A64BD00FF8551 /* PointerEventPath.swift in Sources */,
 				78147FCB2F27C04400E61E3B /* IOSwipe.swift in Sources */,
+				5C0A11D12F2E000100A1B2C3 /* IOScrollUntil.swift in Sources */,
 				787C48482F228D960027A012 /* JSONRPCMessageHandler.swift in Sources */,
 				9811C9092C49751D00DDACA0 /* OrientationGeometry.swift in Sources */,
 				612DE414298426EF003C2BE0 /* EventRecord.swift in Sources */,

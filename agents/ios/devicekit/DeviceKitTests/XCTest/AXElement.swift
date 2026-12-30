@@ -75,7 +75,7 @@ struct SourceTreeElement: Codable {
         81: "TouchBar", 82: "StatusItem",
     ]
 
-    private static func elementTypeName(_ rawValue: Int) -> String {
+    static func elementTypeName(_ rawValue: Int) -> String {
         "XCUIElementType" + (elementTypeNames[rawValue] ?? "Unknown")
     }
 }
