@@ -42,8 +42,8 @@ Version supports comparison operators:
   --version 18.6.2    (exact match)
 
 Name supports wildcard prefix matching:
-  --name "iPhone*"    (starts with)
-  --name "iPhone 16"  (exact match)`,
+  --name "Apple iPhone*"    (starts with)
+  --name "Apple iPhone 17"  (exact match)`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if platform != "ios" && platform != "android" {
 			return fmt.Errorf("platform must be 'ios' or 'android'")
