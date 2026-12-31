@@ -152,7 +152,10 @@ struct IOKeysMethodHandler: RPCMethodHandler {
             throw RPCMethodError.invalidParams("Unsupported key: \(key)")
         }
 
-        return (key, true, true)
+        // a literal control character, such as "\t" or "\n", keeps an event of its
+        // own, as its named key does
+        let isControlCharacter = key.unicodeScalars.contains { $0.properties.generalCategory == .control }
+        return (key, true, !isControlCharacter)
     }
 
     private func resolveModifiers(_ modifiers: [String]) throws -> XCUIElement.KeyModifierFlags {
