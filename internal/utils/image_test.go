@@ -103,6 +103,19 @@ func TestProcessScreenshot_InvalidPngReturnsError(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestProcessScreenshot_JpegInputResizeAndCrop(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 64, 32))
+	var buf bytes.Buffer
+	require.NoError(t, jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}))
+
+	out, err := ProcessScreenshot(buf.Bytes(), "jpeg", 80, 1.0, 16, nil, 0, 0)
+	require.NoError(t, err)
+	assert.True(t, IsJPEG(out))
+	w, h := decodeDimensions(t, out)
+	assert.Equal(t, 16, w)
+	assert.Equal(t, 8, h)
+}
+
 func TestProcessScreenshot_RectCropsToElementBounds(t *testing.T) {
 	original := makeTestPng(t, 100, 200)
 	rect := &types.ScreenElementRect{X: 10, Y: 20, Width: 30, Height: 40}

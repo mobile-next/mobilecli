@@ -8,15 +8,18 @@ import (
 	"strconv"
 	"strings"
 
+	"al.essio.dev/pkg/shellescape"
 	"github.com/mobile-next/mobilecli/internal/devices/devicekit"
 )
 
 const (
-	harmonyDefaultVelocity    = 600
-	harmonyMinVelocity        = 200
-	harmonyMaxVelocity        = 40000
-	defaultHarmonyLongPressMs = 500
-	defaultHarmonyDragHoldMs  = 500
+	harmonyDefaultVelocity = 600
+	harmonyMinVelocity     = 200
+	harmonyMaxVelocity     = 40000
+	// DefaultHarmonyLongPressMs is the native hold duration (1500ms) used by
+	// OpenHarmony `uitest uiInput longClick` and `uitest uiInput drag`.
+	DefaultHarmonyLongPressMs = 1500
+	defaultHarmonyDragHoldMs  = 1500
 
 	harmonyKeyCtrlLeft  = "2072"
 	harmonyKeyShiftLeft = "2047"
@@ -27,6 +30,7 @@ const (
 	harmonyKeyBackspace = "2055"
 	harmonyKeyForwardDl = "2071"
 
+	harmonyUiOpKeyEvent         = "keyEvent"
 	harmonyKeyNameBackspace     = "backspace"
 	harmonyKeyNameForwardDelete = "forwarddelete"
 )
@@ -117,6 +121,13 @@ func harmonyKeycodeForKey(key string) (string, error) {
 	return "", fmt.Errorf("HarmonyDevice: unsupported key: %s", key)
 }
 
+func hasUiInputFailureText(text string) bool {
+	return strings.Contains(text, harmonyHdcFailMarker) ||
+		strings.Contains(text, "Illegal argument") ||
+		strings.Contains(text, "Error:") ||
+		strings.Contains(text, "Invalid display id.")
+}
+
 func (d *HarmonyDevice) runUiInput(args ...string) error {
 	argv := append([]string{harmonyUiTest, harmonyUiInput}, args...)
 	out, code, err := d.runHdcShellChecked(argv...)
@@ -124,8 +135,34 @@ func (d *HarmonyDevice) runUiInput(args ...string) error {
 	if err != nil {
 		return fmt.Errorf("uitest uiInput %s failed: %w", strings.Join(args, " "), err)
 	}
-	if code != 0 || strings.Contains(text, harmonyHdcFailMarker) || strings.Contains(text, "Illegal argument") || strings.Contains(text, "Error:") {
+	if code != 0 || hasUiInputFailureText(text) {
 		return fmt.Errorf("uitest uiInput %s failed (exit %d): %s", strings.Join(args, " "), code, text)
+	}
+	return nil
+}
+
+// runUiInputBatch executes multiple `uitest uiInput` operations in a single
+// hdc shell round-trip, stopping at the first nonzero exit code.
+func (d *HarmonyDevice) runUiInputBatch(ops [][]string) error {
+	if len(ops) == 0 {
+		return nil
+	}
+	if len(ops) == 1 {
+		return d.runUiInput(ops[0]...)
+	}
+
+	parts := make([]string, len(ops))
+	for i, args := range ops {
+		argv := append([]string{harmonyUiTest, harmonyUiInput}, args...)
+		parts[i] = shellescape.QuoteCommand(argv)
+	}
+	out, code, err := d.runHdcRawShellChecked(strings.Join(parts, " && "))
+	text := strings.TrimSpace(string(out))
+	if err != nil {
+		return fmt.Errorf("uitest uiInput batch failed: %w", err)
+	}
+	if code != 0 || hasUiInputFailureText(text) {
+		return fmt.Errorf("uitest uiInput batch failed (exit %d): %s", code, text)
 	}
 	return nil
 }
@@ -139,11 +176,11 @@ func (d *HarmonyDevice) DoubleTap(x, y int) error {
 }
 
 // LongPress performs a long press at (x, y). HarmonyOS `uitest uiInput longClick`
-// uses a fixed platform hold duration and cannot represent arbitrary custom
-// millisecond durations, so only the default duration (0 or 500ms) is accepted.
+// uses a fixed 1500ms native hold duration and cannot represent arbitrary custom
+// millisecond durations, so only 0 (platform default) or 1500ms is accepted.
 func (d *HarmonyDevice) LongPress(x, y, duration int) error {
-	if duration > 0 && duration != defaultHarmonyLongPressMs {
-		return fmt.Errorf("HarmonyDevice: custom long-press duration (%dms) is not supported via uitest longClick (only the default %dms is supported)", duration, defaultHarmonyLongPressMs)
+	if duration > 0 && duration != DefaultHarmonyLongPressMs {
+		return fmt.Errorf("HarmonyDevice: custom long-press duration (%dms) is not supported via uitest longClick (only the native %dms duration is supported)", duration, DefaultHarmonyLongPressMs)
 	}
 	return d.runUiInput("longClick", strconv.Itoa(x), strconv.Itoa(y))
 }
@@ -331,7 +368,7 @@ func (d *HarmonyDevice) PressButton(key string) error {
 	if err != nil {
 		return err
 	}
-	return d.runUiInput("keyEvent", code)
+	return d.runUiInput(harmonyUiOpKeyEvent, code)
 }
 
 func (d *HarmonyDevice) PressKeys(combos []KeyCombo) error {
@@ -350,7 +387,7 @@ func (d *HarmonyDevice) PressKeys(combos []KeyCombo) error {
 			return err
 		}
 		args := make([]string, 0, len(combo.Modifiers)+2)
-		args = append(args, "keyEvent")
+		args = append(args, harmonyUiOpKeyEvent)
 		for _, mod := range combo.Modifiers {
 			modCode, ok := harmonyModifierKeycodes[mod]
 			if !ok {
@@ -362,38 +399,38 @@ func (d *HarmonyDevice) PressKeys(combos []KeyCombo) error {
 		resolved[i] = args
 	}
 
-	for _, args := range resolved {
-		if err := d.runUiInput(args...); err != nil {
-			return err
-		}
-	}
-	return nil
+	return d.runUiInputBatch(resolved)
 }
 
 func (d *HarmonyDevice) SendKeys(text string) error {
+	ops := buildHarmonySendKeysOps(text)
+	return d.runUiInputBatch(ops)
+}
+
+func buildHarmonySendKeysOps(text string) [][]string {
+	var ops [][]string
 	// Normalize CRLF and split around newlines so each line break is sent as Enter.
 	normalized := strings.ReplaceAll(text, "\r\n", "\n")
 	lines := strings.Split(normalized, "\n")
 	for i, line := range lines {
-		if err := d.sendSingleLineKeys(line); err != nil {
-			return err
-		}
+		ops = append(ops, buildHarmonyLineOps(line)...)
 		if i < len(lines)-1 {
-			if err := d.runUiInput("keyEvent", harmonyKeyEnter); err != nil {
-				return err
-			}
+			ops = append(ops, []string{harmonyUiOpKeyEvent, harmonyKeyEnter})
 		}
 	}
-	return nil
+	return ops
 }
 
-func (d *HarmonyDevice) sendSingleLineKeys(text string) error {
+func buildHarmonyLineOps(text string) [][]string {
+	var ops [][]string
 	for text != "" {
 		afterDeletes := strings.TrimLeft(text, deleteCharacters)
 		deletes := text[:len(text)-len(afterDeletes)]
-		if deletes != "" {
-			if err := d.pressHarmonyDeletes(deletes); err != nil {
-				return err
+		for _, ch := range deletes {
+			if ch == '\x7f' {
+				ops = append(ops, []string{harmonyUiOpKeyEvent, harmonyKeyForwardDl})
+			} else {
+				ops = append(ops, []string{harmonyUiOpKeyEvent, harmonyKeyBackspace})
 			}
 		}
 
@@ -403,39 +440,28 @@ func (d *HarmonyDevice) sendSingleLineKeys(text string) error {
 		}
 		chunk := afterDeletes[:end]
 		if chunk != "" {
-			if err := d.runUiInput("text", chunk); err != nil {
-				return err
-			}
+			ops = append(ops, []string{"text", chunk})
 		}
 		text = afterDeletes[end:]
 	}
-	return nil
-}
-
-func (d *HarmonyDevice) pressHarmonyDeletes(deletes string) error {
-	combos := make([]KeyCombo, len(deletes))
-	for i, ch := range deletes {
-		combos[i].Key = harmonyKeyNameBackspace
-		if ch == '\x7f' {
-			combos[i].Key = harmonyKeyNameForwardDelete
-		}
-	}
-	return d.PressKeys(combos)
+	return ops
 }
 
 // Fill replaces the text of the focused text field by selecting all (Ctrl+A),
-// deleting the selection, and typing the new text (if non-empty).
+// deleting the selection, and typing the new text (if non-empty) in a single
+// hdc shell round-trip.
 func (d *HarmonyDevice) Fill(text string) error {
-	if err := d.runUiInput("keyEvent", harmonyKeyCtrlLeft, harmonyKeyA); err != nil {
-		return fmt.Errorf("HarmonyDevice: failed to select all text: %w", err)
+	ops := [][]string{
+		{harmonyUiOpKeyEvent, harmonyKeyCtrlLeft, harmonyKeyA},
+		{harmonyUiOpKeyEvent, harmonyKeyBackspace},
 	}
-	if err := d.runUiInput("keyEvent", harmonyKeyBackspace); err != nil {
-		return fmt.Errorf("HarmonyDevice: failed to delete selected text: %w", err)
+	if text != "" {
+		ops = append(ops, buildHarmonySendKeysOps(text)...)
 	}
-	if text == "" {
-		return nil
+	if err := d.runUiInputBatch(ops); err != nil {
+		return fmt.Errorf("HarmonyDevice: failed to fill text: %w", err)
 	}
-	return d.SendKeys(text)
+	return nil
 }
 
 func (d *HarmonyDevice) GetClipboard() (string, error) {

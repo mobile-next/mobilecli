@@ -56,6 +56,7 @@ type HarmonyDevice struct {
 	deviceType string
 
 	abilityCache sync.Map // bundleName -> harmonyLaunchTarget
+	versionCache sync.Map // bundleName -> versionName
 
 	// hdcRunner allows unit tests to intercept hdc invocations without a device.
 	hdcRunner func(ctx context.Context, args ...string) ([]byte, error)
@@ -482,20 +483,31 @@ func parseHarmonyRenderScreenOutput(output string) (harmonyScreenMetrics, bool) 
 }
 
 func (d *HarmonyDevice) getScreenMetrics() (harmonyScreenMetrics, error) {
+	// RenderService screen query is ~4x faster than DisplayManagerService on
+	// HarmonyOS, so prefer it when only screen dimensions are needed.
+	if out, err := d.runHdcShell("hidumper", "-s", "RenderService", "-a", "screen"); err == nil {
+		if m, ok := parseHarmonyRenderScreenOutput(string(out)); ok {
+			return m, nil
+		}
+	}
+
+	out, err := d.runHdcShell("hidumper", "-s", "DisplayManagerService", "-a", "-a")
+	if err != nil {
+		return harmonyScreenMetrics{}, fmt.Errorf("failed to query HarmonyOS screen size: %w", err)
+	}
+	if m, ok := parseHarmonyDMSOutput(string(out)); ok {
+		return m, nil
+	}
+	return harmonyScreenMetrics{}, fmt.Errorf("failed to parse HarmonyOS screen size")
+}
+
+func (d *HarmonyDevice) getOrientationMetrics() (harmonyScreenMetrics, error) {
 	if out, err := d.runHdcShell("hidumper", "-s", "DisplayManagerService", "-a", "-a"); err == nil {
 		if m, ok := parseHarmonyDMSOutput(string(out)); ok {
 			return m, nil
 		}
 	}
-
-	out, err := d.runHdcShell("hidumper", "-s", "RenderService", "-a", "screen")
-	if err != nil {
-		return harmonyScreenMetrics{}, fmt.Errorf("failed to query HarmonyOS screen size: %w", err)
-	}
-	if m, ok := parseHarmonyRenderScreenOutput(string(out)); ok {
-		return m, nil
-	}
-	return harmonyScreenMetrics{}, fmt.Errorf("failed to parse HarmonyOS screen size")
+	return d.getScreenMetrics()
 }
 
 func (d *HarmonyDevice) Info() (*FullDeviceInfo, error) {
@@ -523,7 +535,7 @@ func (d *HarmonyDevice) Info() (*FullDeviceInfo, error) {
 }
 
 func (d *HarmonyDevice) GetOrientation() (string, error) {
-	metrics, err := d.getScreenMetrics()
+	metrics, err := d.getOrientationMetrics()
 	if err != nil {
 		return "", fmt.Errorf("failed to get HarmonyOS orientation: %w", err)
 	}
@@ -546,26 +558,19 @@ func (d *HarmonyDevice) SetOrientation(orientation string) error {
 	return fmt.Errorf("setting screen orientation via hdc is not supported on HarmonyOS")
 }
 
-func (d *HarmonyDevice) TakeScreenshot(opts ScreenshotOptions) ([]byte, error) {
-	remotePath := fmt.Sprintf("%scap-%s.png", harmonyRemoteTmpPrefix, uuid.NewString())
-	defer func() {
-		_, _ = d.runHdcShell("rm", "-f", remotePath)
-	}()
-
-	out, code, err := d.runHdcShellChecked(harmonyUiTest, "screenCap", "-p", remotePath)
-	if err != nil || code != 0 {
-		return nil, fmt.Errorf("failed to capture HarmonyOS screenshot (exit %d): %s", code, strings.TrimSpace(string(out)))
-	}
-
+func (d *HarmonyDevice) pullRemoteScreenshot(remotePath string) ([]byte, error) {
 	tmpDir, err := os.MkdirTemp("", "mobilecli-hm-cap-*")
 	if err != nil {
 		return nil, fmt.Errorf("failed to create temp directory for screenshot: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	localPath := filepath.Join(tmpDir, "screenshot.png")
+	localPath := filepath.Join(tmpDir, "screenshot")
 	recvOut, err := d.runHdcCommand("file", "recv", remotePath, localPath)
-	if err != nil || strings.Contains(string(recvOut), harmonyHdcFailMarker) {
+	if err != nil {
+		return nil, formatHdcExecError("failed to pull HarmonyOS screenshot", string(recvOut), err)
+	}
+	if strings.Contains(string(recvOut), harmonyHdcFailMarker) {
 		return nil, fmt.Errorf("failed to pull HarmonyOS screenshot: %s", strings.TrimSpace(string(recvOut)))
 	}
 
@@ -573,8 +578,69 @@ func (d *HarmonyDevice) TakeScreenshot(opts ScreenshotOptions) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to read pulled screenshot: %w", err)
 	}
+	return data, nil
+}
+
+func (d *HarmonyDevice) takeScreenshotWithSnapshotDisplay() ([]byte, error) {
+	remotePath := fmt.Sprintf("%scap-%s.jpeg", harmonyRemoteTmpPrefix, uuid.NewString())
+	defer func() {
+		_, _ = d.runHdcShell("rm", "-f", "--", remotePath)
+	}()
+
+	out, code, err := d.runHdcShellChecked("snapshot_display", "-f", remotePath)
+	text := strings.TrimSpace(string(out))
+	if err != nil || code != 0 || strings.Contains(text, "error:") {
+		return nil, fmt.Errorf("snapshot_display failed (exit %d): %s", code, text)
+	}
+
+	data, err := d.pullRemoteScreenshot(remotePath)
+	if err != nil {
+		return nil, err
+	}
+	if !utils.IsJPEG(data) {
+		return nil, fmt.Errorf("unexpected screenshot format from snapshot_display (%d bytes)", len(data))
+	}
+	return data, nil
+}
+
+func (d *HarmonyDevice) takeScreenshotWithUiTest() ([]byte, error) {
+	remotePath := fmt.Sprintf("%scap-%s.png", harmonyRemoteTmpPrefix, uuid.NewString())
+	defer func() {
+		_, _ = d.runHdcShell("rm", "-f", "--", remotePath)
+	}()
+
+	out, code, err := d.runHdcShellChecked(harmonyUiTest, "screenCap", "-p", remotePath)
+	if err != nil || code != 0 {
+		return nil, fmt.Errorf("failed to capture HarmonyOS screenshot (exit %d): %s", code, strings.TrimSpace(string(out)))
+	}
+
+	data, err := d.pullRemoteScreenshot(remotePath)
+	if err != nil {
+		return nil, err
+	}
 	if !utils.IsPNG(data) {
 		return nil, fmt.Errorf("unexpected screenshot format from uitest screenCap (%d bytes)", len(data))
+	}
+	return data, nil
+}
+
+func (d *HarmonyDevice) TakeScreenshot(opts ScreenshotOptions) ([]byte, error) {
+	var data []byte
+	var err error
+
+	// Prefer native JPEG capture via snapshot_display when JPEG is requested;
+	// it is ~2x faster than capturing and transferring full-resolution PNG.
+	if opts.Format == "jpeg" {
+		data, err = d.takeScreenshotWithSnapshotDisplay()
+		if err != nil {
+			utils.Verbose("snapshot_display failed (%v), falling back to uitest screenCap", err)
+		}
+	}
+	if len(data) == 0 {
+		data, err = d.takeScreenshotWithUiTest()
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	return utils.ProcessScreenshot(
@@ -667,10 +733,18 @@ func resolveModuleMainAbility(bundleName string, mod harmonyHapModuleInfo) strin
 	if mod.MainElementName == "" {
 		return ""
 	}
-	shortMain := strings.TrimPrefix(mod.MainElementName, bundleName+".")
+	// Exact entry-ability names must win over shortened matches.
 	for _, ab := range mod.AbilityInfos {
-		if ab.Name == mod.MainElementName || ab.Name == shortMain {
+		if ab.Name == mod.MainElementName {
 			return ab.Name
+		}
+	}
+	shortMain := strings.TrimPrefix(mod.MainElementName, bundleName+".")
+	if shortMain != mod.MainElementName {
+		for _, ab := range mod.AbilityInfos {
+			if ab.Name == shortMain {
+				return ab.Name
+			}
 		}
 	}
 	return mod.MainElementName
@@ -804,7 +878,8 @@ func (d *HarmonyDevice) LaunchApp(bundleID string, opts LaunchOptions) error {
 	}
 
 	var target harmonyLaunchTarget
-	if opts.Activity != "" {
+	autoResolved := opts.Activity == ""
+	if !autoResolved {
 		target = harmonyLaunchTarget{abilityName: opts.Activity}
 	} else {
 		target, err = d.resolveLaunchTarget(bundleID)
@@ -822,6 +897,9 @@ func (d *HarmonyDevice) LaunchApp(bundleID string, opts LaunchOptions) error {
 	out, code, err := d.runHdcShellChecked(argv...)
 	text := strings.TrimSpace(string(out))
 	if err != nil || code != 0 || strings.Contains(text, "error:") || strings.Contains(text, "fail:") {
+		if autoResolved {
+			d.abilityCache.Delete(bundleID)
+		}
 		return fmt.Errorf("failed to launch app %s: %s", bundleID, text)
 	}
 	return nil
@@ -845,8 +923,9 @@ func (d *HarmonyDevice) InstallApp(path string) error {
 	if err != nil || strings.Contains(text, harmonyHdcFailMarker) || strings.Contains(text, "error:") || strings.Contains(text, "msg:error") {
 		return fmt.Errorf("failed to install app: %s", text)
 	}
-	// An updated HAP may change its module or entry ability; invalidate cached targets.
+	// An updated HAP may change its module, entry ability, or version; invalidate caches.
 	d.abilityCache.Clear()
+	d.versionCache.Clear()
 	return nil
 }
 
@@ -860,6 +939,7 @@ func (d *HarmonyDevice) UninstallApp(packageName string) (*InstalledAppInfo, err
 		return nil, fmt.Errorf("failed to uninstall app %s: %s", packageName, text)
 	}
 	d.abilityCache.Delete(packageName)
+	d.versionCache.Delete(packageName)
 	return &InstalledAppInfo{PackageName: packageName}, nil
 }
 
@@ -941,10 +1021,7 @@ func (d *HarmonyDevice) GetForegroundApp() (*ForegroundAppInfo, error) {
 		return nil, fmt.Errorf("could not determine foreground app on HarmonyOS device %s", d.id)
 	}
 
-	version := ""
-	if dump, err := d.inspectBundle(bundleName); err == nil {
-		version = dump.VersionName
-	}
+	version := d.resolveBundleVersion(bundleName)
 
 	return &ForegroundAppInfo{
 		PackageName: bundleName,
@@ -952,6 +1029,20 @@ func (d *HarmonyDevice) GetForegroundApp() (*ForegroundAppInfo, error) {
 		Version:     version,
 		Activity:    abilityName,
 	}, nil
+}
+
+func (d *HarmonyDevice) resolveBundleVersion(bundleName string) string {
+	if cached, ok := d.versionCache.Load(bundleName); ok {
+		if ver, valid := cached.(string); valid {
+			return ver
+		}
+	}
+	dump, err := d.inspectBundle(bundleName)
+	if err != nil {
+		return ""
+	}
+	d.versionCache.Store(bundleName, dump.VersionName)
+	return dump.VersionName
 }
 
 var harmonyCrashFileRe = regexp.MustCompile(`^(?:cppcrash|jscrash|appfreeze)-([^-]+)-\d+-(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})`)

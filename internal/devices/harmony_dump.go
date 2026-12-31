@@ -3,12 +3,11 @@ package devices
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 
+	"al.essio.dev/pkg/shellescape"
 	"github.com/google/uuid"
 	"github.com/mobile-next/mobilecli/internal/types"
 )
@@ -60,32 +59,23 @@ func parseHarmonyBounds(bounds string) types.ScreenElementRect {
 
 func (d *HarmonyDevice) dumpHarmonyLayoutBytes() ([]byte, error) {
 	remotePath := fmt.Sprintf("%slayout-%s.json", harmonyRemoteTmpPrefix, uuid.NewString())
-	defer func() {
-		_, _ = d.runHdcShell("rm", "-f", remotePath)
-	}()
+	quotedPath := shellescape.Quote(remotePath)
 
-	out, code, err := d.runHdcShellChecked(harmonyUiTest, "dumpLayout", "-p", remotePath)
-	if err != nil || code != 0 {
+	// Capture, stream, and clean up the layout JSON in a single hdc round-trip
+	// instead of three sequential commands (dumpLayout + file recv + rm).
+	cmd := fmt.Sprintf(
+		"out=$(%s dumpLayout -p %s 2>&1); rc=$?; if [ $rc -eq 0 ] && [ -s %s ]; then cat %s; else printf '%%s' \"$out\"; [ $rc -eq 0 ] && rc=1; fi; rm -f -- %s; (exit $rc)",
+		harmonyUiTest, quotedPath, quotedPath, quotedPath, quotedPath,
+	)
+
+	out, code, err := d.runHdcRawShellChecked(cmd)
+	if err != nil {
+		return nil, fmt.Errorf("uitest dumpLayout failed: %w", err)
+	}
+	if code != 0 {
 		return nil, fmt.Errorf("uitest dumpLayout failed (exit %d): %s", code, strings.TrimSpace(string(out)))
 	}
-
-	tmpDir, err := os.MkdirTemp("", "mobilecli-hm-dump-*")
-	if err != nil {
-		return nil, fmt.Errorf("failed to create temp directory for layout dump: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(tmpDir) }()
-
-	localPath := filepath.Join(tmpDir, "layout.json")
-	recvOut, err := d.runHdcCommand("file", "recv", remotePath, localPath)
-	if err != nil || strings.Contains(string(recvOut), harmonyHdcFailMarker) {
-		return nil, fmt.Errorf("failed to pull layout dump: %s", strings.TrimSpace(string(recvOut)))
-	}
-
-	data, err := os.ReadFile(localPath) // #nosec G304 -- path is created inside our own temp dir
-	if err != nil {
-		return nil, fmt.Errorf("failed to read layout dump: %w", err)
-	}
-	return data, nil
+	return out, nil
 }
 
 func (d *HarmonyDevice) dumpHarmonyLayout() (*harmonyLayoutNode, error) {
