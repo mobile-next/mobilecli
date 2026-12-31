@@ -4,7 +4,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
 import type {Device, InstalledApp, Point, UIElement, UIDumpResponse, ForegroundAppResponse} from './types';
-import {adb, adbSerialOf, adbShell, isDeviceAwake, wakeDeviceAndDismissKeyguard, withSlowNetwork} from './adb';
+import {adb, adbSerialOf, adbShell, avdNameOf, isDeviceAwake, runningEmulatorSerials, wakeDeviceAndDismissKeyguard, withSlowNetwork} from './adb';
 import {coverageEnv} from './coverage';
 import {describeFsEdgeCases, type FsCommands} from './fs-edge-cases';
 import {eventually} from './poll';
@@ -969,6 +969,31 @@ test.describe('Android Tests', () => {
 			const names = entries.map((e: any) => e.name);
 			expect(names).not.toContain('mobilecli-test');
 		});
+	});
+});
+
+// apart from 'Android Tests', whose beforeAll needs the adb serial of the device:
+// this only asks mobilecli, so it also runs when that lookup fails
+test.describe('Android emulator discovery', () => {
+	// mobilecli names an emulator by its avd. A running emulator listed under its adb
+	// serial (emulator-5554) is also listed as an offline avd, and 'device boot' never
+	// finds the emulator it started. Android 11 (api 30) images give the avd name only
+	// in ro.kernel.qemu.avd_name, not in ro.boot.qemu.avd_name.
+	test('lists every running emulator once, by its avd name', ({deviceType}) => {
+		test.skip(deviceType !== 'emulator', 'only an emulator has an avd');
+
+		// what adb sees, so an emulator that discovery leaves out fails the test. An
+		// emulator that gives no avd name at all is listed under its serial.
+		const serials = runningEmulatorSerials();
+		test.skip(serials.length === 0, 'No running Android emulator found');
+		const expected = serials.map(serial => avdNameOf(serial) || serial).sort();
+
+		const devices: Device[] = mobilecli(['devices', '--platform', 'android', '--type', 'emulator', '--include-offline']).devices;
+		const running = devices.filter(device => device.state === 'online').map(device => device.id).sort();
+
+		expect(running).toEqual(expected);
+		const ids = devices.map(device => device.id);
+		expect(new Set(ids).size).toBe(ids.length);
 	});
 });
 

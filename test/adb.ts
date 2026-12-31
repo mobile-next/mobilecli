@@ -9,14 +9,51 @@ export function adbSerialOf(device: Device): string {
 	if (device.type === 'real') {
 		return device.id;
 	}
-	const serials = adb([], ['devices']).split('\n')
-		.filter(line => line.startsWith('emulator-'))
-		.map(line => line.split('\t')[0]);
-	const serial = serials.find(candidate => adb(['-s', candidate], ['emu', 'avd', 'name']).split('\n')[0].trim() === device.id);
+	const serials = runningEmulatorSerials();
+	// stops at the first match, so another emulator that cannot be read is no reason to fail
+	const serial = serials.find(candidate => {
+		try {
+			return avdNameOf(candidate) === device.id;
+		} catch {
+			return false;
+		}
+	});
 	if (!serial) {
-		throw new Error(`no running emulator is the avd ${device.id} (emulators: ${serials.join(', ')})`);
+		const running = serials.map(candidate => `${candidate} is ${describeAvdOf(candidate)}`).join(', ');
+		throw new Error(`no running emulator is the avd ${device.id} (${running || 'no emulator is running'})`);
 	}
 	return serial;
+}
+
+// the serials of the emulators that adb lists as ready ('device')
+export function runningEmulatorSerials(): string[] {
+	return adb([], ['devices']).split('\n')
+		.map(line => line.trim().split('\t'))
+		.filter(([serial, state]) => serial.startsWith('emulator-') && state === 'device')
+		.map(([serial]) => serial);
+}
+
+// the avd name, read as mobilecli reads it (getAVDName in internal/devices/android.go):
+// newer images give it in ro.boot.qemu.avd_name, Android 11 (api 30) only in
+// ro.kernel.qemu.avd_name. 'adb emu avd name' is not used: adb 37 sends the command
+// to the emulator console but prints none of its reply. Throws when adb fails.
+export function avdNameOf(serial: string): string {
+	for (const property of ['ro.boot.qemu.avd_name', 'ro.kernel.qemu.avd_name']) {
+		const name = adb(['-s', serial], ['shell', 'getprop', property]).trim();
+		if (name) {
+			return name;
+		}
+	}
+	return '';
+}
+
+// the avd of an emulator for an error message, which reading it must not break
+function describeAvdOf(serial: string): string {
+	try {
+		return avdNameOf(serial) || 'an unnamed avd';
+	} catch (error: any) {
+		return `unreadable (${String(error.message).split('\n')[0]})`;
+	}
 }
 
 function adbPath(): string {
