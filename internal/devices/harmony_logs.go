@@ -10,6 +10,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
+)
+
+const (
+	harmonyPidLookupTimeout = 2 * time.Second
+	harmonyPidCacheTTL      = 30 * time.Second
 )
 
 // hilog line format:
@@ -44,47 +50,65 @@ func parseHilogLine(line string) *LogEntry {
 	}
 }
 
-type harmonyPidCache struct {
-	mu    sync.Mutex
-	names map[int]string
+type harmonyPidCacheEntry struct {
+	name      string
+	expiresAt time.Time
 }
 
-func (c *harmonyPidCache) resolveProcessName(d *HarmonyDevice, pid int) string {
+type harmonyPidCache struct {
+	mu    sync.Mutex
+	names map[int]harmonyPidCacheEntry
+	now   func() time.Time
+}
+
+func newHarmonyPidCache() *harmonyPidCache {
+	return &harmonyPidCache{
+		names: make(map[int]harmonyPidCacheEntry),
+		now:   time.Now,
+	}
+}
+
+func (c *harmonyPidCache) resolveProcessName(ctx context.Context, d *HarmonyDevice, pid int) string {
 	if pid <= 0 {
 		return ""
 	}
+	now := c.now()
 	c.mu.Lock()
-	name, ok := c.names[pid]
+	entry, ok := c.names[pid]
 	c.mu.Unlock()
-	if ok {
-		return name
+	if ok && now.Before(entry.expiresAt) {
+		return entry.name
 	}
+
+	lookupCtx, cancel := context.WithTimeout(ctx, harmonyPidLookupTimeout)
+	defer cancel()
 
 	// hdc shell always exits 0 even when the remote command fails, so discard
 	// stderr and treat any empty or error output as unknown.
-	out, err := d.runHdcCommand(harmonyHdcShell, fmt.Sprintf("cat /proc/%d/cmdline 2>/dev/null", pid))
-	if err != nil || len(out) == 0 {
-		c.mu.Lock()
-		c.names[pid] = ""
-		c.mu.Unlock()
-		return ""
-	}
-	first, _, _ := bytes.Cut(out, []byte{0})
-	raw := strings.TrimSpace(string(first))
-	if raw == "" || strings.Contains(raw, "No such file") || strings.Contains(raw, "Permission denied") {
-		name = ""
-	} else {
-		name = processNameFromPath(raw)
+	out, err := d.runHdcCommandContext(lookupCtx, harmonyHdcShell, fmt.Sprintf("cat /proc/%d/cmdline 2>/dev/null", pid))
+	name := ""
+	if err == nil && len(out) > 0 {
+		first, _, _ := bytes.Cut(out, []byte{0})
+		raw := strings.TrimSpace(string(first))
+		if raw != "" && !strings.Contains(raw, "No such file") && !strings.Contains(raw, "Permission denied") {
+			name = processNameFromPath(raw)
+		}
 	}
 
-	c.mu.Lock()
-	c.names[pid] = name
-	c.mu.Unlock()
+	// Don't cache a cancelled lookup so subsequent streams aren't poisoned.
+	if ctx.Err() == nil {
+		c.mu.Lock()
+		c.names[pid] = harmonyPidCacheEntry{
+			name:      name,
+			expiresAt: c.now().Add(harmonyPidCacheTTL),
+		}
+		c.mu.Unlock()
+	}
 	return name
 }
 
 func (d *HarmonyDevice) StreamLogs(ctx context.Context, onLog func(LogEntry) bool) error {
-	pidCache := &harmonyPidCache{names: make(map[int]string)}
+	pidCache := newHarmonyPidCache()
 	cmd := exec.CommandContext(ctx, getHdcPath(), "-t", d.id, harmonyHdcShell, "hilog")
 
 	stdout, err := cmd.StdoutPipe()
@@ -103,7 +127,7 @@ func (d *HarmonyDevice) StreamLogs(ctx context.Context, onLog func(LogEntry) boo
 		if entry == nil {
 			continue
 		}
-		entry.Process = pidCache.resolveProcessName(d, entry.PID)
+		entry.Process = pidCache.resolveProcessName(ctx, d, entry.PID)
 		if !onLog(*entry) {
 			_ = cmd.Process.Kill()
 			stoppedByCaller = true

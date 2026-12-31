@@ -216,15 +216,15 @@ func collectHarmonyElements(nodes []harmonyLayoutNode, opts DumpOptions, hasAppW
 }
 
 func extractForegroundFromLayout(root *harmonyLayoutNode) (bundleName, abilityName string, ok bool) {
-	// Prefer a non-sceneboard app window first.
+	// Prefer a visible non-sceneboard app window first.
 	for _, child := range root.Children {
 		b := child.Attributes.BundleName
-		if b != "" && b != harmonySceneboardBundle {
+		if b != "" && b != harmonySceneboardBundle && child.Attributes.Visible != harmonyAttrFalse {
 			return b, child.Attributes.AbilityName, true
 		}
 	}
 	for _, child := range root.Children {
-		if child.Attributes.BundleName != "" {
+		if child.Attributes.BundleName != "" && child.Attributes.Visible != harmonyAttrFalse {
 			return child.Attributes.BundleName, child.Attributes.AbilityName, true
 		}
 	}

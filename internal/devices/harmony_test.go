@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mobile-next/mobilecli/internal/devices/devicekit"
 	"github.com/stretchr/testify/assert"
@@ -226,12 +228,14 @@ func TestHarmonyDeviceInputCommands(t *testing.T) {
 		deviceType: DeviceTypeReal,
 		hdcRunner: func(_ context.Context, args ...string) ([]byte, error) {
 			recorded = append(recorded, args)
-			return []byte("No Error\n"), nil
+			return []byte("No Error\n__MOBILECLI_RC__:0\n"), nil
 		},
 	}
 
 	require.NoError(t, dev.Tap(100, 200))
-	require.NoError(t, dev.LongPress(100, 200, 800))
+	require.NoError(t, dev.LongPress(100, 200, 500))
+	require.NoError(t, dev.LongPress(100, 200, 0))
+	assert.Error(t, dev.LongPress(100, 200, 3000))
 	require.NoError(t, dev.Swipe(100, 500, 100, 100, 500))
 	require.NoError(t, dev.PressButton("HOME"))
 	require.NoError(t, dev.PressButton("BACK"))
@@ -251,7 +255,7 @@ func TestHarmonyDeviceInputCommands(t *testing.T) {
 		{Type: "pointerUp", Button: 1},
 	}))
 
-	// Drag with hold via Gesture
+	// Drag with default pickup hold (500ms) via Gesture
 	require.NoError(t, dev.Gesture([]devicekit.TapAction{
 		{Type: "pointerMove", X: 10, Y: 20},
 		{Type: "pointerDown"},
@@ -260,20 +264,58 @@ func TestHarmonyDeviceInputCommands(t *testing.T) {
 		{Type: "pointerUp"},
 	}))
 
-	require.GreaterOrEqual(t, len(recorded), 10)
-	assert.Equal(t, []string{"shell", "uitest uiInput click 100 200"}, recorded[0])
-	assert.Equal(t, []string{"shell", "uitest uiInput longClick 100 200"}, recorded[1])
-	assert.Equal(t, []string{"shell", "uitest uiInput swipe 100 500 100 100 800"}, recorded[2])
-	assert.Equal(t, []string{"shell", "uitest uiInput keyEvent Home"}, recorded[3])
-	assert.Equal(t, []string{"shell", "uitest uiInput keyEvent Back"}, recorded[4])
+	// Drag with unsupported custom hold (3000ms) must be rejected
+	assert.Error(t, dev.Gesture([]devicekit.TapAction{
+		{Type: "pointerMove", X: 10, Y: 20},
+		{Type: "pointerDown"},
+		{Type: "pause", Duration: 3000},
+		{Type: "pointerMove", X: 300, Y: 400, Duration: 800},
+		{Type: "pointerUp"},
+	}))
 
-	// Check doubleClick and drag were emitted
-	var joined []string
+	// Multi-segment gesture path must be rejected instead of collapsing to click
+	assert.Error(t, dev.Gesture([]devicekit.TapAction{
+		{Type: "pointerMove", X: 10, Y: 20},
+		{Type: "pointerDown"},
+		{Type: "pointerMove", X: 100, Y: 20, Duration: 100},
+		{Type: "pointerMove", X: 100, Y: 100, Duration: 100},
+		{Type: "pointerMove", X: 10, Y: 20, Duration: 100},
+		{Type: "pointerUp"},
+	}))
+
+	require.GreaterOrEqual(t, len(recorded), 11)
+	assert.Contains(t, recorded[0][1], "uitest uiInput click 100 200;")
+	assert.Contains(t, recorded[1][1], "uitest uiInput longClick 100 200;")
+	assert.Contains(t, recorded[2][1], "uitest uiInput longClick 100 200;")
+	assert.Contains(t, recorded[3][1], "uitest uiInput swipe 100 500 100 100 800;")
+	assert.Contains(t, recorded[4][1], "uitest uiInput keyEvent Home;")
+	assert.Contains(t, recorded[5][1], "uitest uiInput keyEvent Back;")
+
+	var allCmds []string
 	for _, call := range recorded {
-		joined = append(joined, strings.Join(call, " "))
+		if len(call) >= 2 {
+			allCmds = append(allCmds, call[1])
+		}
 	}
-	assert.Contains(t, joined, "shell uitest uiInput doubleClick 50 60")
-	assert.Contains(t, joined, "shell uitest uiInput drag 10 20 300 400 598")
+	joined := strings.Join(allCmds, "\n")
+	assert.Contains(t, joined, "uitest uiInput doubleClick 50 60;")
+	assert.Contains(t, joined, "uitest uiInput drag 10 20 300 400 598;")
+}
+
+func TestHarmonyUiInputFailsWhenDeviceDisconnected(t *testing.T) {
+	dev := &HarmonyDevice{
+		id:         "test-harmony",
+		state:      StateOnline,
+		deviceType: DeviceTypeReal,
+		hdcRunner: func(_ context.Context, _ ...string) ([]byte, error) {
+			// hdc exits 0 on transport failures with no remote exit marker.
+			return []byte("[Fail]Device not founded or connected.\n"), nil
+		},
+	}
+
+	assert.Error(t, dev.Tap(10, 20))
+	assert.Error(t, dev.Swipe(10, 20, 30, 40, 500))
+	assert.Error(t, dev.PressButton("HOME"))
 }
 
 func TestHarmonyDeviceLaunchAppAndURL(t *testing.T) {
@@ -287,7 +329,7 @@ func TestHarmonyDeviceLaunchAppAndURL(t *testing.T) {
 			if len(args) >= 2 && strings.Contains(args[1], "bm dump -n") {
 				return []byte(`com.example.app: {"entryModuleName":"entry","hapModuleInfos":[{"name":"entry","moduleType":1,"mainElementName":"EntryAbility"}]}`), nil
 			}
-			return []byte("start ability successfully.\n"), nil
+			return []byte("start ability successfully.\n__MOBILECLI_RC__:0\n"), nil
 		},
 	}
 
@@ -302,6 +344,110 @@ func TestHarmonyDeviceLaunchAppAndURL(t *testing.T) {
 	assert.Error(t, dev.LaunchApp("com.example.app", LaunchOptions{Env: map[string]string{"A": "1"}}))
 }
 
+func TestHarmonyInstallInvalidatesAbilityCacheAndClearRunsSeparateCleanups(t *testing.T) {
+	var cleanCmds []string
+	abilityName := "OldAbility"
+	installShouldFail := true
+
+	dev := &HarmonyDevice{
+		id:         "test-harmony",
+		state:      StateOnline,
+		deviceType: DeviceTypeReal,
+		hdcRunner: func(_ context.Context, args ...string) ([]byte, error) {
+			if len(args) >= 1 && args[0] == "install" {
+				if installShouldFail {
+					return []byte("[Fail]install error\n"), nil
+				}
+				abilityName = "NewAbility"
+				return []byte("install bundle successfully.\n"), nil
+			}
+			if len(args) >= 2 && strings.Contains(args[1], "bm dump -n") {
+				return []byte(fmt.Sprintf(`com.example.app: {"entryModuleName":"entry","hapModuleInfos":[{"name":"entry","moduleType":1,"mainElementName":"%s"}]}`, abilityName)), nil
+			}
+			if len(args) >= 2 && strings.Contains(args[1], "bm clean") {
+				cleanCmds = append(cleanCmds, args[1])
+				return []byte("clean bundle data files successfully.\n__MOBILECLI_RC__:0\n"), nil
+			}
+			return []byte("ok\n__MOBILECLI_RC__:0\n"), nil
+		},
+	}
+
+	target, err := dev.resolveLaunchTarget("com.example.app")
+	require.NoError(t, err)
+	assert.Equal(t, "OldAbility", target.abilityName)
+
+	// Failed install must preserve cached target.
+	assert.Error(t, dev.InstallApp("/tmp/app.hap"))
+	target, err = dev.resolveLaunchTarget("com.example.app")
+	require.NoError(t, err)
+	assert.Equal(t, "OldAbility", target.abilityName)
+
+	// Successful install must invalidate cached targets so new ability is resolved.
+	installShouldFail = false
+	require.NoError(t, dev.InstallApp("/tmp/app.hap"))
+	target, err = dev.resolveLaunchTarget("com.example.app")
+	require.NoError(t, err)
+	assert.Equal(t, "NewAbility", target.abilityName)
+
+	// ClearApp must issue separate `bm clean -d` and `bm clean -c` calls.
+	require.NoError(t, dev.ClearApp("com.example.app"))
+	require.Len(t, cleanCmds, 2)
+	assert.Contains(t, cleanCmds[0], "bm clean -n com.example.app -d;")
+	assert.Contains(t, cleanCmds[1], "bm clean -n com.example.app -c;")
+}
+
+func TestExtractForegroundFromLayoutSkipsInvisibleWindows(t *testing.T) {
+	root := &harmonyLayoutNode{
+		Children: []harmonyLayoutNode{
+			{Attributes: harmonyLayoutAttributes{BundleName: "com.hidden.app", AbilityName: "HiddenAbility", Visible: "false"}},
+			{Attributes: harmonyLayoutAttributes{BundleName: "com.visible.app", AbilityName: "MainAbility", Visible: "true"}},
+		},
+	}
+
+	bundle, ability, ok := extractForegroundFromLayout(root)
+	require.True(t, ok)
+	assert.Equal(t, "com.visible.app", bundle)
+	assert.Equal(t, "MainAbility", ability)
+}
+
+func TestHarmonyPidCacheExpiryAndContextCancellation(t *testing.T) {
+	now := time.Date(2026, 12, 31, 16, 0, 0, 0, time.UTC)
+	cache := &harmonyPidCache{
+		names: make(map[int]harmonyPidCacheEntry),
+		now:   func() time.Time { return now },
+	}
+
+	calls := 0
+	procName := "/system/bin/app_old"
+	dev := &HarmonyDevice{
+		id: "test-harmony",
+		hdcRunner: func(ctx context.Context, _ ...string) ([]byte, error) {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			calls++
+			return []byte(procName + "\x00"), nil
+		},
+	}
+
+	ctx := context.Background()
+	assert.Equal(t, "app_old", cache.resolveProcessName(ctx, dev, 1234))
+	assert.Equal(t, "app_old", cache.resolveProcessName(ctx, dev, 1234))
+	assert.Equal(t, 1, calls)
+
+	// After TTL expires, PID reuse refreshes the process name.
+	procName = "/system/bin/app_new"
+	now = now.Add(harmonyPidCacheTTL + time.Second)
+	assert.Equal(t, "app_new", cache.resolveProcessName(ctx, dev, 1234))
+	assert.Equal(t, 2, calls)
+
+	// Cancelled context stops lookup without caching a poisoned empty result.
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	assert.Equal(t, "", cache.resolveProcessName(cancelled, dev, 9999))
+	assert.Equal(t, "app_new", cache.resolveProcessName(ctx, dev, 9999))
+}
+
 func TestFindHdcInSDK(t *testing.T) {
 	tmp := t.TempDir()
 	v9 := filepath.Join(tmp, "9.0.0", "toolchains")
@@ -311,14 +457,18 @@ func TestFindHdcInSDK(t *testing.T) {
 	require.NoError(t, os.MkdirAll(v23, 0o755))
 	require.NoError(t, os.MkdirAll(v26, 0o755))
 
+	tool := "hdc"
+	if runtime.GOOS == goosWindows {
+		tool = "hdc.exe"
+	}
 	for _, dir := range []string{v9, v23, v26} {
-		bin := filepath.Join(dir, "hdc")
+		bin := filepath.Join(dir, tool)
 		require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755))
 	}
 
 	// Numeric comparison must pick 26.0.0 over 9.0.0 (lexicographic sort would fail this).
 	found := findHdcInSDK(tmp)
-	assert.Equal(t, filepath.Join(v26, "hdc"), found)
+	assert.Equal(t, filepath.Join(v26, tool), found)
 	assert.Equal(t, "", findHdcInSDK(fmt.Sprintf("%s/nonexistent", tmp)))
 }
 
@@ -330,17 +480,21 @@ func TestCompareSDKVersions(t *testing.T) {
 }
 
 func TestParseCheckedShellOutput(t *testing.T) {
-	out, code := parseCheckedShellOutput([]byte("hello world\n__MOBILECLI_RC__:0\n"))
+	out, code, err := parseCheckedShellOutput([]byte("hello world\n__MOBILECLI_RC__:0\n"))
+	require.NoError(t, err)
 	assert.Equal(t, 0, code)
 	assert.Equal(t, "hello world", string(out))
 
-	out, code = parseCheckedShellOutput([]byte("mkdir: Permission denied\r\n__MOBILECLI_RC__:1\r\n"))
+	out, code, err = parseCheckedShellOutput([]byte("mkdir: Permission denied\r\n__MOBILECLI_RC__:1\r\n"))
+	require.NoError(t, err)
 	assert.Equal(t, 1, code)
 	assert.Equal(t, "mkdir: Permission denied", string(out))
 
-	out, code = parseCheckedShellOutput([]byte("no marker output"))
-	assert.Equal(t, 0, code)
-	assert.Equal(t, "no marker output", string(out))
+	_, _, err = parseCheckedShellOutput([]byte("[Fail]Device not founded or connected.\n"))
+	assert.Error(t, err)
+
+	_, _, err = parseCheckedShellOutput([]byte("bad\n__MOBILECLI_RC__:nan\n"))
+	assert.Error(t, err)
 }
 
 func TestParseHarmonyDeviceParams(t *testing.T) {
@@ -368,15 +522,15 @@ func TestHarmonySendKeysNewlinesAndLeadingDash(t *testing.T) {
 		deviceType: DeviceTypeReal,
 		hdcRunner: func(_ context.Context, args ...string) ([]byte, error) {
 			recorded = append(recorded, args)
-			return []byte("No Error\n"), nil
+			return []byte("No Error\n__MOBILECLI_RC__:0\n"), nil
 		},
 	}
 
 	require.NoError(t, dev.SendKeys("-5\r\nsecond line"))
 	require.Len(t, recorded, 3)
-	assert.Equal(t, []string{"shell", "uitest uiInput text -5"}, recorded[0])
-	assert.Equal(t, []string{"shell", "uitest uiInput keyEvent 2054"}, recorded[1])
-	assert.Equal(t, []string{"shell", "uitest uiInput text 'second line'"}, recorded[2])
+	assert.Contains(t, recorded[0][1], "uitest uiInput text -5;")
+	assert.Contains(t, recorded[1][1], "uitest uiInput keyEvent 2054;")
+	assert.Contains(t, recorded[2][1], "uitest uiInput text 'second line';")
 }
 
 func TestHarmonyFilesystemAndCrashRemoteErrors(t *testing.T) {

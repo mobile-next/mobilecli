@@ -37,12 +37,18 @@ func (d *HarmonyDevice) ListFiles(_, remotePath string) ([]FileEntry, error) {
 	lsPath := strings.TrimRight(remotePath, "/") + "/"
 	lsCmd := "LANG=C " + shellescape.QuoteCommand([]string{"ls", "-la", lsPath})
 	out, code, err := d.runHdcRawShellChecked(lsCmd)
-	if err != nil || code != 0 {
+	if err != nil {
+		return nil, fmt.Errorf("ls failed on HarmonyOS device: %w", err)
+	}
+	if code != 0 {
 		// Fall back to listing the exact path (covers regular files).
 		lsCmd = "LANG=C " + shellescape.QuoteCommand([]string{"ls", "-la", remotePath})
 		out, code, err = d.runHdcRawShellChecked(lsCmd)
+		if err != nil {
+			return nil, fmt.Errorf("ls failed on HarmonyOS device: %w", err)
+		}
 	}
-	if err != nil || code != 0 {
+	if code != 0 {
 		return nil, fmt.Errorf("ls failed on HarmonyOS device: %s", strings.TrimSpace(string(out)))
 	}
 	return androidParseLsOutput(string(out), remotePath), nil

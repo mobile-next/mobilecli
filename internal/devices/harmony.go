@@ -205,20 +205,22 @@ func (d *HarmonyDevice) runHdcShell(argv ...string) ([]byte, error) {
 }
 
 // parseCheckedShellOutput strips the trailing exit-code marker emitted by
-// runHdcShellChecked and returns the command output along with the remote exit code.
-func parseCheckedShellOutput(raw []byte) ([]byte, int) {
+// runHdcShellChecked and returns the command output along with the remote exit
+// code. Missing or malformed markers return an error because hdc can exit 0 on
+// transport failures (e.g. "[Fail]Device not founded or connected.").
+func parseCheckedShellOutput(raw []byte) ([]byte, int, error) {
 	idx := bytes.LastIndex(raw, []byte(harmonyExitMarker))
 	if idx == -1 {
-		return raw, 0
+		return raw, -1, fmt.Errorf("missing remote exit marker in hdc output: %s", strings.TrimSpace(string(raw)))
 	}
 	codeText := strings.TrimSpace(string(raw[idx+len(harmonyExitMarker):]))
 	code, err := strconv.Atoi(codeText)
 	if err != nil {
-		return raw, 0
+		return raw, -1, fmt.Errorf("malformed remote exit marker %q: %w", codeText, err)
 	}
 	out := bytes.TrimSuffix(raw[:idx], []byte("\r\n"))
 	out = bytes.TrimSuffix(out, []byte("\n"))
-	return out, code
+	return out, code, nil
 }
 
 // runHdcShellChecked runs argv on the device and recovers the real remote exit
@@ -231,9 +233,12 @@ func (d *HarmonyDevice) runHdcShellChecked(argv ...string) ([]byte, int, error) 
 func (d *HarmonyDevice) runHdcRawShellChecked(cmd string) ([]byte, int, error) {
 	wrapped := fmt.Sprintf("%s; printf '\\n%s%%d\\n' $?", cmd, harmonyExitMarker)
 	raw, err := d.runHdcCommand(harmonyHdcShell, wrapped)
-	out, code := parseCheckedShellOutput(raw)
+	out, code, parseErr := parseCheckedShellOutput(raw)
 	if err != nil {
 		return out, code, err
+	}
+	if parseErr != nil {
+		return out, code, parseErr
 	}
 	return out, code, nil
 }
@@ -840,6 +845,8 @@ func (d *HarmonyDevice) InstallApp(path string) error {
 	if err != nil || strings.Contains(text, harmonyHdcFailMarker) || strings.Contains(text, "error:") || strings.Contains(text, "msg:error") {
 		return fmt.Errorf("failed to install app: %s", text)
 	}
+	// An updated HAP may change its module or entry ability; invalidate cached targets.
+	d.abilityCache.Clear()
 	return nil
 }
 
@@ -861,10 +868,14 @@ func (d *HarmonyDevice) ClearApp(bundleID string) error {
 		return err
 	}
 	_, _ = d.runHdcShell("aa", "force-stop", bundleID)
-	out, code, err := d.runHdcShellChecked("bm", "clean", "-n", bundleID, "-c", "-d")
-	text := strings.TrimSpace(string(out))
-	if err != nil || code != 0 || strings.Contains(text, "error:") || strings.Contains(text, "fail") {
-		return fmt.Errorf("failed to clear app %s: %s", bundleID, text)
+	// HarmonyOS `bm clean` treats -d (data) and -c (cache) as mutually exclusive,
+	// so run them as separate checked commands.
+	for _, flag := range []string{"-d", "-c"} {
+		out, code, err := d.runHdcShellChecked("bm", "clean", "-n", bundleID, flag)
+		text := strings.TrimSpace(string(out))
+		if err != nil || code != 0 || strings.Contains(text, "error:") || strings.Contains(text, "fail") {
+			return fmt.Errorf("failed to clear app %s: %s", bundleID, text)
+		}
 	}
 	return nil
 }

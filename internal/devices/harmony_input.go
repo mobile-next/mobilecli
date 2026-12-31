@@ -12,9 +12,11 @@ import (
 )
 
 const (
-	harmonyDefaultVelocity = 600
-	harmonyMinVelocity     = 200
-	harmonyMaxVelocity     = 40000
+	harmonyDefaultVelocity    = 600
+	harmonyMinVelocity        = 200
+	harmonyMaxVelocity        = 40000
+	defaultHarmonyLongPressMs = 500
+	defaultHarmonyDragHoldMs  = 500
 
 	harmonyKeyCtrlLeft  = "2072"
 	harmonyKeyShiftLeft = "2047"
@@ -117,10 +119,13 @@ func harmonyKeycodeForKey(key string) (string, error) {
 
 func (d *HarmonyDevice) runUiInput(args ...string) error {
 	argv := append([]string{harmonyUiTest, harmonyUiInput}, args...)
-	out, err := d.runHdcShell(argv...)
+	out, code, err := d.runHdcShellChecked(argv...)
 	text := strings.TrimSpace(string(out))
-	if err != nil || strings.Contains(text, "Illegal argument") || strings.Contains(text, "Error:") {
-		return fmt.Errorf("uitest uiInput %s failed: %s", strings.Join(args, " "), text)
+	if err != nil {
+		return fmt.Errorf("uitest uiInput %s failed: %w", strings.Join(args, " "), err)
+	}
+	if code != 0 || strings.Contains(text, harmonyHdcFailMarker) || strings.Contains(text, "Illegal argument") || strings.Contains(text, "Error:") {
+		return fmt.Errorf("uitest uiInput %s failed (exit %d): %s", strings.Join(args, " "), code, text)
 	}
 	return nil
 }
@@ -133,7 +138,13 @@ func (d *HarmonyDevice) DoubleTap(x, y int) error {
 	return d.runUiInput("doubleClick", strconv.Itoa(x), strconv.Itoa(y))
 }
 
-func (d *HarmonyDevice) LongPress(x, y, _ int) error {
+// LongPress performs a long press at (x, y). HarmonyOS `uitest uiInput longClick`
+// uses a fixed platform hold duration and cannot represent arbitrary custom
+// millisecond durations, so only the default duration (0 or 500ms) is accepted.
+func (d *HarmonyDevice) LongPress(x, y, duration int) error {
+	if duration > 0 && duration != defaultHarmonyLongPressMs {
+		return fmt.Errorf("HarmonyDevice: custom long-press duration (%dms) is not supported via uitest longClick (only the default %dms is supported)", duration, defaultHarmonyLongPressMs)
+	}
 	return d.runUiInput("longClick", strconv.Itoa(x), strconv.Itoa(y))
 }
 
@@ -168,7 +179,11 @@ func (d *HarmonyDevice) dragGesture(x1, y1, x2, y2, holdMs, durationMs int) erro
 	vel := computeHarmonyVelocity(x1, y1, x2, y2, durationMs)
 	op := "swipe"
 	if holdMs > 0 {
-		// In HarmonyOS uitest, `drag` holds briefly before moving to pick up draggable items.
+		// HarmonyOS `uitest uiInput drag` uses a fixed pickup hold before moving
+		// and does not accept arbitrary hold milliseconds.
+		if holdMs != defaultHarmonyDragHoldMs {
+			return fmt.Errorf("HarmonyDevice: custom drag hold duration (%dms) is not supported via uitest drag (supported: 0 or %dms)", holdMs, defaultHarmonyDragHoldMs)
+		}
 		op = "drag"
 	}
 	return d.runUiInput(
@@ -238,41 +253,77 @@ func extractTapPoint(actions []devicekit.TapAction) (x, y int, moved bool, ok bo
 	return x, y, moved, hasDown && hasUp && moves > 0
 }
 
-func (d *HarmonyDevice) runSingleFingerGesture(actions []devicekit.TapAction) error {
-	var startX, startY, endX, endY int
-	var holdMs, moveDurationMs int
-	seenMove, seenDown, seenEndMove := false, false, false
+type harmonySingleFingerGesture struct {
+	startX, startY int
+	endX, endY     int
+	holdMs         int
+	moveDurationMs int
+	seenStartMove  bool
+	downCount      int
+	upCount        int
+	postDownMoves  int
+}
 
-	for _, a := range actions {
-		switch a.Type {
-		case "pointerMove":
-			if !seenDown {
-				startX, startY = a.X, a.Y
-				seenMove = true
-			} else {
-				endX, endY = a.X, a.Y
-				moveDurationMs += a.Duration
-				seenEndMove = true
-			}
-		case "pointerDown":
-			seenDown = true
-		case "pause":
-			if seenDown && !seenEndMove {
-				holdMs += a.Duration
-			}
+func (g *harmonySingleFingerGesture) apply(a devicekit.TapAction) error {
+	switch a.Type {
+	case "pointerMove":
+		return g.applyMove(a)
+	case "pointerDown":
+		g.downCount++
+		if g.downCount > 1 {
+			return fmt.Errorf("HarmonyDevice: multi-tap single-finger gesture sequences are not supported on HarmonyOS")
+		}
+	case "pointerUp":
+		if g.downCount == 0 {
+			return fmt.Errorf("HarmonyDevice: pointerUp before pointerDown is not supported on HarmonyOS")
+		}
+		g.upCount++
+		if g.upCount > 1 {
+			return fmt.Errorf("HarmonyDevice: multi-tap single-finger gesture sequences are not supported on HarmonyOS")
+		}
+	case "pause":
+		if g.downCount == 1 && g.upCount == 0 && g.postDownMoves == 0 {
+			g.holdMs += a.Duration
 		}
 	}
+	return nil
+}
 
-	if !seenMove {
-		return fmt.Errorf("HarmonyDevice: gesture missing start coordinates")
+func (g *harmonySingleFingerGesture) applyMove(a devicekit.TapAction) error {
+	if g.downCount == 0 {
+		g.startX, g.startY = a.X, a.Y
+		g.seenStartMove = true
+		return nil
 	}
-	if seenEndMove && (endX != startX || endY != startY) {
-		return d.dragGesture(startX, startY, endX, endY, holdMs, moveDurationMs)
+	if g.upCount > 0 {
+		return nil
 	}
-	if holdMs >= 300 {
-		return d.LongPress(startX, startY, holdMs)
+	g.postDownMoves++
+	if g.postDownMoves > 1 {
+		return fmt.Errorf("HarmonyDevice: multi-segment gesture paths are not supported on HarmonyOS")
 	}
-	return d.Tap(startX, startY)
+	g.endX, g.endY = a.X, a.Y
+	g.moveDurationMs += a.Duration
+	return nil
+}
+
+func (d *HarmonyDevice) runSingleFingerGesture(actions []devicekit.TapAction) error {
+	var g harmonySingleFingerGesture
+	for _, a := range actions {
+		if err := g.apply(a); err != nil {
+			return err
+		}
+	}
+	if !g.seenStartMove || g.downCount == 0 || g.upCount == 0 {
+		return fmt.Errorf("HarmonyDevice: incomplete gesture sequence")
+	}
+	if g.postDownMoves == 1 && (g.endX != g.startX || g.endY != g.startY) {
+		return d.dragGesture(g.startX, g.startY, g.endX, g.endY, g.holdMs, g.moveDurationMs)
+	}
+	if g.holdMs >= 300 {
+		return d.LongPress(g.startX, g.startY, g.holdMs)
+	}
+	return d.Tap(g.startX, g.startY)
 }
 
 func (d *HarmonyDevice) PressButton(key string) error {
