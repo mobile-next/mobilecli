@@ -238,3 +238,27 @@ func Test_parseWmSize(t *testing.T) {
 		})
 	}
 }
+
+func Test_parseWmDensity(t *testing.T) {
+	tests := []struct {
+		name    string
+		output  string
+		density float64
+	}{
+		{name: "physical", output: "Physical density: 420\n", density: 2.625},
+		{name: "crlf", output: "Physical density: 480\r\n", density: 3},
+		{name: "override wins", output: "Physical density: 420\nOverride density: 560\n", density: 3.5},
+		{name: "override first", output: "Override density: 320\nPhysical density: 420\n", density: 2},
+		{name: "between wm size and get-displays", output: "Physical size: 1080x2424\nPhysical density: 420\nDisplays:\nDisplay id 0: DisplayInfo{\"Built-in Screen\", real 1080 x 2424, rotation 0, state ON}\n", density: 2.625},
+		{name: "no density", output: "Physical size: 1080x2424\n", density: 0},
+		{name: "garbage", output: "Physical density: none\n", density: 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := parseWmDensity(tt.output); got != tt.density {
+				t.Errorf("parseWmDensity() = %v, want %v", got, tt.density)
+			}
+		})
+	}
+}

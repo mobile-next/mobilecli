@@ -52,6 +52,8 @@ export interface DeviceInfoResponse {
 				width: number;
 				height: number;
 				scale: number;
+				// Android only: dpi / 160
+				density?: number;
 			};
 		};
 	};
