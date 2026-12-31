@@ -1,0 +1,396 @@
+package devices
+
+import (
+	"fmt"
+	"maps"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/mobile-next/mobilecli/internal/devices/devicekit"
+)
+
+const (
+	harmonyDefaultVelocity = 600
+	harmonyMinVelocity     = 200
+	harmonyMaxVelocity     = 40000
+
+	harmonyKeyCtrlLeft  = "2072"
+	harmonyKeyShiftLeft = "2047"
+	harmonyKeyAltLeft   = "2045"
+	harmonyKeyMetaLeft  = "2076"
+	harmonyKeyA         = "2017"
+	harmonyKeyEnter     = "2054"
+	harmonyKeyBackspace = "2055"
+	harmonyKeyForwardDl = "2071"
+
+	harmonyKeyNameBackspace     = "backspace"
+	harmonyKeyNameForwardDelete = "forwarddelete"
+)
+
+// harmonyButtons maps the canonical button names `io button` accepts to
+// OpenHarmony `uitest uiInput keyEvent` arguments (symbolic names or keycodes).
+var harmonyButtons = map[string]string{
+	"HOME":        "Home",
+	"BACK":        "Back",
+	"POWER":       "Power",
+	"LOCK":        "Power",
+	"VOLUME_UP":   "16",
+	"VOLUME_DOWN": "17",
+	"ENTER":       harmonyKeyEnter,
+	"BACKSPACE":   harmonyKeyBackspace,
+	"APP_SWITCH":  "2078",
+	"DPAD_UP":     "2012",
+	"DPAD_DOWN":   "2013",
+	"DPAD_LEFT":   "2014",
+	"DPAD_RIGHT":  "2015",
+	"DPAD_CENTER": "2016",
+}
+
+// HarmonyButtonNames returns the button names a HarmonyOS device accepts, sorted.
+func HarmonyButtonNames() []string {
+	return slices.Sorted(maps.Keys(harmonyButtons))
+}
+
+func harmonyButtonCode(key string) (string, error) {
+	code, exists := harmonyButtons[key]
+	if !exists {
+		return "", fmt.Errorf("HarmonyDevice: unsupported button key: %s (supported: %s)", key, strings.Join(HarmonyButtonNames(), ", "))
+	}
+	return code, nil
+}
+
+var harmonyModifierKeycodes = map[string]string{
+	"command": harmonyKeyMetaLeft,
+	"control": harmonyKeyCtrlLeft,
+	"option":  harmonyKeyAltLeft,
+	"shift":   harmonyKeyShiftLeft,
+}
+
+var harmonyNamedKeycodes = map[string]string{
+	"enter":                     harmonyKeyEnter,
+	"return":                    harmonyKeyEnter,
+	harmonyKeyNameBackspace:     harmonyKeyBackspace,
+	"delete":                    harmonyKeyBackspace,
+	harmonyKeyNameForwardDelete: harmonyKeyForwardDl,
+	"tab":                       "2049",
+	"space":                     "2050",
+	"escape":                    "2070",
+	"up":                        "2012",
+	"down":                      "2013",
+	"left":                      "2014",
+	"right":                     "2015",
+	"home":                      "2081",
+	"end":                       "2082",
+	"pageup":                    "2068",
+	"pagedown":                  "2069",
+	"f1":                        "2090",
+	"f2":                        "2091",
+	"f3":                        "2092",
+	"f4":                        "2093",
+	"f5":                        "2094",
+	"f6":                        "2095",
+	"f7":                        "2096",
+	"f8":                        "2097",
+	"f9":                        "2098",
+	"f10":                       "2099",
+	"f11":                       "2100",
+	"f12":                       "2101",
+}
+
+func harmonyKeycodeForKey(key string) (string, error) {
+	if code, ok := harmonyNamedKeycodes[key]; ok {
+		return code, nil
+	}
+	if len(key) == 1 {
+		c := key[0]
+		switch {
+		case c >= '0' && c <= '9':
+			return strconv.Itoa(2000 + int(c-'0')), nil
+		case c >= 'a' && c <= 'z':
+			return strconv.Itoa(2017 + int(c-'a')), nil
+		}
+	}
+	return "", fmt.Errorf("HarmonyDevice: unsupported key: %s", key)
+}
+
+func (d *HarmonyDevice) runUiInput(args ...string) error {
+	argv := append([]string{harmonyUiTest, harmonyUiInput}, args...)
+	out, err := d.runHdcShell(argv...)
+	text := strings.TrimSpace(string(out))
+	if err != nil || strings.Contains(text, "Illegal argument") || strings.Contains(text, "Error:") {
+		return fmt.Errorf("uitest uiInput %s failed: %s", strings.Join(args, " "), text)
+	}
+	return nil
+}
+
+func (d *HarmonyDevice) Tap(x, y int) error {
+	return d.runUiInput("click", strconv.Itoa(x), strconv.Itoa(y))
+}
+
+func (d *HarmonyDevice) DoubleTap(x, y int) error {
+	return d.runUiInput("doubleClick", strconv.Itoa(x), strconv.Itoa(y))
+}
+
+func (d *HarmonyDevice) LongPress(x, y, _ int) error {
+	return d.runUiInput("longClick", strconv.Itoa(x), strconv.Itoa(y))
+}
+
+// computeHarmonyVelocity converts a travel distance (px) and duration (ms)
+// into a uitest velocity (px/s), clamped to HarmonyOS's [200, 40000] range.
+func computeHarmonyVelocity(x1, y1, x2, y2, durationMs int) int {
+	if durationMs <= 0 {
+		return harmonyDefaultVelocity
+	}
+	dist := math.Hypot(float64(x2-x1), float64(y2-y1))
+	vel := int(math.Round(dist * 1000.0 / float64(durationMs)))
+	if vel < harmonyMinVelocity {
+		return harmonyMinVelocity
+	}
+	if vel > harmonyMaxVelocity {
+		return harmonyMaxVelocity
+	}
+	return vel
+}
+
+func (d *HarmonyDevice) Swipe(x1, y1, x2, y2, duration int) error {
+	vel := computeHarmonyVelocity(x1, y1, x2, y2, duration)
+	return d.runUiInput(
+		"swipe",
+		strconv.Itoa(x1), strconv.Itoa(y1),
+		strconv.Itoa(x2), strconv.Itoa(y2),
+		strconv.Itoa(vel),
+	)
+}
+
+func (d *HarmonyDevice) dragGesture(x1, y1, x2, y2, holdMs, durationMs int) error {
+	vel := computeHarmonyVelocity(x1, y1, x2, y2, durationMs)
+	op := "swipe"
+	if holdMs > 0 {
+		// In HarmonyOS uitest, `drag` holds briefly before moving to pick up draggable items.
+		op = "drag"
+	}
+	return d.runUiInput(
+		op,
+		strconv.Itoa(x1), strconv.Itoa(y1),
+		strconv.Itoa(x2), strconv.Itoa(y2),
+		strconv.Itoa(vel),
+	)
+}
+
+// Gesture maps standard mobilecli TapAction sequences (doubleTap, drag, tap,
+// longPress) onto native HarmonyOS uitest uiInput commands.
+func (d *HarmonyDevice) Gesture(actions []devicekit.TapAction) error {
+	if len(actions) == 0 {
+		return fmt.Errorf("HarmonyDevice: empty gesture actions")
+	}
+
+	// Group actions by finger (Button index)
+	fingers := make(map[int][]devicekit.TapAction)
+	for _, a := range actions {
+		fingers[a.Button] = append(fingers[a.Button], a)
+	}
+
+	// Double-tap pattern produced by commands.doubleTapActions: two fingers
+	// tapping the exact same coordinates without moving.
+	if len(fingers) == 2 {
+		if x, y, ok := matchDoubleTapGesture(fingers[0], fingers[1]); ok {
+			return d.DoubleTap(x, y)
+		}
+		return fmt.Errorf("HarmonyDevice: multi-finger gestures are not yet supported on HarmonyOS")
+	}
+	if len(fingers) > 2 {
+		return fmt.Errorf("HarmonyDevice: multi-finger gestures are not yet supported on HarmonyOS")
+	}
+
+	return d.runSingleFingerGesture(actions)
+}
+
+func matchDoubleTapGesture(f0, f1 []devicekit.TapAction) (int, int, bool) {
+	x0, y0, moved0, ok0 := extractTapPoint(f0)
+	x1, y1, moved1, ok1 := extractTapPoint(f1)
+	if ok0 && ok1 && !moved0 && !moved1 && x0 == x1 && y0 == y1 {
+		return x0, y0, true
+	}
+	return 0, 0, false
+}
+
+func extractTapPoint(actions []devicekit.TapAction) (x, y int, moved bool, ok bool) {
+	hasDown := false
+	hasUp := false
+	moves := 0
+	for _, a := range actions {
+		switch a.Type {
+		case "pointerMove":
+			if moves == 0 {
+				x, y = a.X, a.Y
+			} else if a.X != x || a.Y != y {
+				moved = true
+			}
+			moves++
+		case "pointerDown":
+			hasDown = true
+		case "pointerUp":
+			hasUp = true
+		}
+	}
+	return x, y, moved, hasDown && hasUp && moves > 0
+}
+
+func (d *HarmonyDevice) runSingleFingerGesture(actions []devicekit.TapAction) error {
+	var startX, startY, endX, endY int
+	var holdMs, moveDurationMs int
+	seenMove, seenDown, seenEndMove := false, false, false
+
+	for _, a := range actions {
+		switch a.Type {
+		case "pointerMove":
+			if !seenDown {
+				startX, startY = a.X, a.Y
+				seenMove = true
+			} else {
+				endX, endY = a.X, a.Y
+				moveDurationMs += a.Duration
+				seenEndMove = true
+			}
+		case "pointerDown":
+			seenDown = true
+		case "pause":
+			if seenDown && !seenEndMove {
+				holdMs += a.Duration
+			}
+		}
+	}
+
+	if !seenMove {
+		return fmt.Errorf("HarmonyDevice: gesture missing start coordinates")
+	}
+	if seenEndMove && (endX != startX || endY != startY) {
+		return d.dragGesture(startX, startY, endX, endY, holdMs, moveDurationMs)
+	}
+	if holdMs >= 300 {
+		return d.LongPress(startX, startY, holdMs)
+	}
+	return d.Tap(startX, startY)
+}
+
+func (d *HarmonyDevice) PressButton(key string) error {
+	code, err := harmonyButtonCode(key)
+	if err != nil {
+		return err
+	}
+	return d.runUiInput("keyEvent", code)
+}
+
+func (d *HarmonyDevice) PressKeys(combos []KeyCombo) error {
+	if len(combos) == 0 {
+		return nil
+	}
+
+	// Resolve every combo upfront so invalid inputs fail before sending keys.
+	resolved := make([][]string, len(combos))
+	for i, combo := range combos {
+		if len(combo.Modifiers) > 2 {
+			return fmt.Errorf("HarmonyDevice: at most 2 modifiers are supported per key combo")
+		}
+		keyCode, err := harmonyKeycodeForKey(combo.Key)
+		if err != nil {
+			return err
+		}
+		args := make([]string, 0, len(combo.Modifiers)+2)
+		args = append(args, "keyEvent")
+		for _, mod := range combo.Modifiers {
+			modCode, ok := harmonyModifierKeycodes[mod]
+			if !ok {
+				return fmt.Errorf("HarmonyDevice: unsupported modifier: %s", mod)
+			}
+			args = append(args, modCode)
+		}
+		args = append(args, keyCode)
+		resolved[i] = args
+	}
+
+	for _, args := range resolved {
+		if err := d.runUiInput(args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *HarmonyDevice) SendKeys(text string) error {
+	// Normalize CRLF and split around newlines so each line break is sent as Enter.
+	normalized := strings.ReplaceAll(text, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	for i, line := range lines {
+		if err := d.sendSingleLineKeys(line); err != nil {
+			return err
+		}
+		if i < len(lines)-1 {
+			if err := d.runUiInput("keyEvent", harmonyKeyEnter); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (d *HarmonyDevice) sendSingleLineKeys(text string) error {
+	for text != "" {
+		afterDeletes := strings.TrimLeft(text, deleteCharacters)
+		deletes := text[:len(text)-len(afterDeletes)]
+		if deletes != "" {
+			if err := d.pressHarmonyDeletes(deletes); err != nil {
+				return err
+			}
+		}
+
+		end := strings.IndexAny(afterDeletes, deleteCharacters)
+		if end == -1 {
+			end = len(afterDeletes)
+		}
+		chunk := afterDeletes[:end]
+		if chunk != "" {
+			if err := d.runUiInput("text", chunk); err != nil {
+				return err
+			}
+		}
+		text = afterDeletes[end:]
+	}
+	return nil
+}
+
+func (d *HarmonyDevice) pressHarmonyDeletes(deletes string) error {
+	combos := make([]KeyCombo, len(deletes))
+	for i, ch := range deletes {
+		combos[i].Key = harmonyKeyNameBackspace
+		if ch == '\x7f' {
+			combos[i].Key = harmonyKeyNameForwardDelete
+		}
+	}
+	return d.PressKeys(combos)
+}
+
+// Fill replaces the text of the focused text field by selecting all (Ctrl+A),
+// deleting the selection, and typing the new text (if non-empty).
+func (d *HarmonyDevice) Fill(text string) error {
+	if err := d.runUiInput("keyEvent", harmonyKeyCtrlLeft, harmonyKeyA); err != nil {
+		return fmt.Errorf("HarmonyDevice: failed to select all text: %w", err)
+	}
+	if err := d.runUiInput("keyEvent", harmonyKeyBackspace); err != nil {
+		return fmt.Errorf("HarmonyDevice: failed to delete selected text: %w", err)
+	}
+	if text == "" {
+		return nil
+	}
+	return d.SendKeys(text)
+}
+
+func (d *HarmonyDevice) GetClipboard() (string, error) {
+	return "", fmt.Errorf("reading the clipboard via hdc is not supported on HarmonyOS")
+}
+
+func (d *HarmonyDevice) SetClipboard(_ string) error {
+	return fmt.Errorf("setting the clipboard via hdc is not supported on HarmonyOS")
+}

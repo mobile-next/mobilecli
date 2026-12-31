@@ -173,13 +173,15 @@ var ioButtonCmd = &cobra.Command{
 	Short: "Press a hardware button on a device",
 	Long: fmt.Sprintf(`Sends a hardware button press event to the specified device. Button names are case-insensitive.
 
-Android: %s
-iOS:     %s
+Android:   %s
+iOS:       %s
+HarmonyOS: %s
 
 POWER and LOCK are the same button.
 VOLUME_UP and VOLUME_DOWN are not available on iOS simulators.`,
 		strings.Join(devices.AndroidButtonNames(), ", "),
-		strings.Join(devicekit.ButtonNames(), ", ")),
+		strings.Join(devicekit.ButtonNames(), ", "),
+		strings.Join(devices.HarmonyButtonNames(), ", ")),
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		req := commands.ButtonRequest{

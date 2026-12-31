@@ -2,7 +2,7 @@
 
 **English** | [日本語](README.ja.md) | [简体中文](README.zh-CN.md)
 
-A universal command-line tool for managing iOS and Android devices, simulators, emulators and apps from [Mobile Next](https://github.com/mobile-next/).
+A universal command-line tool for managing iOS, Android, and HarmonyOS devices, simulators, emulators and apps from [Mobile Next](https://github.com/mobile-next/).
 
 <p align="left">
   <a href="https://github.com/mobile-next/mobilecli">
@@ -22,17 +22,17 @@ A universal command-line tool for managing iOS and Android devices, simulators, 
 ## Features 🚀
 
 - **Device Management**: List, manage, interactive with connected mobile devices
-- **Cross-Platform Support**: Works with iOS physical devices, iOS simulators, Android devices, and Android emulators
+- **Cross-Platform Support**: Works with iOS physical devices, iOS simulators, Android devices, Android emulators, HarmonyOS devices, and HarmonyOS emulators
 - **Emulator/Simulator Control**: Boot and shutdown emulators and simulators programmatically
 - **Screenshot Capture**: Take screenshots from any connected device with format options
 - **Multiple Output Formats**: Save screenshots as PNG or JPEG with quality control
 - **Screencapture video streaming**: Stream mjpeg/avc (H.264) video directly from device
 - **Device Control**: Reboot devices, tap screen coordinates, press hardware buttons
 - **App Management**: Launch, terminate, install, uninstall, clear data, list, and get foreground apps
-- **Filesystem**: Push, pull, list, mkdir, and rm files on-device or in app containers (Android, iOS Simulator)
+- **Filesystem**: Push, pull, list, mkdir, and rm files on-device or in app containers (Android, HarmonyOS, iOS Simulator)
 - **Location Override**: Fake the GPS location reported by a device
-- **Crash Reports**: List and fetch crash reports from iOS and Android devices
-- **Device Logs**: Stream real-time device logs with filtering from iOS and Android devices
+- **Crash Reports**: List and fetch crash reports from iOS, Android, and HarmonyOS devices
+- **Device Logs**: Stream real-time device logs with filtering from iOS, Android, and HarmonyOS devices
 - **Webview Inspection**: List, navigate, query DOM, and evaluate JavaScript in embedded webviews
 
 ### 🎯 Platform Support
@@ -43,12 +43,15 @@ A universal command-line tool for managing iOS and Android devices, simulators, 
 | iOS Simulator | ✅ |
 | Android Real Device | ✅ |
 | Android Emulator | ✅ |
+| HarmonyOS Real Device | ✅ |
+| HarmonyOS Emulator | ✅ |
 
 ## Installation 📦
 
 #### Prerequisites 📋
 - **Android SDK** with `adb` in PATH (for Android device support)
 - **Xcode Command Line Tools** (for iOS simulator support on macOS)
+- **HarmonyOS / OpenHarmony SDK** with `hdc` in PATH, `HDC_PATH`, or `OHOS_SDK_HOME` (for HarmonyOS device and emulator support)
 
 #### Install globally with npm
 ```bash

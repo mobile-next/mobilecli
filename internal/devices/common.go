@@ -214,8 +214,9 @@ type DumpOptions struct {
 
 // values returned by ControllableDevice.Platform, DeviceType and State
 const (
-	PlatformIOS     = "ios"
-	PlatformAndroid = "android"
+	PlatformIOS       = "ios"
+	PlatformAndroid   = "android"
+	PlatformHarmonyOS = "harmonyos"
 
 	DeviceTypeReal      = "real"
 	DeviceTypeSimulator = "simulator"
@@ -503,6 +504,9 @@ func GetAllControllableDevices(includeOffline bool) ([]ControllableDevice, error
 		}
 	}
 
+	// get HarmonyOS devices via hdc
+	allDevices = append(allDevices, discoverHarmonyDevices()...)
+
 	totalDuration := time.Since(startTotal).Milliseconds()
 
 	// log all timing stats in one verbose message
@@ -579,6 +583,8 @@ func deviceModel(d ControllableDevice) string {
 	case *SimulatorDevice:
 		return device.Simulator.DeviceType
 	case *AndroidDevice:
+		return device.model
+	case *HarmonyDevice:
 		return device.model
 	}
 	return ""
