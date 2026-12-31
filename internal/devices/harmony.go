@@ -612,17 +612,26 @@ func (d *HarmonyDevice) ListApps(_ bool) ([]InstalledAppInfo, error) {
 	return parseHarmonyBundleList(string(out)), nil
 }
 
+type harmonyAbilitySkill struct {
+	Actions  []string `json:"actions"`
+	Entities []string `json:"entities"`
+}
+
+type harmonyAbilityInfo struct {
+	Name    string                `json:"name"`
+	Visible bool                  `json:"visible"`
+	Skills  []harmonyAbilitySkill `json:"skills"`
+}
+
 type harmonyHapModuleInfo struct {
-	Name            string `json:"name"`
-	ModuleType      int    `json:"moduleType"`
-	MainElementName string `json:"mainElementName"`
-	AbilityInfos    []struct {
-		Name    string `json:"name"`
-		Visible bool   `json:"visible"`
-	} `json:"abilityInfos"`
+	Name            string               `json:"name"`
+	ModuleType      int                  `json:"moduleType"`
+	MainElementName string               `json:"mainElementName"`
+	AbilityInfos    []harmonyAbilityInfo `json:"abilityInfos"`
 }
 
 type harmonyBundleDump struct {
+	Name            string                 `json:"name"`
 	VersionName     string                 `json:"versionName"`
 	VersionCode     int64                  `json:"versionCode"`
 	EntryModuleName string                 `json:"entryModuleName"`
@@ -642,6 +651,42 @@ func parseHarmonyBundleDump(output string) (*harmonyBundleDump, error) {
 	return &dump, nil
 }
 
+func isLauncherSkill(skill harmonyAbilitySkill) bool {
+	hasHomeAction := slices.Contains(skill.Actions, "action.system.home") ||
+		slices.Contains(skill.Actions, "ohos.want.action.home")
+	hasHomeEntity := slices.Contains(skill.Entities, "entity.system.home")
+	return hasHomeAction && hasHomeEntity
+}
+
+func resolveModuleMainAbility(bundleName string, mod harmonyHapModuleInfo) string {
+	if mod.MainElementName == "" {
+		return ""
+	}
+	shortMain := strings.TrimPrefix(mod.MainElementName, bundleName+".")
+	for _, ab := range mod.AbilityInfos {
+		if ab.Name == mod.MainElementName || ab.Name == shortMain {
+			return ab.Name
+		}
+	}
+	return mod.MainElementName
+}
+
+func findLauncherSkillTarget(modules []harmonyHapModuleInfo) (harmonyLaunchTarget, bool) {
+	for _, mod := range modules {
+		for _, ab := range mod.AbilityInfos {
+			if ab.Name == "" {
+				continue
+			}
+			for _, skill := range ab.Skills {
+				if isLauncherSkill(skill) {
+					return harmonyLaunchTarget{moduleName: mod.Name, abilityName: ab.Name}, true
+				}
+			}
+		}
+	}
+	return harmonyLaunchTarget{}, false
+}
+
 func findEntryModuleTarget(dump *harmonyBundleDump) (harmonyLaunchTarget, bool) {
 	entryModule := dump.EntryModuleName
 	if entryModule == "" {
@@ -650,17 +695,17 @@ func findEntryModuleTarget(dump *harmonyBundleDump) (harmonyLaunchTarget, bool) 
 
 	for _, mod := range dump.HapModuleInfos {
 		if mod.Name == entryModule && mod.MainElementName != "" {
-			return harmonyLaunchTarget{moduleName: mod.Name, abilityName: mod.MainElementName}, true
+			return harmonyLaunchTarget{moduleName: mod.Name, abilityName: resolveModuleMainAbility(dump.Name, mod)}, true
 		}
 	}
 	for _, mod := range dump.HapModuleInfos {
 		if mod.ModuleType == 1 && mod.MainElementName != "" {
-			return harmonyLaunchTarget{moduleName: mod.Name, abilityName: mod.MainElementName}, true
+			return harmonyLaunchTarget{moduleName: mod.Name, abilityName: resolveModuleMainAbility(dump.Name, mod)}, true
 		}
 	}
 	for _, mod := range dump.HapModuleInfos {
 		if mod.MainElementName != "" {
-			return harmonyLaunchTarget{moduleName: mod.Name, abilityName: mod.MainElementName}, true
+			return harmonyLaunchTarget{moduleName: mod.Name, abilityName: resolveModuleMainAbility(dump.Name, mod)}, true
 		}
 	}
 	return harmonyLaunchTarget{}, false
@@ -685,6 +730,9 @@ func findFallbackAbilityTarget(modules []harmonyHapModuleInfo) (harmonyLaunchTar
 }
 
 func extractHarmonyLaunchTarget(dump *harmonyBundleDump) (harmonyLaunchTarget, error) {
+	if target, ok := findLauncherSkillTarget(dump.HapModuleInfos); ok {
+		return target, nil
+	}
 	if target, ok := findEntryModuleTarget(dump); ok {
 		return target, nil
 	}

@@ -90,6 +90,34 @@ func TestExtractHarmonyLaunchTarget(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "phone_settings", target.moduleName)
 	assert.Equal(t, "com.huawei.hmos.settings.MainAbility", target.abilityName)
+
+	// When mainElementName carries the bundle prefix but abilityInfos registers the short name
+	// with a home launcher skill (e.g. Calculator), prefer the registered ability name.
+	shortAbilityRaw := `com.example.calc:
+{
+	"name": "com.example.calc",
+	"entryModuleName": "phone",
+	"hapModuleInfos": [
+		{
+			"name": "phone",
+			"moduleType": 1,
+			"mainElementName": "com.example.calc.CalculatorAbility",
+			"abilityInfos": [
+				{
+					"name": "CalculatorAbility",
+					"visible": true,
+					"skills": [{"actions": ["action.system.home"], "entities": ["entity.system.home"]}]
+				}
+			]
+		}
+	]
+}`
+	calcDump, err := parseHarmonyBundleDump(shortAbilityRaw)
+	require.NoError(t, err)
+	calcTarget, err := extractHarmonyLaunchTarget(calcDump)
+	require.NoError(t, err)
+	assert.Equal(t, "phone", calcTarget.moduleName)
+	assert.Equal(t, "CalculatorAbility", calcTarget.abilityName)
 }
 
 func TestParseHarmonyForegroundFromMissionDump(t *testing.T) {
