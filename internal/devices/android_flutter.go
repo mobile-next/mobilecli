@@ -143,14 +143,13 @@ func (d *AndroidDevice) dumpFlutterSource(uri string) ([]types.ScreenElement, er
 }
 
 // devicePixelRatio maps Flutter's logical pixels to the physical pixels that
-// uiautomator (and taps) use. `wm density` reports dpi; dpr = dpi / 160.
+// uiautomator (and taps) use: the density of the screen, the override when one
+// is set, see parseWmDensity.
 func (d *AndroidDevice) devicePixelRatio() float64 {
 	out, err := d.runAdbCommand("shell", "wm", "density")
 	if err == nil {
-		if m := regexp.MustCompile(`(\d+)`).FindStringSubmatch(string(out)); m != nil {
-			if dpi, err := strconv.Atoi(m[1]); err == nil && dpi > 0 {
-				return float64(dpi) / 160.0
-			}
+		if density := parseWmDensity(string(out)); density > 0 {
+			return density
 		}
 	}
 	return 1.0

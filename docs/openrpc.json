@@ -2951,7 +2951,99 @@
       "DeviceInfo": {
         "type": "object",
         "description": "Detailed device information",
-        "additionalProperties": true
+        "properties": {
+          "device": {
+            "$ref": "#/components/schemas/FullDeviceInfo"
+          }
+        },
+        "required": [
+          "device"
+        ]
+      },
+      "FullDeviceInfo": {
+        "type": "object",
+        "description": "A device with the size of its screen",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Unique device identifier"
+          },
+          "name": {
+            "type": "string",
+            "description": "Device name"
+          },
+          "platform": {
+            "type": "string",
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "description": "Device platform"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "real",
+              "simulator",
+              "emulator"
+            ],
+            "description": "Device type"
+          },
+          "version": {
+            "type": "string",
+            "description": "OS version"
+          },
+          "state": {
+            "type": "string",
+            "description": "Device state, such as online or offline"
+          },
+          "model": {
+            "type": "string",
+            "description": "Device model"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/DeviceProvider",
+            "description": "Provider information for this device"
+          },
+          "screenSize": {
+            "$ref": "#/components/schemas/ScreenSize"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "platform",
+          "type",
+          "version",
+          "state",
+          "model",
+          "screenSize"
+        ]
+      },
+      "ScreenSize": {
+        "type": "object",
+        "description": "Size of the screen in the units that taps and swipes use: points on iOS, pixels on Android",
+        "properties": {
+          "width": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "scale": {
+            "type": "integer",
+            "description": "Pixels in one unit of width and height: the screen scale on iOS (2 or 3), always 1 on Android"
+          },
+          "density": {
+            "type": "number",
+            "description": "Android only: pixels in one density-independent pixel (dp), the dpi from 'wm density' divided by 160, for example 2.625. An override density wins over the physical one. Left out on iOS, where scale already is the pixels in one point, and when the density could not be read"
+          }
+        },
+        "required": [
+          "width",
+          "height",
+          "scale"
+        ]
       },
       "ServerInfo": {
         "type": "object",
