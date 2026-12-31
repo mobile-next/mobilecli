@@ -2611,7 +2611,9 @@ Operation result
 
 Detailed device information
 
-`object`
+| Property | Type | Required | Description |
+|----------|------|----------|-------------|
+| `device` | [`FullDeviceInfo`](#fulldeviceinfo) | ✓ |  |
 
 ### DeviceProvider
 
@@ -2621,6 +2623,22 @@ Describes where the device is provided from
 |----------|------|----------|-------------|
 | `type` | `string` | ✓ | Provider type (e.g. 'mobilenext', 'local') |
 | `allocationId` | `string` |  | Allocation identifier for this device |
+
+### FullDeviceInfo
+
+A device with the size of its screen
+
+| Property | Type | Required | Description |
+|----------|------|----------|-------------|
+| `id` | `string` | ✓ | Unique device identifier |
+| `name` | `string` | ✓ | Device name |
+| `platform` | enum: `ios, android` | ✓ | Device platform |
+| `type` | enum: `real, simulator, emulator` | ✓ | Device type |
+| `version` | `string` | ✓ | OS version |
+| `state` | `string` | ✓ | Device state, such as online or offline |
+| `model` | `string` | ✓ | Device model |
+| `provider` | [`DeviceProvider`](#deviceprovider) |  | Provider information for this device |
+| `screenSize` | [`ScreenSize`](#screensize) | ✓ |  |
 
 ### NetworkEvent
 
@@ -2671,6 +2689,17 @@ Rectangle in pixels
 |----------|------|----------|-------------|
 | `format` | enum: `png, jpeg` | ✓ | Image format |
 | `data` | `string` | ✓ | Base64 encoded image data with data URI prefix |
+
+### ScreenSize
+
+Size of the screen in the units that taps and swipes use: points on iOS, pixels on Android
+
+| Property | Type | Required | Description |
+|----------|------|----------|-------------|
+| `width` | `integer` | ✓ |  |
+| `height` | `integer` | ✓ |  |
+| `scale` | `integer` | ✓ | Pixels in one unit of width and height: the screen scale on iOS (2 or 3), always 1 on Android |
+| `density` | `number` |  | Android only: pixels in one density-independent pixel (dp), the dpi from 'wm density' divided by 160, for example 2.625. An override density wins over the physical one. Left out on iOS, where scale already is the pixels in one point, and when the density could not be read |
 
 ### ServerInfo
 
