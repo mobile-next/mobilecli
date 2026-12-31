@@ -26,6 +26,7 @@ import (
 
 const (
 	harmonyDiscoveryTimeout = 5 * time.Second
+	harmonyVersionCacheTTL  = 30 * time.Second
 	harmonyVersionUnknown   = "unknown"
 	harmonyAttrTrue         = "true"
 	harmonyAttrFalse        = "false"
@@ -44,6 +45,11 @@ type harmonyLaunchTarget struct {
 	abilityName string
 }
 
+type harmonyVersionCacheEntry struct {
+	version   string
+	expiresAt time.Time
+}
+
 // HarmonyDevice implements ControllableDevice for HarmonyOS NEXT / OpenHarmony
 // devices using the HarmonyOS Device Connector (hdc) and built-in system tools
 // (uitest, aa, bm, hidumper, hilog).
@@ -56,7 +62,10 @@ type HarmonyDevice struct {
 	deviceType string
 
 	abilityCache sync.Map // bundleName -> harmonyLaunchTarget
-	versionCache sync.Map // bundleName -> versionName
+	versionCache sync.Map // bundleName -> harmonyVersionCacheEntry
+
+	// nowFunc allows unit tests to control clock progression for TTL caches.
+	nowFunc func() time.Time
 
 	// hdcRunner allows unit tests to intercept hdc invocations without a device.
 	hdcRunner func(ctx context.Context, args ...string) ([]byte, error)
@@ -1031,17 +1040,28 @@ func (d *HarmonyDevice) GetForegroundApp() (*ForegroundAppInfo, error) {
 	}, nil
 }
 
+func (d *HarmonyDevice) currentTime() time.Time {
+	if d.nowFunc != nil {
+		return d.nowFunc()
+	}
+	return time.Now()
+}
+
 func (d *HarmonyDevice) resolveBundleVersion(bundleName string) string {
+	now := d.currentTime()
 	if cached, ok := d.versionCache.Load(bundleName); ok {
-		if ver, valid := cached.(string); valid {
-			return ver
+		if entry, valid := cached.(harmonyVersionCacheEntry); valid && now.Before(entry.expiresAt) {
+			return entry.version
 		}
 	}
 	dump, err := d.inspectBundle(bundleName)
 	if err != nil {
 		return ""
 	}
-	d.versionCache.Store(bundleName, dump.VersionName)
+	d.versionCache.Store(bundleName, harmonyVersionCacheEntry{
+		version:   dump.VersionName,
+		expiresAt: now.Add(harmonyVersionCacheTTL),
+	})
 	return dump.VersionName
 }
 

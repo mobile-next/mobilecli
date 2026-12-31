@@ -714,6 +714,66 @@ func TestHarmonyDumpLayoutSingleTripAndJpegScreenshotFastPath(t *testing.T) {
 	assert.True(t, utils.IsJPEG(out))
 }
 
+func TestHarmonyUiInputBatchSplittingAndShortCircuit(t *testing.T) {
+	ops := [][]string{
+		{"keyEvent", "2017"},
+		{"keyEvent", "2018"},
+		{"keyEvent", "2019"},
+		{"keyEvent", "2020"},
+	}
+	batches := buildHarmonyUiInputBatches(ops, 60)
+	require.Len(t, batches, 2)
+	assert.Equal(t, "uitest uiInput keyEvent 2017 && uitest uiInput keyEvent 2018", batches[0])
+	assert.Equal(t, "uitest uiInput keyEvent 2019 && uitest uiInput keyEvent 2020", batches[1])
+
+	// Verify runUiInputBatch splits large inputs into bounded batches and stops on first failure.
+	largeOps := make([][]string, 250)
+	for i := range largeOps {
+		largeOps[i] = []string{"keyEvent", "2017"}
+	}
+	var calls int
+	dev := &HarmonyDevice{
+		id:         "test-harmony",
+		state:      StateOnline,
+		deviceType: DeviceTypeReal,
+		hdcRunner: func(_ context.Context, args ...string) ([]byte, error) {
+			calls++
+			assert.LessOrEqual(t, len(args[1]), harmonyMaxBatchCmdBytes+128)
+			if calls == 1 {
+				return []byte("Error: failure\n__MOBILECLI_RC__:1\n"), nil
+			}
+			return []byte("No Error\n__MOBILECLI_RC__:0\n"), nil
+		},
+	}
+	assert.Error(t, dev.runUiInputBatch(largeOps))
+	assert.Equal(t, 1, calls, "must stop immediately after the first failing batch")
+}
+
+func TestHarmonyVersionCacheExpiresForExternalUpdates(t *testing.T) {
+	now := time.Date(2026, 12, 31, 17, 30, 0, 0, time.UTC)
+	version := "1.0.0"
+	inspectCalls := 0
+
+	dev := &HarmonyDevice{
+		id:      "test-harmony",
+		nowFunc: func() time.Time { return now },
+		hdcRunner: func(_ context.Context, _ ...string) ([]byte, error) {
+			inspectCalls++
+			return []byte(fmt.Sprintf(`com.example.app: {"versionName":"%s"}`, version)), nil
+		},
+	}
+
+	assert.Equal(t, "1.0.0", dev.resolveBundleVersion("com.example.app"))
+	assert.Equal(t, "1.0.0", dev.resolveBundleVersion("com.example.app"))
+	assert.Equal(t, 1, inspectCalls)
+
+	// External update becomes visible once TTL expires.
+	version = "2.0.0"
+	now = now.Add(harmonyVersionCacheTTL + time.Second)
+	assert.Equal(t, "2.0.0", dev.resolveBundleVersion("com.example.app"))
+	assert.Equal(t, 2, inspectCalls)
+}
+
 func TestHarmonyFilesystemAndCrashRemoteErrors(t *testing.T) {
 	dev := &HarmonyDevice{
 		id:         "test-harmony",

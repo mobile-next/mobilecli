@@ -16,6 +16,9 @@ const (
 	harmonyDefaultVelocity = 600
 	harmonyMinVelocity     = 200
 	harmonyMaxVelocity     = 40000
+	// harmonyMaxBatchCmdBytes caps each chained `uitest uiInput` shell payload
+	// well below host OS argv limits and hdc shell buffer limits.
+	harmonyMaxBatchCmdBytes = 4096
 	// DefaultHarmonyLongPressMs is the native hold duration (1500ms) used by
 	// OpenHarmony `uitest uiInput longClick` and `uitest uiInput drag`.
 	DefaultHarmonyLongPressMs = 1500
@@ -141,8 +144,29 @@ func (d *HarmonyDevice) runUiInput(args ...string) error {
 	return nil
 }
 
-// runUiInputBatch executes multiple `uitest uiInput` operations in a single
-// hdc shell round-trip, stopping at the first nonzero exit code.
+func buildHarmonyUiInputBatches(ops [][]string, maxBytes int) []string {
+	var batches []string
+	var cur strings.Builder
+	for _, args := range ops {
+		argv := append([]string{harmonyUiTest, harmonyUiInput}, args...)
+		part := shellescape.QuoteCommand(argv)
+		if cur.Len() > 0 && cur.Len()+len(" && ")+len(part) > maxBytes {
+			batches = append(batches, cur.String())
+			cur.Reset()
+		}
+		if cur.Len() > 0 {
+			cur.WriteString(" && ")
+		}
+		cur.WriteString(part)
+	}
+	if cur.Len() > 0 {
+		batches = append(batches, cur.String())
+	}
+	return batches
+}
+
+// runUiInputBatch executes multiple `uitest uiInput` operations in size-bounded
+// hdc shell batches, preserving order and stopping at the first failure.
 func (d *HarmonyDevice) runUiInputBatch(ops [][]string) error {
 	if len(ops) == 0 {
 		return nil
@@ -151,18 +175,15 @@ func (d *HarmonyDevice) runUiInputBatch(ops [][]string) error {
 		return d.runUiInput(ops[0]...)
 	}
 
-	parts := make([]string, len(ops))
-	for i, args := range ops {
-		argv := append([]string{harmonyUiTest, harmonyUiInput}, args...)
-		parts[i] = shellescape.QuoteCommand(argv)
-	}
-	out, code, err := d.runHdcRawShellChecked(strings.Join(parts, " && "))
-	text := strings.TrimSpace(string(out))
-	if err != nil {
-		return fmt.Errorf("uitest uiInput batch failed: %w", err)
-	}
-	if code != 0 || hasUiInputFailureText(text) {
-		return fmt.Errorf("uitest uiInput batch failed (exit %d): %s", code, text)
+	for _, batchCmd := range buildHarmonyUiInputBatches(ops, harmonyMaxBatchCmdBytes) {
+		out, code, err := d.runHdcRawShellChecked(batchCmd)
+		text := strings.TrimSpace(string(out))
+		if err != nil {
+			return fmt.Errorf("uitest uiInput batch failed: %w", err)
+		}
+		if code != 0 || hasUiInputFailureText(text) {
+			return fmt.Errorf("uitest uiInput batch failed (exit %d): %s", code, text)
+		}
 	}
 	return nil
 }
