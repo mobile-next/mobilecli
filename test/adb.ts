@@ -33,7 +33,7 @@ export function runningEmulatorSerials(): string[] {
 		.map(([serial]) => serial);
 }
 
-// the avd name, read as mobilecli reads it (readAVDName in internal/devices/android.go):
+// the avd name, read as mobilecli reads it (getAVDName in internal/devices/android.go):
 // newer images give it in ro.boot.qemu.avd_name, Android 11 (api 30) only in
 // ro.kernel.qemu.avd_name. 'adb emu avd name' is not used: adb 37 sends the command
 // to the emulator console but prints none of its reply. Throws when adb fails.
