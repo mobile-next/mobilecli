@@ -31,6 +31,11 @@ func NewDeviceKitClient(hostPort string) *DeviceKitClient {
 	}
 }
 
+// BaseURL is the agent's address, e.g. http://localhost:8100.
+func (c *DeviceKitClient) BaseURL() string {
+	return c.baseURL
+}
+
 // Port returns the port this client talks to, parsed from its base URL.
 func (c *DeviceKitClient) Port() int {
 	parsed, err := url.Parse(c.baseURL)

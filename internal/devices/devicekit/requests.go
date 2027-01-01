@@ -67,6 +67,10 @@ func (c *DeviceKitClient) CallRPC(method string, params any) (json.RawMessage, e
 }
 
 func (c *DeviceKitClient) CallRPCWithTimeout(method string, params any, timeout time.Duration) (json.RawMessage, error) {
+	return c.callRPCContext(context.Background(), method, params, timeout)
+}
+
+func (c *DeviceKitClient) callRPCContext(ctx context.Context, method string, params any, timeout time.Duration) (json.RawMessage, error) {
 	rpcReq := jsonRPCRequest{
 		JSONRPC: "2.0",
 		Method:  method,
@@ -81,7 +85,7 @@ func (c *DeviceKitClient) CallRPCWithTimeout(method string, params any, timeout 
 
 	url := fmt.Sprintf("%s/rpc", c.baseURL)
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(jsonData))

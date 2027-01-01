@@ -1,0 +1,71 @@
+{
+  "info": {
+    "arguments": [
+      "devicectl",
+      "device",
+      "info",
+      "apps",
+      "--device",
+      "00008130-000A1B2C3D4E5F60",
+      "--include-all-apps",
+      "--json-output",
+      "apps.json"
+    ],
+    "commandType": "devicectl.device.info.apps",
+    "environment": {},
+    "jsonVersion": 5,
+    "outcome": "success",
+    "version": "651.32"
+  },
+  "result": {
+    "apps": [
+      {
+        "appClip": false,
+        "builtByDeveloper": true,
+        "bundleIdentifier": "com.example.dksign.com.mobilenext.devicekit-iosUITests.xctrunner",
+        "bundleVersion": "1",
+        "containerAccessible": true,
+        "defaultApp": false,
+        "hidden": false,
+        "internalApp": false,
+        "name": "Device Kit",
+        "removable": true,
+        "url": "file:///private/var/containers/Bundle/Application/9801CD43-C8C7-4A3A-9C20-321BF4561763/devicekit-iosUITests-Runner.app/",
+        "version": "0.0.38"
+      },
+      {
+        "appClip": false,
+        "builtByDeveloper": false,
+        "bundleIdentifier": "com.apple.mobilenotes",
+        "bundleVersion": "3001.42.1",
+        "containerAccessible": false,
+        "defaultApp": true,
+        "hidden": false,
+        "internalApp": false,
+        "name": "Notes",
+        "removable": true,
+        "url": "file:///private/var/containers/Bundle/Application/C606786A-62FA-463A-8C4E-D3B602DCB55C/MobileNotes.app/",
+        "version": "2.13"
+      },
+      {
+        "appClip": false,
+        "builtByDeveloper": false,
+        "bundleIdentifier": "com.apple.Preferences",
+        "bundleVersion": "2027.1.9.100",
+        "containerAccessible": false,
+        "defaultApp": true,
+        "hidden": false,
+        "internalApp": false,
+        "name": "Settings",
+        "removable": false,
+        "url": "file:///Applications/Preferences.app/",
+        "version": "1.0"
+      }
+    ],
+    "defaultAppsIncluded": true,
+    "deviceIdentifier": "11111111-2222-3333-4444-555555555555",
+    "hiddenAppsIncluded": true,
+    "internalAppsIncluded": true,
+    "removableAppsIncluded": true
+  }
+}

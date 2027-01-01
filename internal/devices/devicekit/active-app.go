@@ -1,6 +1,7 @@
 package devicekit
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 )
@@ -24,7 +25,11 @@ type activeAppRequest struct {
 }
 
 func (c *DeviceKitClient) GetActiveAppInfo() (*ActiveAppInfo, error) {
-	return c.getActiveAppInfo(activeAppRequest{})
+	return c.GetActiveAppInfoContext(context.Background())
+}
+
+func (c *DeviceKitClient) GetActiveAppInfoContext(ctx context.Context) (*ActiveAppInfo, error) {
+	return c.getActiveAppInfo(ctx, activeAppRequest{})
 }
 
 // GetActiveAppIdentity reports only the foreground app's bundle id and pid.
@@ -33,12 +38,12 @@ func (c *DeviceKitClient) GetActiveAppInfo() (*ActiveAppInfo, error) {
 // costs as much as a UI dump, and callers that only need to know which app is
 // in front should not pay for it.
 func (c *DeviceKitClient) GetActiveAppIdentity() (*ActiveAppInfo, error) {
-	return c.getActiveAppInfo(activeAppRequest{Fields: activeAppIdentityFields})
+	return c.getActiveAppInfo(context.Background(), activeAppRequest{Fields: activeAppIdentityFields})
 }
 
-func (c *DeviceKitClient) getActiveAppInfo(request activeAppRequest) (*ActiveAppInfo, error) {
+func (c *DeviceKitClient) getActiveAppInfo(ctx context.Context, request activeAppRequest) (*ActiveAppInfo, error) {
 	// older agents ignore the fields and report everything
-	result, err := c.CallRPC("device.apps.foreground", request)
+	result, err := c.callRPCContext(ctx, "device.apps.foreground", request, defaultRPCTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get active app info: %w", err)
 	}

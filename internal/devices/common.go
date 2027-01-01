@@ -109,8 +109,8 @@ func ScreenCaptureProfileOf(device ControllableDevice, format string) ScreenCapt
 	return ScreenCaptureProfile{NeedsAgent: true, DefaultFPS: DefaultFramerate}
 }
 
-func buildMjpegURL(port, fps int, scale float64) string {
-	url := fmt.Sprintf("http://localhost:%d/mjpeg", port)
+func buildMjpegURL(agentURL string, fps int, scale float64) string {
+	url := agentURL + "/mjpeg"
 	sep := "?"
 	if fps > 0 {
 		url += fmt.Sprintf("%sfps=%d", sep, fps)

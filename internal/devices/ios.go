@@ -73,11 +73,12 @@ type IOSDevice struct {
 	OSVersion   string `json:"Version"`
 	ProductType string `json:"ProductType"`
 
+	coreDevice *coreDeviceLink // set when the device is reached over CoreDevice, nil over usbmuxd
+
 	mu                          sync.Mutex       // protects fields below
 	flutterCandidate            flutterCandidate // Info.plist verdict for the last foreground process
 	tunnelManager               *ios.TunnelManager
 	deviceKitClient             *devicekit.DeviceKitClient
-	mjpegClient                 *mjpeg.DeviceKitMjpegClient
 	deviceKitCancel             context.CancelFunc
 	portForwarderDeviceKitAgent *ios.PortForwarder
 	portForwarderMjpeg          *ios.PortForwarder
@@ -112,6 +113,53 @@ func (d *IOSDevice) DeviceType() string {
 
 func (d *IOSDevice) State() string {
 	return StateOnline
+}
+
+// Transport is how mobilecli reaches the device.
+func (d *IOSDevice) Transport() IOSTransport {
+	if d.coreDevice != nil {
+		return IOSTransportCoreDevice
+	}
+	return IOSTransportUsbmux
+}
+
+// TransportChanged reports whether discovery would now reach the device the
+// other way: a CoreDevice device that is back on USB, or a usbmux one that left
+// USB for a device that devicectl reaches. A daemon caches devices by udid, so
+// without this a phone unplugged from the Mac would keep failing over usbmuxd
+// until the daemon restarts.
+func (d *IOSDevice) TransportChanged() bool {
+	if coreDeviceForced() {
+		return false
+	}
+	onUSB := slices.ContainsFunc(listUsbmuxDevices(), func(entry goios.DeviceEntry) bool {
+		return entry.Properties.SerialNumber == d.Udid && entry.Properties.ConnectionType == "USB"
+	})
+	return transportChanged(d.Transport(), onUSB, func() bool {
+		return slices.ContainsFunc(listCoreDevices(), func(c coreDevice) bool { return c.UDID == d.Udid })
+	})
+}
+
+// transportChanged applies discovery's choice to a cached device. A device off
+// USB that devicectl does not reach stays on usbmux, as discovery keeps it, so
+// reachedOverCoreDevice (a devicectl call) runs only for a usbmux device off USB.
+func transportChanged(current IOSTransport, onUSB bool, reachedOverCoreDevice func() bool) bool {
+	switch {
+	case onUSB:
+		return current == IOSTransportCoreDevice
+	case current == IOSTransportCoreDevice:
+		return false
+	default:
+		return reachedOverCoreDevice()
+	}
+}
+
+// requireUsbmux refuses a go-ios call on a device reached over CoreDevice.
+func (d *IOSDevice) requireUsbmux() error {
+	if d.coreDevice != nil {
+		return errUnsupportedOverCoreDevice("this command", d.Udid)
+	}
+	return nil
 }
 
 func getDeviceInfo(deviceEntry goios.DeviceEntry) (*IOSDevice, error) {
@@ -163,20 +211,65 @@ func getDeviceInfo(deviceEntry goios.DeviceEntry) (*IOSDevice, error) {
 	return device, nil
 }
 
+func newCoreDeviceIOSDevice(c coreDevice) *IOSDevice {
+	// the client is pointed at the tunnel again when the agent starts
+	agentURL := "localhost:8100"
+	if c.TunnelIP != "" {
+		agentURL = deviceKitURL(c.TunnelIP)
+	}
+	lifetime, release := context.WithCancel(context.Background())
+	return &IOSDevice{
+		Udid:            c.UDID,
+		DeviceName:      c.Name,
+		OSVersion:       c.OSVersion,
+		ProductType:     c.ProductType,
+		coreDevice:      &coreDeviceLink{lifetime: lifetime, release: release, tunnelIP: c.TunnelIP},
+		deviceKitClient: devicekit.NewDeviceKitClient(agentURL),
+	}
+}
+
+// A failed USB scan must still let CoreDevice find a matching phone, both
+// during discovery and when checking a cached connection.
+func listUsbmuxDevices() []goios.DeviceEntry {
+	list, err := goios.ListDevices()
+	if err != nil {
+		utils.Verbose("Warning: usbmuxd could not list devices: %v", err)
+		return nil
+	}
+	return list.DeviceList
+}
+
+// ListIOSDevices lists real devices: over usbmuxd the ones it has on USB, and
+// over CoreDevice the rest that devicectl reaches (paired over Wi-Fi). With
+// MOBILECLI_IOS_TRANSPORT=coredevice every device goes over CoreDevice and
+// usbmuxd is never asked.
 func ListIOSDevices() ([]*IOSDevice, error) {
 	log.SetLevel(log.WarnLevel)
 
-	deviceList, err := goios.ListDevices()
-	if err != nil {
-		return nil, fmt.Errorf("failed getting device list: %w", err)
+	forced := coreDeviceForced()
+	var entries []goios.DeviceEntry
+	if !forced {
+		entries = listUsbmuxDevices()
+	}
+
+	onUSB := make(map[string]bool)
+	for _, entry := range entries {
+		if entry.Properties.ConnectionType == "USB" {
+			onUSB[entry.Properties.SerialNumber] = true
+		}
+	}
+
+	devices := make([]*IOSDevice, 0, len(entries))
+	seen := make(map[string]bool)
+	for _, c := range coreDevicesToUse(listCoreDevices(), onUSB, forced) {
+		seen[c.UDID] = true
+		devices = append(devices, newCoreDeviceIOSDevice(c))
 	}
 
 	// go-ios returns one entry per connection (usb, network), dedupe by udid.
 	// a device that fails getDeviceInfo (untrusted, locked) is skipped so it
 	// does not hide the remaining devices.
-	devices := make([]*IOSDevice, 0, len(deviceList.DeviceList))
-	seen := make(map[string]bool)
-	for _, deviceEntry := range deviceList.DeviceList {
+	for _, deviceEntry := range entries {
 		udid := deviceEntry.Properties.SerialNumber
 		if seen[udid] {
 			continue
@@ -195,7 +288,7 @@ func ListIOSDevices() ([]*IOSDevice, error) {
 }
 
 func (d *IOSDevice) TakeScreenshot(opts ScreenshotOptions) ([]byte, error) {
-	data, err := d.deviceKitClient.TakeScreenshot()
+	data, err := d.agent().TakeScreenshot()
 	if err != nil {
 		return nil, err
 	}
@@ -234,32 +327,32 @@ func (d *IOSDevice) Shutdown() error {
 }
 
 func (d *IOSDevice) Tap(x, y int) error {
-	return d.deviceKitClient.Tap(x, y)
+	return d.agent().Tap(x, y)
 }
 
 func (d *IOSDevice) LongPress(x, y, duration int) error {
-	return d.deviceKitClient.LongPress(x, y, duration)
+	return d.agent().LongPress(x, y, duration)
 }
 
 // SetPickerValue turns the picker wheel at x,y to value
 func (d *IOSDevice) SetPickerValue(x, y int, value string) error {
-	return d.deviceKitClient.SetPickerValue(x, y, value)
+	return d.agent().SetPickerValue(x, y, value)
 }
 
 func (d *IOSDevice) Swipe(x1, y1, x2, y2, duration int) error {
-	return d.deviceKitClient.Swipe(x1, y1, x2, y2, duration)
+	return d.agent().Swipe(x1, y1, x2, y2, duration)
 }
 
 func (d *IOSDevice) GetClipboard() (string, error) {
-	return d.deviceKitClient.GetClipboard()
+	return d.agent().GetClipboard()
 }
 
 func (d *IOSDevice) SetClipboard(text string) error {
-	return d.deviceKitClient.SetClipboard(text)
+	return d.agent().SetClipboard(text)
 }
 
 func (d *IOSDevice) Gesture(actions []devicekit.TapAction) error {
-	return d.deviceKitClient.Gesture(actions)
+	return d.agent().Gesture(actions)
 }
 
 type Tunnel struct {
@@ -272,6 +365,10 @@ type Tunnel struct {
 
 func (d *IOSDevice) ListTunnels() ([]Tunnel, error) {
 	log.SetLevel(log.WarnLevel)
+
+	if err := d.requireUsbmux(); err != nil {
+		return nil, err
+	}
 
 	if d.tunnelManager == nil {
 		return nil, fmt.Errorf("tunnel manager not initialized")
@@ -303,11 +400,21 @@ func (d *IOSDevice) ListTunnels() ([]Tunnel, error) {
 }
 
 func (d *IOSDevice) StartTunnelWithCallback(onProcessDied func(error)) error {
+	if err := d.requireUsbmux(); err != nil {
+		return err
+	}
 	return d.tunnelManager.StartTunnelWithCallback(onProcessDied)
 }
 
 // Cleanup gracefully cleans up all device resources
 func (d *IOSDevice) Cleanup() error {
+	if d.coreDevice != nil {
+		d.coreDevice.release()
+		d.coreDevice.lifecycle.Lock()
+		defer d.coreDevice.lifecycle.Unlock()
+		d.stopRunnerOverCoreDevice()
+		return nil
+	}
 	if !d.hasResourcesToCleanup() {
 		return nil
 	}
@@ -463,6 +570,9 @@ func (d *IOSDevice) waitForTunnelReady() error {
 }
 
 func (d *IOSDevice) startTunnel() error {
+	if err := d.requireUsbmux(); err != nil {
+		return err
+	}
 	if !d.requiresTunnel() {
 		return nil
 	}
@@ -506,6 +616,10 @@ func (d *IOSDevice) ensureDeveloperServices(onMount func()) error {
 }
 
 func (d *IOSDevice) StartAgent(config StartAgentConfig) error {
+	if d.coreDevice != nil {
+		return d.startAgentOverCoreDevice(config)
+	}
+
 	// register cleanup hook for this device
 	if config.Hook != nil {
 		hookName := fmt.Sprintf("ios-device-%s", d.Udid)
@@ -527,7 +641,7 @@ func (d *IOSDevice) StartAgent(config StartAgentConfig) error {
 	// 6. we need to wait for the agent to be ready ✅
 	// 7. just in case, click HOME button ✅
 
-	if _, err := d.deviceKitClient.GetStatus(); err == nil {
+	if _, err := d.agent().GetStatus(); err == nil {
 		return nil
 	}
 	utils.Verbose("DeviceKit agent is not running, starting it")
@@ -551,7 +665,7 @@ func (d *IOSDevice) StartAgent(config StartAgentConfig) error {
 	}
 
 	// check if the agent is already running, now that we have a port forwarder set up
-	status, err := d.deviceKitClient.GetStatus()
+	status, err := d.agent().GetStatus()
 	utils.Verbose("DeviceKit agent status %s", status)
 	if err == nil {
 		utils.Verbose("DeviceKit agent is already running")
@@ -637,27 +751,34 @@ func (d *IOSDevice) launchAgent(agentBundleId string, config StartAgentConfig) e
 
 	config.reportProgress("Waiting for agent to start")
 
-	err = d.deviceKitClient.WaitForAgent()
+	err = d.agent().WaitForAgent()
 	if err != nil {
 		return fmt.Errorf("failed to wait for agent: %w", err)
 	}
 
-	// background the agent if it's in the foreground
-	activeApp, err := d.deviceKitClient.GetActiveAppInfo()
-	if err != nil {
-		return nil
+	d.backgroundAgent(context.Background(), agentBundleId)
+	return nil
+}
+
+// backgroundAgent presses HOME when the freshly launched agent is in the foreground.
+func (d *IOSDevice) backgroundAgent(ctx context.Context, agentBundleId string) {
+	agent := d.agent()
+	activeApp, err := agent.GetActiveAppInfoContext(ctx)
+	if err != nil || ctx.Err() != nil {
+		return
 	}
 	utils.Verbose("Active app: %s (%s)", activeApp.Name, activeApp.BundleID)
 
 	if activeApp.BundleID == agentBundleId {
 		utils.Verbose("agent is active, pressing HOME to background it")
-		if err := d.deviceKitClient.PressButton("HOME"); err != nil {
+		if err := agent.PressButtonContext(ctx, "HOME"); err != nil {
 			utils.Verbose("failed to press HOME: %v", err)
 		}
-		time.Sleep(1 * time.Second)
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Second):
+		}
 	}
-
-	return nil
 }
 
 func (d *IOSDevice) LaunchTestRunner(bundleID, testRunnerBundleID, xctestConfig string) error {
@@ -721,11 +842,11 @@ func (d *IOSDevice) LaunchTestRunner(bundleID, testRunnerBundleID, xctestConfig 
 }
 
 func (d *IOSDevice) PressButton(key string) error {
-	return d.deviceKitClient.PressButton(key)
+	return d.agent().PressButton(key)
 }
 
 func (d *IOSDevice) IsKeyboardVisible() (bool, error) {
-	return d.deviceKitClient.IsKeyboardVisible()
+	return d.agent().IsKeyboardVisible()
 }
 
 // HideKeyboard dismisses the keyboard through the agent mapped into the
@@ -765,6 +886,10 @@ func deviceWithRsdProvider(device goios.DeviceEntry, address string, rsdPort int
 // getEnhancedDevice gets device info enhanced with tunnel/RSD information for iOS 17+
 func (d *IOSDevice) getEnhancedDevice() (goios.DeviceEntry, error) {
 	const userspaceTunnelHost = "localhost"
+
+	if err := d.requireUsbmux(); err != nil {
+		return goios.DeviceEntry{}, err
+	}
 
 	device, err := ios.GetDevice(d.Udid)
 	if err != nil {
@@ -812,6 +937,10 @@ func (d *IOSDevice) LaunchApp(bundleID string, launchOpts LaunchOptions) error {
 
 	if launchOpts.Activity != "" {
 		return fmt.Errorf("--activity is not supported on iOS")
+	}
+
+	if d.coreDevice != nil {
+		return d.launchAppOverCoreDevice(bundleID, launchOpts)
 	}
 
 	log.SetLevel(log.WarnLevel)
@@ -866,6 +995,13 @@ func (d *IOSDevice) TerminateApp(bundleID string) error {
 		return fmt.Errorf("bundleID cannot be empty")
 	}
 
+	if d.coreDevice != nil {
+		return d.terminateAppOverCoreDevice(bundleID)
+	}
+	return d.terminateAppOverUsbmux(bundleID)
+}
+
+func (d *IOSDevice) terminateAppOverUsbmux(bundleID string) error {
 	log.SetLevel(log.WarnLevel)
 
 	// ensure tunnel is running for iOS 17+
@@ -933,11 +1069,11 @@ func (d *IOSDevice) TerminateApp(bundleID string) error {
 }
 
 func (d *IOSDevice) SendKeys(text string) error {
-	return d.deviceKitClient.SendKeys(text)
+	return d.agent().SendKeys(text)
 }
 
 func (d *IOSDevice) PressKeys(combos []KeyCombo) error {
-	return d.deviceKitClient.PressKeys(toDeviceKitKeyCombos(combos))
+	return d.agent().PressKeys(toDeviceKitKeyCombos(combos))
 }
 
 // Fill presses the HID clear key, which empties the focused field in one event, then types
@@ -952,10 +1088,14 @@ func (d *IOSDevice) Fill(text string) error {
 }
 
 func (d *IOSDevice) OpenURL(url string) error {
-	return d.deviceKitClient.OpenURL(url)
+	return d.agent().OpenURL(url)
 }
 
 func (d *IOSDevice) ListApps(onlyLaunchable bool) ([]InstalledAppInfo, error) {
+	if d.coreDevice != nil {
+		return d.listAppsOverCoreDevice()
+	}
+
 	log.SetLevel(log.WarnLevel)
 
 	// Lock to prevent concurrent access to usbmuxd (race condition on ReadPair)
@@ -1004,10 +1144,14 @@ func installedAppFromProxy(app installationproxy.AppInfo) InstalledAppInfo {
 }
 
 func (d *IOSDevice) GetForegroundApp() (*ForegroundAppInfo, error) {
-	return deviceKitForegroundApp(d.deviceKitClient, d.ListApps)
+	return deviceKitForegroundApp(d.agent(), d.ListApps)
 }
 
 func (d *IOSDevice) Info() (*FullDeviceInfo, error) {
+	if d.coreDevice != nil {
+		return d.infoOverCoreDevice()
+	}
+
 	screenSize, err := readScreenSizeFromLockdown(d.Udid)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get screen size: %w", err)
@@ -1193,6 +1337,9 @@ func (d *IOSDevice) StartScreenCapture(config ScreenCaptureConfig) error {
 	// handle avc format via DeviceKit. all concurrent captures share one
 	// broadcast: dialing a second conn would make the extension's TCPServer
 	// redirect the video to it and starve the first one.
+	if config.Format == FormatAVC && d.coreDevice != nil {
+		return errUnsupportedOverCoreDevice("H.264 capture", d.Udid)
+	}
 	if config.Format == FormatAVC {
 		cancel, stopWatching := watchStop(config.StopChan)
 		defer stopWatching()
@@ -1206,35 +1353,38 @@ func (d *IOSDevice) StartScreenCapture(config ScreenCaptureConfig) error {
 	}
 
 	// mjpeg is served on the same port as the agent HTTP server at /mjpeg
-	d.mu.Lock()
-	agentPort := d.deviceKitClient.Port()
-	mjpegURL := buildMjpegURL(agentPort, config.FPS, config.Scale)
-	d.mjpegClient = mjpeg.NewDeviceKitMjpegClient(mjpegURL)
-	d.mu.Unlock()
+	mjpegURL := buildMjpegURL(d.agent().BaseURL(), config.FPS, config.Scale)
+	mjpegClient := mjpeg.NewDeviceKitMjpegClient(mjpegURL)
 
 	if config.OnProgress != nil {
 		config.OnProgress("Starting video stream")
 	}
 
-	return d.mjpegClient.StartScreenCapture(config.Format, config.OnData)
+	return mjpegClient.StartScreenCapture(config.Format, config.OnData)
 }
 
 func (d *IOSDevice) DumpSource(opts DumpOptions) ([]ScreenElement, error) {
 	// Flutter apps render into an opaque native view, so the accessibility dump
 	// misses typed/unlabeled/non-semantic widgets. When the foreground app is a
 	// Flutter app with a live Dart VM service, read its render tree instead. Any
-	// failure falls through to the accessibility dump.
-	if elements, ok := d.tryDumpFlutterSource(); ok {
-		return elements, nil
+	// failure falls through to the accessibility dump. The probe needs usbmuxd.
+	if d.coreDevice == nil {
+		if elements, ok := d.tryDumpFlutterSource(); ok {
+			return elements, nil
+		}
 	}
-	return d.deviceKitClient.GetSourceElements(devicekit.SourceOptions{StatusBar: opts.Full})
+	return d.agent().GetSourceElements(devicekit.SourceOptions{StatusBar: opts.Full})
 }
 
 func (d *IOSDevice) DumpSourceRaw(opts DumpOptions) (any, error) {
-	return d.deviceKitClient.GetSourceRaw(devicekit.SourceOptions{StatusBar: opts.Full})
+	return d.agent().GetSourceRaw(devicekit.SourceOptions{StatusBar: opts.Full})
 }
 
 func (d *IOSDevice) InstallApp(path string) error {
+	if d.coreDevice != nil {
+		return d.installAppOverCoreDevice(path)
+	}
+
 	log.SetLevel(log.WarnLevel)
 
 	// ensure tunnel is running for iOS 17+
@@ -1267,6 +1417,13 @@ func (d *IOSDevice) ClearApp(bundleID string) error {
 }
 
 func (d *IOSDevice) UninstallApp(packageName string) (*InstalledAppInfo, error) {
+	if d.coreDevice != nil {
+		if err := d.uninstallAppOverCoreDevice(packageName); err != nil {
+			return nil, err
+		}
+		return &InstalledAppInfo{PackageName: packageName}, nil
+	}
+
 	log.SetLevel(log.WarnLevel)
 
 	// ensure tunnel is running for iOS 17+
@@ -1300,37 +1457,37 @@ func (d *IOSDevice) UninstallApp(packageName string) (*InstalledAppInfo, error) 
 
 // GetOrientation gets the current device orientation
 func (d *IOSDevice) GetOrientation() (string, error) {
-	return d.deviceKitClient.GetOrientation()
+	return d.agent().GetOrientation()
 }
 
 // SetOrientation sets the device orientation
 func (d *IOSDevice) SetOrientation(orientation string) error {
-	return d.deviceKitClient.SetOrientation(orientation)
+	return d.agent().SetOrientation(orientation)
 }
 
 // SetAppearance switches the device between light and dark mode
 func (d *IOSDevice) SetAppearance(appearance string) error {
-	return d.deviceKitClient.SetAppearance(appearance)
+	return d.agent().SetAppearance(appearance)
 }
 
 // GetVoiceOver reports whether VoiceOver is running (iOS 27+)
 func (d *IOSDevice) GetVoiceOver() (bool, error) {
-	return d.deviceKitClient.GetVoiceOver()
+	return d.agent().GetVoiceOver()
 }
 
 // SetVoiceOver turns VoiceOver on or off (iOS 27+)
 func (d *IOSDevice) SetVoiceOver(enabled bool) error {
-	return d.deviceKitClient.SetVoiceOver(enabled)
+	return d.agent().SetVoiceOver(enabled)
 }
 
 // VoiceOverSpeech returns what VoiceOver speaks for the focused element
 func (d *IOSDevice) VoiceOverSpeech() (string, error) {
-	return d.deviceKitClient.VoiceOverSpeech()
+	return d.agent().VoiceOverSpeech()
 }
 
 // MoveVoiceOver moves the VoiceOver cursor and returns what it speaks
 func (d *IOSDevice) MoveVoiceOver(direction string) (string, error) {
-	return d.deviceKitClient.MoveVoiceOver(direction)
+	return d.agent().MoveVoiceOver(direction)
 }
 
 // DeviceKitInfo contains information about the started DeviceKit session
@@ -1344,7 +1501,7 @@ type DeviceKitInfo struct {
 // LLDB; on the devicekit app that attach succeeds, pauses the app, and takes
 // ~20s, longer than the whole picker timeout. the picker is never Flutter.
 func (d *IOSDevice) dumpBroadcastPickerElements() ([]ScreenElement, error) {
-	return d.deviceKitClient.GetSourceElements(devicekit.SourceOptions{})
+	return d.agent().GetSourceElements(devicekit.SourceOptions{})
 }
 
 // clickStartBroadcastButton polls for the "BroadcastUploadExtension" button, taps it,
@@ -1843,6 +2000,13 @@ func logEntryFromOsTrace(raw ostrace.LogEntry) LogEntry {
 }
 
 func (d *IOSDevice) StreamLogs(ctx context.Context, onLog func(LogEntry) bool) error {
+	if d.coreDevice != nil {
+		return errUnsupportedOverCoreDevice("device logs", d.Udid)
+	}
+	return d.streamLogsOverUsbmux(ctx, onLog)
+}
+
+func (d *IOSDevice) streamLogsOverUsbmux(ctx context.Context, onLog func(LogEntry) bool) error {
 	// ensure tunnel is running for iOS 17+
 	err := d.startTunnel()
 	if err != nil {

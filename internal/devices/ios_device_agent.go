@@ -104,6 +104,10 @@ func (d *IOSDevice) agentCall(method string, params any) (json.RawMessage, error
 }
 
 func (d *IOSDevice) agentCallWithTimeout(method string, params any, timeout time.Duration) (json.RawMessage, error) {
+	// the agent is mapped in over the debug proxy and reached through usbmuxd
+	if d.coreDevice != nil {
+		return nil, errUnsupportedOverCoreDevice("webview control", d.Udid)
+	}
 	port, err := d.ensureIOSDeviceAgentReady()
 	if err != nil {
 		return nil, err
@@ -130,7 +134,7 @@ func (d *IOSDevice) ensureIOSDeviceAgentReadyFor(bundleID string) (int, error) {
 		return 0, fmt.Errorf("start device agent: %w", err)
 	}
 
-	activeApp, err := d.deviceKitClient.GetActiveAppIdentity()
+	activeApp, err := d.agent().GetActiveAppIdentity()
 	if err != nil {
 		return 0, fmt.Errorf("get foreground app: %w", err)
 	}

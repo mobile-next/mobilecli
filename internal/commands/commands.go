@@ -94,6 +94,10 @@ func getRemoteControllableDevices() []devices.ControllableDevice {
 // DeviceCache provides a simple cache for devices to avoid repeated lookups
 var deviceCache = make(map[string]devices.ControllableDevice)
 
+// A replacement must not reuse a runner its previous owner is still stopping.
+// mu protects this map, but cleanup and waiting happen outside the lock.
+var deviceCleanups = make(map[string]chan struct{})
+
 // shutdownHook holds the shutdown hook for resource cleanup tracking.
 // It is set once at application startup via SetShutdownHook and used by commands
 // to register cleanup functions for graceful shutdown.
@@ -124,11 +128,7 @@ func FindDevice(deviceID string) (devices.ControllableDevice, error) {
 		return nil, fmt.Errorf("device ID is required")
 	}
 
-	// Check cache first
-	mu.RLock()
-	device, exists := deviceCache[deviceID]
-	mu.RUnlock()
-	if exists {
+	if device, _ := cachedDevice(deviceID); device != nil {
 		return device, nil
 	}
 
@@ -183,17 +183,61 @@ func FindDeviceOrAutoSelect(deviceID string) (devices.ControllableDevice, error)
 		return nil, err
 	}
 
-	// exactly 1 online device - check cache first to reuse existing instance
-	deviceID = onlineDevices[0].ID()
-	mu.RLock()
-	cachedDevice, exists := deviceCache[deviceID]
-	mu.RUnlock()
-	if exists {
-		return cachedDevice, nil
-	}
+	return autoSelectedDevice(onlineDevices[0], FindDevice)
+}
 
-	// not in cache, use the new device instance and cache it
-	return cacheDevice(onlineDevices[0]), nil
+func autoSelectedDevice(scanned devices.ControllableDevice, find func(string) (devices.ControllableDevice, error)) (devices.ControllableDevice, error) {
+	cached, invalidated := cachedDevice(scanned.ID())
+	if invalidated {
+		// The scan predates the transport change. Only rescan on eviction.
+		return find(scanned.ID())
+	}
+	if cached != nil {
+		return cached, nil
+	}
+	return cacheDevice(scanned), nil
+}
+
+// cachedDevice distinguishes a transport change from an ordinary cache miss.
+func cachedDevice(deviceID string) (device devices.ControllableDevice, invalidated bool) {
+	mu.RLock()
+	device = deviceCache[deviceID]
+	recording := nativeRecorders[deviceID] != nil
+	cleaning := deviceCleanups[deviceID] != nil
+	mu.RUnlock()
+	if device == nil || recording {
+		return device, cleaning
+	}
+	moved, ok := device.(interface {
+		TransportChanged() bool
+		Cleanup() error
+	})
+	if !ok {
+		return device, false
+	}
+	changed := moved.TransportChanged()
+	// Discovery runs outside the lock. A recording may have started or a
+	// concurrent lookup may have replaced this instance in the meantime.
+	mu.Lock()
+	if current := deviceCache[deviceID]; !changed || current != device || nativeRecorders[deviceID] != nil {
+		mu.Unlock()
+		return current, current == nil
+	}
+	delete(deviceCache, deviceID)
+	done := make(chan struct{})
+	deviceCleanups[deviceID] = done
+	mu.Unlock()
+	defer func() {
+		mu.Lock()
+		delete(deviceCleanups, deviceID)
+		close(done)
+		mu.Unlock()
+	}()
+	utils.Verbose("device %s changed transport, reconnecting", deviceID)
+	if err := moved.Cleanup(); err != nil {
+		utils.Verbose("cleanup of %s before reconnecting: %v", deviceID, err)
+	}
+	return nil, true
 }
 
 // cacheDevice stores d unless a concurrent lookup already cached the same ID,
@@ -201,12 +245,19 @@ func FindDeviceOrAutoSelect(deviceID string) (devices.ControllableDevice, error)
 // the same instance: a device guards its on-device state with its own mutexes,
 // and those protect nothing if each request holds a different copy.
 func cacheDevice(d devices.ControllableDevice) devices.ControllableDevice {
+	id := d.ID()
 	mu.Lock()
 	defer mu.Unlock()
-	if cached, exists := deviceCache[d.ID()]; exists {
+	for deviceCleanups[id] != nil {
+		done := deviceCleanups[id]
+		mu.Unlock()
+		<-done
+		mu.Lock()
+	}
+	if cached, exists := deviceCache[id]; exists {
 		return cached
 	}
-	deviceCache[d.ID()] = d
+	deviceCache[id] = d
 	return d
 }
 
@@ -220,7 +271,7 @@ func EvictDevicesNotIn(presentIDs []string) {
 	mu.Lock()
 	defer mu.Unlock()
 	for id := range deviceCache {
-		if !present[id] {
+		if !present[id] && nativeRecorders[id] == nil {
 			delete(deviceCache, id)
 		}
 	}
