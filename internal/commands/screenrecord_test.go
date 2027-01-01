@@ -211,3 +211,48 @@ func TestAnAndroidShapedStreamMuxesThroughTheSpool(t *testing.T) {
 		t.Errorf("got %d frames over %s (endReason %q), want 91 frames over 3s", result.FrameCount, result.Duration, result.EndReason)
 	}
 }
+
+func TestNativeRecordingWaitsForTheRecorderBeforeReportingSuccess(t *testing.T) {
+	refused := errors.New("time limit outside acceptable range")
+	for _, tc := range []struct {
+		name    string
+		confirm bool
+		err     error
+	}{
+		{"refused", false, refused},
+		{"live", true, nil},
+		{"ended before first probe", false, nil},
+		{"failed after starting", true, errors.New("pull failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			ready := make(chan error, 2)
+			req := ScreenRecordRequest{Ready: ready, Progress: &out, StopChan: make(chan struct{})}
+			record := func(started func()) error {
+				if len(ready) != 0 || out.Len() != 0 {
+					t.Fatal("reported success before the recorder ran")
+				}
+				if tc.confirm {
+					started()
+					if len(ready) != 1 || !strings.Contains(out.String(), "Screen recording has started") {
+						t.Fatal("missing start confirmation during recording")
+					}
+				}
+				return tc.err
+			}
+			resp := screenRecordExclusive(t.Name(), record, req, newScreenRecordProgress(req))
+			if (resp.Status == "error") != (tc.err != nil) || len(ready) != 1 {
+				t.Fatalf("status %q, %d start results", resp.Status, len(ready))
+			}
+			err := <-ready
+			banners := strings.Count(out.String(), "Screen recording has started")
+			if tc.err == refused {
+				if !errors.Is(err, refused) || banners != 0 {
+					t.Fatalf("unexpected start result: %v, output %q", err, out.String())
+				}
+			} else if err != nil || banners != 1 {
+				t.Fatalf("expected one start confirmation, got %v and %q", err, out.String())
+			}
+		})
+	}
+}

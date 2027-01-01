@@ -1789,15 +1789,17 @@ const screenRecordStopRetry = 2 * time.Second
 
 // ScreenRecord records the device screen to a local MP4 file using adb screenrecord.
 // blocks until Ctrl+C is pressed, stopChan is closed, or the time limit is reached.
-// when stopChan is nil, behavior is unchanged (CLI usage).
-func (d *AndroidDevice) ScreenRecord(localOutput string, timeLimit int, stopChan <-chan struct{}) error {
+// onStarted, when set, runs once we see data in the recording on the device.
+func (d *AndroidDevice) ScreenRecord(localOutput string, timeLimit int, stopChan <-chan struct{}, onStarted func()) error {
 	if stopChan == nil {
 		stopChan = make(chan struct{})
 	}
 
 	remotePath := fmt.Sprintf("/sdcard/mobilecli-rec-%d.mp4", time.Now().UnixNano())
 
-	args := []string{"-s", d.getAdbIdentifier(), "shell", "screenrecord"}
+	// The verbose summary reports zero captured frames even when the
+	// recorder exits successfully and leaves a nonempty MP4 header.
+	args := []string{"-s", d.getAdbIdentifier(), "shell", "screenrecord", "--verbose"}
 	if timeLimit > 0 {
 		args = append(args, "--time-limit", fmt.Sprintf("%d", timeLimit))
 	}
@@ -1825,23 +1827,12 @@ func (d *AndroidDevice) ScreenRecord(localOutput string, timeLimit int, stopChan
 	// whatever happens from here on, don't leave the recording on the device
 	defer d.removeRemoteFile(remotePath)
 
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-
-	var err error
-	select {
-	case <-sigChan:
-		err = d.stopRemoteScreenRecord(remotePath, cmd, done)
-	case <-stopChan:
-		err = d.stopRemoteScreenRecord(remotePath, cmd, done)
-	case err = <-done:
-	}
-
+	err := d.waitForScreenRecord(cmd, remotePath, sigChan, stopChan, onStarted)
 	signal.Stop(sigChan)
 	close(sigChan)
 
-	if err != nil {
-		return fmt.Errorf("screenrecord failed: %w\n%s", err, strings.TrimSpace(output.String()))
+	if err := screenRecordError(err, output.String()); err != nil {
+		return err
 	}
 
 	// pull the recording from device
@@ -1852,6 +1843,69 @@ func (d *AndroidDevice) ScreenRecord(localOutput string, timeLimit int, stopChan
 	}
 
 	return nil
+}
+
+func screenRecordError(err error, output string) error {
+	if err != nil {
+		return fmt.Errorf("screenrecord failed: %w\n%s", err, strings.TrimSpace(output))
+	}
+	if strings.Contains(output, "Encoder stopping; recorded 0 frames") {
+		return fmt.Errorf("screenrecord captured no video frames")
+	}
+	return nil
+}
+
+// Observe the first write without blocking stop requests or an early exit.
+func (d *AndroidDevice) waitForScreenRecord(cmd *exec.Cmd, remotePath string, sigChan <-chan os.Signal, stopChan <-chan struct{}, onStarted func()) error {
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var ready <-chan struct{}
+	if onStarted != nil {
+		ready = recordingHasData(ctx, func() ([]byte, error) {
+			return d.runAdbCommandContext(ctx, adbShellArgs("stat", "-c", "%s", remotePath)...)
+		})
+	}
+
+	for {
+		select {
+		case <-ready:
+			ready = nil
+			onStarted()
+			continue
+		case <-sigChan:
+		case <-stopChan:
+		case err := <-done:
+			cancel()
+			return err
+		}
+		cancel()
+		return d.stopRemoteScreenRecord(remotePath, cmd, done)
+	}
+}
+
+// screenrecord creates an empty file before the encoder starts. Wait for
+// the first write, retrying a failed probe until the recorder exits.
+func recordingHasData(ctx context.Context, stat func() ([]byte, error)) <-chan struct{} {
+	ready := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(200 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				out, err := stat()
+				if size, parseErr := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64); err == nil && parseErr == nil && size > 0 {
+					close(ready)
+					return
+				}
+			}
+		}
+	}()
+	return ready
 }
 
 // stopRemoteScreenRecord asks the on-device screenrecord recording remotePath
