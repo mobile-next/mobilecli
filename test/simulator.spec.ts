@@ -4,8 +4,9 @@ import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
 import {
+	AGENT_BUNDLE_ID,
 	grantPrivacyPermission,
-	keepsPreinstalledAgent,
+	isAgentInstalled,
 	printAllLogsFromSimulator,
 	privacyServicesDecidedFor,
 	shutdownSimulator,
@@ -69,7 +70,6 @@ const SAFARI_BUNDLE_ID = 'com.apple.mobilesafari';
 const CONTACTS_BUNDLE_ID = 'com.apple.MobileAddressBook';
 // what the year wheel of a date shows when the date has no year
 const NO_YEAR = '----';
-const AGENT_BUNDLE_ID = 'com.mobilenext.devicekit-iosUITests.xctrunner';
 
 const H264_KEY_FRAME = 5;
 const H264_SPS = 7;
@@ -1017,10 +1017,9 @@ function findFirstSimulatorId(): string {
 }
 
 function installDeviceKitAgent(simulatorId: string): void {
-	if (keepsPreinstalledAgent()) {
-		return;
+	if (!isAgentInstalled(simulatorId)) {
+		mobilecli(['agent', 'install', '--device', simulatorId]);
 	}
-	mobilecli(['agent', 'install', '--device', simulatorId]);
 }
 
 // fails unless the capture is still running when Ctrl-C comes, and then ends cleanly

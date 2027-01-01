@@ -7,7 +7,7 @@ import {adbSerialOf, adbShell, wakeDeviceAndDismissKeyguard} from './adb';
 import {coverageEnv} from './coverage';
 import {eventually} from './poll';
 import {expectOkEnvelope, expectUIDumpShape} from './shapes';
-import {keepsPreinstalledAgent} from './simctl';
+import {isAgentInstalled} from './simctl';
 import {flattenElements} from './webview';
 
 // the demo app of mobilewright-examples, built by build-flutter-demo.sh
@@ -57,7 +57,7 @@ test.describe('Flutter app', () => {
 		demo = FLUTTER_DEMO[device.platform];
 		if (device.platform === 'android') {
 			wakeDeviceAndDismissKeyguard(adbSerialOf(device));
-		} else if (!keepsPreinstalledAgent()) {
+		} else if (!isAgentInstalled(device.id)) {
 			mobilecli(['agent', 'install', '--device', device.id]);
 		}
 
