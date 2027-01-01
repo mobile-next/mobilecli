@@ -1066,3 +1066,101 @@ func TestCollectUiNodeElementsKeepsLabelsOfInnerWebView(t *testing.T) {
 		t.Errorf("expected the inner WebView's text and identifier, got %+v", webview)
 	}
 }
+
+func TestDropInvisibleUiNodesRemovesOffscreenPageWithItsSubtree(t *testing.T) {
+	// a ViewPager whose left page (the DM inbox) is attached but off-screen:
+	// the device server reports it with visible=false and negative bounds.
+	nodes := []uiNode{
+		{
+			Class:   "androidx.viewpager.widget.ViewPager",
+			Visible: true,
+			Rect:    uiRect{X: 0, Y: 0, Width: 1080, Height: 2000},
+			Children: []uiNode{
+				{
+					Class:   "android.widget.FrameLayout",
+					Visible: false,
+					Rect:    uiRect{X: -1080, Y: 0, Width: 1080, Height: 2000},
+					Children: []uiNode{
+						{
+							Class:     "android.widget.Button",
+							Text:      "Your note",
+							Clickable: true,
+							Enabled:   true,
+							Visible:   false,
+							Rect:      uiRect{X: -1047, Y: 300, Width: 200, Height: 100},
+						},
+					},
+				},
+				{
+					Class:   "android.widget.FrameLayout",
+					Visible: true,
+					Rect:    uiRect{X: 0, Y: 0, Width: 1080, Height: 2000},
+					Children: []uiNode{
+						{
+							Class:     "android.widget.Button",
+							Text:      "Explore",
+							Clickable: true,
+							Enabled:   true,
+							Visible:   true,
+							Rect:      uiRect{X: 40, Y: 300, Width: 200, Height: 100},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	output := collectUiNodeElements(dropInvisibleUiNodes(nodes))
+
+	if len(output) != 1 || screenElementText(output[0]) != "Explore" {
+		t.Fatalf("expected only the visible 'Explore' button, got %+v", output)
+	}
+
+	// without the filter (as with --full) the off-screen button is still listed
+	if all := collectUiNodeElements(nodes); len(all) != 2 {
+		t.Fatalf("expected 2 elements without filtering, got %+v", all)
+	}
+}
+
+func TestDropInvisibleUiNodesKeepsVisibleChildOfHiddenParent(t *testing.T) {
+	// a WebView panel hidden by its bounds (visible=false) whose first button is
+	// still a real tap target (visible=true); the second button is off-screen.
+	nodes := []uiNode{
+		{
+			Class:   "android.webkit.WebView",
+			Visible: true,
+			Rect:    uiRect{X: 0, Y: 0, Width: 1080, Height: 2000},
+			Children: []uiNode{
+				{
+					Class:   "android.view.View",
+					Visible: false,
+					Rect:    uiRect{X: -560, Y: 220, Width: 400, Height: 240},
+					Children: []uiNode{
+						{
+							Class:     "android.widget.Button",
+							Text:      "Confirm",
+							Clickable: true,
+							Enabled:   true,
+							Visible:   true,
+							Rect:      uiRect{X: 80, Y: 240, Width: 240, Height: 112},
+						},
+						{
+							Class:     "android.widget.Button",
+							Text:      "Previous",
+							Clickable: true,
+							Enabled:   true,
+							Visible:   false,
+							Rect:      uiRect{X: -560, Y: 380, Width: 136, Height: 44},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	output := collectUiNodeElements(dropInvisibleUiNodes(nodes))
+
+	if len(output) != 1 || len(output[0].Children) != 1 || screenElementText(output[0].Children[0]) != "Confirm" {
+		t.Fatalf("expected the visible 'Confirm' button under the WebView, got %+v", output)
+	}
+}
