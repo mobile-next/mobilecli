@@ -378,22 +378,27 @@ jobs:
         mv mobilecli-darwin-arm64 mobilecli
         chmod +x mobilecli
 
-    # a tagged binary downloads its agent from its own release, which publish only
-    # creates after this job. preinstall this run's runner so agent install finds
-    # the matching version and skips the download
+    # preinstall this run's runner, so the tests run against the agent built from
+    # this commit:
+    # - a tagged binary downloads its agent from its own release, which publish
+    #   only creates after this job. agent install finds the matching version
+    #   and skips the download
+    # - any other binary expects the agent of the last release, and agent install
+    #   would put that one back. MOBILECLI_E2E_KEEP_AGENT below tells the tests
+    #   to leave the agent alone
     - name: Download devicekit artifacts
-      if: github.ref_type == 'tag'
       uses: actions/download-artifact@v8
       with:
         name: devicekit-ios
         path: ${{ runner.temp }}/devicekit
 
     - name: Preinstall devicekit runner on booted simulators
-      if: github.ref_type == 'tag'
       working-directory: ${{ runner.temp }}/devicekit
       run: |
         unzip -q -o devicekit-ios-Sim-arm64.zip
         for udid in $(xcrun simctl list devices booted | grep -oE '[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}'); do
+          # a runner of an earlier run that is still up would keep answering
+          xcrun simctl terminate "$udid" com.mobilenext.devicekit-iosUITests.xctrunner || true
           xcrun simctl install "$udid" devicekit-iosUITests-Runner.app
         done
 
@@ -413,6 +418,7 @@ jobs:
     - name: run tests
       env:
         MOBILECLI_HOME: ${{ runner.temp }}/mobilecli-home
+        MOBILECLI_E2E_KEEP_AGENT: ${{ github.ref_type != 'tag' && '1' || '' }}
         # node:sqlite still warns on the runner's node, in the middle of the test report
         NODE_OPTIONS: --disable-warning=ExperimentalWarning
       run: |

@@ -5,6 +5,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import {
 	grantPrivacyPermission,
+	keepsPreinstalledAgent,
 	printAllLogsFromSimulator,
 	privacyServicesDecidedFor,
 	shutdownSimulator,
@@ -65,6 +66,9 @@ const TEST_SERVER_URL = 'http://localhost:12001';
 // ships on every simulator image and is never a debug build
 const IOS_SETTINGS_BUNDLE_ID = 'com.apple.Preferences';
 const SAFARI_BUNDLE_ID = 'com.apple.mobilesafari';
+const CONTACTS_BUNDLE_ID = 'com.apple.MobileAddressBook';
+// what the year wheel of a date shows when the date has no year
+const NO_YEAR = '----';
 const AGENT_BUNDLE_ID = 'com.mobilenext.devicekit-iosUITests.xctrunner';
 
 const H264_KEY_FRAME = 5;
@@ -842,6 +846,124 @@ test.describe('iOS Simulator Tests', () => {
 				writableDir: () => `${getAppContainerPath(simulatorId, PLAYGROUND_PACKAGE)}/Documents`,
 			});
 
+			test.describe.serial('keys in the search field of Contacts', () => {
+				const ALPHABET = 'abcdefghijklmnopqrstuvwxyz';
+
+				test.beforeAll(async () => {
+					terminateAppIfRunning(simulatorId, CONTACTS_BUNDLE_ID);
+					launchApp(simulatorId, CONTACTS_BUNDLE_ID);
+					await eventually(() => findElementsByType(dumpUI(simulatorId), 'SearchField').length, 'contacts never showed its search field').toBe(1);
+					tapElement(simulatorId, findElementsByType(dumpUI(simulatorId), 'SearchField')[0]);
+					await eventually(() => isKeyboardVisible(simulatorId), 'the keyboard never came up').toBe(true);
+				});
+
+				test.afterAll(() => {
+					terminateAppIfRunning(simulatorId, CONTACTS_BUNDLE_ID);
+				});
+
+				test('should delete the character after the cursor with forwarddelete', () => {
+					fill(simulatorId, 'abcd');
+					pressKeys(simulatorId, ['left', 'left']);
+
+					pressKeys(simulatorId, ['forwarddelete']);
+					expect(searchFieldText(simulatorId)).toBe('abd');
+
+					pressKeys(simulatorId, ['forwarddelete']);
+					expect(searchFieldText(simulatorId)).toBe('ab');
+				});
+
+				test('should delete the character before the cursor with backspace', () => {
+					fill(simulatorId, 'abcd');
+					pressKeys(simulatorId, ['left', 'left', 'backspace']);
+					expect(searchFieldText(simulatorId)).toBe('acd');
+				});
+
+				test('should press a run of characters, space and backspace in order', () => {
+					fill(simulatorId, '');
+					pressKeys(simulatorId, ['h', 'e', 'space', 'y', 'x', 'backspace', 'o']);
+					expect(searchFieldText(simulatorId)).toBe('he yo');
+				});
+
+				// one key took about 0.3 s when every key was an event of its own, so 16
+				// took more than 5 s; in one event they take under a second
+				test('should press 16 backspaces in one event', () => {
+					fill(simulatorId, ALPHABET);
+
+					const start = Date.now();
+					pressKeys(simulatorId, new Array(16).fill('backspace'));
+					const elapsedMs = Date.now() - start;
+
+					expect(searchFieldText(simulatorId)).toBe(ALPHABET.slice(0, 10));
+					expect(elapsedMs).toBeLessThan(3000);
+				});
+
+				test('should keep the order of the keys around arrows, a shortcut and forwarddelete', () => {
+					fill(simulatorId, 'abcd');
+					pressKeys(simulatorId, ['x', 'left', 'left', 'y', 'cmd+a', 'z']);
+					expect(searchFieldText(simulatorId)).toBe('z');
+
+					fill(simulatorId, 'abcd');
+					pressKeys(simulatorId, ['x', 'forwarddelete', 'left', 'forwarddelete', 'y']);
+					expect(searchFieldText(simulatorId)).toBe('abcdy');
+				});
+
+				test('should empty the field with clear', () => {
+					fill(simulatorId, 'abcd');
+					pressKeys(simulatorId, ['clear']);
+					expect(searchFieldText(simulatorId)).toBe('');
+				});
+			});
+
+			test.describe.serial('picker wheels of a birthday in Contacts', () => {
+				// which of the three wheels of the date is the year: it reads the same in
+				// every language, unlike the day and the month
+				let yearWheelIndex: number;
+				const yearWheel = () => findElementsByType(dumpUI(simulatorId), 'PickerWheel')[yearWheelIndex];
+
+				test.beforeAll(async () => {
+					terminateAppIfRunning(simulatorId, CONTACTS_BUNDLE_ID);
+					launchApp(simulatorId, CONTACTS_BUNDLE_ID);
+					await eventually(() => findElementsByName(dumpUI(simulatorId), 'Add').length, 'contacts never showed its add button').toBeGreaterThan(0);
+					tapElement(simulatorId, findElementsByName(dumpUI(simulatorId), 'Add')[0]);
+					await eventually(() => findElementsByName(dumpUI(simulatorId), 'add birthday').length, 'the new contact form never opened').toBeGreaterThan(0);
+
+					await swipeUpUntilOnScreen(simulatorId, 'add birthday');
+					tapElement(simulatorId, cellOnScreen(simulatorId, 'add birthday')!);
+					await eventually(() => findElementsByType(dumpUI(simulatorId), 'PickerWheel').length, 'the birthday wheels never opened').toBe(3);
+
+					// a new birthday has no year yet
+					yearWheelIndex = findElementsByType(dumpUI(simulatorId), 'PickerWheel').findIndex(wheel => wheel.value === NO_YEAR);
+					expect(yearWheelIndex, 'no wheel of the birthday shows a year').toBeGreaterThanOrEqual(0);
+				});
+
+				// the form is never saved, so ending the app leaves no contact behind
+				test.afterAll(() => {
+					terminateAppIfRunning(simulatorId, CONTACTS_BUNDLE_ID);
+				});
+
+				test('should turn the year wheel to a value, up and down', () => {
+					for (const year of ['1990', '2005', '1950']) {
+						setPickerWheel(simulatorId, yearWheel(), year);
+						expect(yearWheel().value).toBe(year);
+					}
+				});
+
+				// the wheel is turned to look for the value, and stays where the search ended
+				test('should fail for a value the wheel does not have, and still turn after that', () => {
+					expect(pickerSetError(simulatorId, center(yearWheel()), 'not a year')).toContain("The picker wheel has no value 'not a year'");
+
+					// a year close by: the search ends far from the years above, and the
+					// wheel turns one row at a time
+					const nearbyYear = String(Number(yearWheel().value) + 2);
+					setPickerWheel(simulatorId, yearWheel(), nearbyYear);
+					expect(yearWheel().value).toBe(nearbyYear);
+				});
+
+				test('should fail where the screen has no picker wheel', () => {
+					expect(pickerSetError(simulatorId, '10,100', '1990')).toContain('No picker wheel at (10,100), 3 picker wheel(s) on the screen');
+				});
+			});
+
 			test.describe('apps clear (com.mobilenext.playground)', () => {
 				test('should reset privacy permissions so the app asks again', async () => {
 					grantPrivacyPermission(simulatorId, 'camera', PLAYGROUND_PACKAGE);
@@ -895,6 +1017,9 @@ function findFirstSimulatorId(): string {
 }
 
 function installDeviceKitAgent(simulatorId: string): void {
+	if (keepsPreinstalledAgent()) {
+		return;
+	}
 	mobilecli(['agent', 'install', '--device', simulatorId]);
 }
 
@@ -1234,6 +1359,93 @@ function longPressError(simulatorId: string, x: number, y: number, durationMs: n
 	}
 
 	throw new Error(`long press for ${durationMs}ms unexpectedly succeeded`);
+}
+
+function terminateAppIfRunning(simulatorId: string, bundleId: string): void {
+	if (simulatorAppPid(simulatorId, bundleId) !== undefined) {
+		terminateApp(simulatorId, bundleId);
+	}
+}
+
+// a dump is a tree: every element in it, parents before their children
+function allElements(uiDump: UIDumpResponse): UIElement[] {
+	const flatten = (elements: UIElement[]): UIElement[] => elements.flatMap(element => [element, ...flatten(element.children ?? [])]);
+	return flatten(uiDump.data.elements);
+}
+
+function findElementsByType(uiDump: UIDumpResponse, type: string): UIElement[] {
+	return allElements(uiDump).filter(element => element.type === type);
+}
+
+function findElementsByName(uiDump: UIDumpResponse, name: string): UIElement[] {
+	return allElements(uiDump).filter(element => element.name === name || element.label === name);
+}
+
+// the middle of an element as a command takes it: "x,y"
+function center(element: UIElement): string {
+	const {x, y} = centerOf(element);
+	return `${x},${y}`;
+}
+
+function tapElement(simulatorId: string, element: UIElement): void {
+	mobilecli(['io', 'tap', center(element), '--device', simulatorId]);
+}
+
+function isKeyboardVisible(simulatorId: string): boolean {
+	return mobilecli(['io', 'keyboard', 'status', '--device', simulatorId]).data.visible;
+}
+
+function fill(simulatorId: string, text: string): void {
+	mobilecli(['io', 'fill', text, '--device', simulatorId]);
+}
+
+function pressKeys(simulatorId: string, keys: string[]): void {
+	mobilecli(['io', 'keys', ...keys, '--device', simulatorId]);
+}
+
+// an empty search field has no value in the dump
+function searchFieldText(simulatorId: string): string {
+	return findElementsByType(dumpUI(simulatorId), 'SearchField')[0].value ?? '';
+}
+
+// the cell with this label when all of it is on the screen, above the keyboard.
+// the form also lists the cells that are scrolled away, below the screen
+function cellOnScreen(simulatorId: string, label: string): UIElement | undefined {
+	const uiDump = dumpUI(simulatorId);
+	const keyboardTop = Math.min(...findElementsByName(uiDump, 'inputView').map(element => element.rect.y), getDeviceInfo(simulatorId).data.device.screenSize.height);
+	return allElements(uiDump).find(element => element.type === 'Cell' && element.label === label
+		&& element.rect.y > 0 && element.rect.y + element.rect.height <= keyboardTop);
+}
+
+async function swipeUpUntilOnScreen(simulatorId: string, label: string): Promise<void> {
+	const {width, height} = getDeviceInfo(simulatorId).data.device.screenSize;
+	const x = Math.floor(width / 2);
+	for (let swipes = 0; swipes < 6 && !cellOnScreen(simulatorId, label); swipes++) {
+		mobilecli(['io', 'swipe', `${x},${Math.floor(height * 0.5)},${x},${Math.floor(height * 0.2)}`, '--device', simulatorId]);
+		await sleep(1000);
+	}
+	expect(cellOnScreen(simulatorId, label), `"${label}" never came onto the screen`).toBeDefined();
+}
+
+function setPickerWheel(simulatorId: string, wheel: UIElement, value: string): void {
+	mobilecli(['io', 'picker', 'set', center(wheel), value, '--device', simulatorId]);
+}
+
+// runs a picker set that is expected to fail and returns the error message
+function pickerSetError(simulatorId: string, point: string, value: string): string {
+	try {
+		mobilecli(['io', 'picker', 'set', point, value, '--device', simulatorId]);
+	} catch (error: unknown) {
+		// a timeout or a missing binary fails without printing an envelope, and
+		// parsing that as json would bury the real cause
+		const stdout = (error as {stdout?: string}).stdout ?? '';
+		if (stdout.trim() === '') {
+			throw error;
+		}
+		return expectErrorEnvelope(JSON.parse(stdout));
+	}
+
+	throw new Error(`picker set to "${value}" at ${point} unexpectedly succeeded`);
 }
 
 function setClipboard(simulatorId: string, text: string): void {

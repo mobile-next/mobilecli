@@ -3,6 +3,15 @@ import * as os from 'os';
 import * as path from 'path';
 import {DatabaseSync} from 'node:sqlite';
 
+// `agent install` replaces an agent that is not the version the binary expects.
+// A binary that is not a release expects the agent of the last release, so it
+// would replace the agent built from the same commit, and the tests would run
+// against old agent code. CI installs this commit's agent on the simulator and
+// sets MOBILECLI_E2E_KEEP_AGENT, so that the tests leave it there.
+export function keepsPreinstalledAgent(): boolean {
+	return process.env.MOBILECLI_E2E_KEEP_AGENT === '1';
+}
+
 export function printAllLogsFromSimulator(simulatorId: string): void {
 	try {
 		execSync(`xcrun simctl spawn "${simulatorId}" log show -last 5m >/tmp/${simulatorId}.txt`, {
