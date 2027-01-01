@@ -3,6 +3,22 @@ import * as os from 'os';
 import * as path from 'path';
 import {DatabaseSync} from 'node:sqlite';
 
+export const AGENT_BUNDLE_ID = 'com.mobilenext.devicekit-iosUITests.xctrunner';
+
+// The tests install the agent only when the simulator has none. `agent install`
+// replaces an agent that is not the version the binary expects, and a binary
+// that is not a release expects the agent of the last release: it would replace
+// the agent that CI built from the same commit and put on the simulator, and the
+// tests would run against old agent code.
+export function isAgentInstalled(simulatorId: string): boolean {
+	try {
+		execSync(`xcrun simctl get_app_container "${simulatorId}" "${AGENT_BUNDLE_ID}"`, {stdio: 'ignore'});
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 export function printAllLogsFromSimulator(simulatorId: string): void {
 	try {
 		execSync(`xcrun simctl spawn "${simulatorId}" log show -last 5m >/tmp/${simulatorId}.txt`, {
