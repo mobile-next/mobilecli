@@ -82,6 +82,10 @@ const BUTTONS: Record<Platform, PlatformButtons> = {
 // regardless of status or body
 const RESULT_PREFIXES = ['okhttp', 'urlconnection', 'shared', 'custom', 'session', 'alamofire'];
 
+// each ktor request has a result line of its own
+const KTOR_GET = 'ktor GET';
+const KTOR_POST = 'ktor POST';
+
 const TODOS = '**/todos/**';
 
 function firstDevice(platform: Platform, deviceType: string): Device | null {
@@ -164,9 +168,9 @@ function tapButton(deviceId: string, text: string): void {
 
 // the on-screen outcome line, once the request has resolved (e.g.
 // "okhttp GET 200 {...}" or "shared GET error: ...")
-function readNetworkResult(deviceId: string): string {
+function readNetworkResult(deviceId: string, prefixes = RESULT_PREFIXES): string {
 	const el = dumpElements(deviceId).find(e =>
-		RESULT_PREFIXES.some(p => elementText(e).startsWith(p)));
+		prefixes.some(p => elementText(e).startsWith(p)));
 	return el ? elementText(el) : '';
 }
 
@@ -441,14 +445,14 @@ async function enableNetwork(rpc: RpcClient, deviceId: string): Promise<ApiSessi
 // attaching pauses the app, and a tap right after that is sometimes dropped by ios. the
 // playground shows "pending" as soon as it sends a request, so only a tap that left the
 // result as it was is repeated. any other result means the request was not intercepted.
-async function tapForRequest(deviceId: string, button: string, session: ApiSession): Promise<void> {
-	const before = readNetworkResult(deviceId);
+async function tapForRequest(deviceId: string, button: string, session: ApiSession, prefixes = RESULT_PREFIXES): Promise<void> {
+	const before = readNetworkResult(deviceId, prefixes);
 	for (let attempt = 0; attempt < 3; attempt++) {
 		tapButton(deviceId, button);
 		if ((await session.poll(5000)).events.length > 0) {
 			return;
 		}
-		expect(readNetworkResult(deviceId), `${button} was not intercepted`).toBe(before);
+		expect(readNetworkResult(deviceId, prefixes), `${button} was not intercepted`).toBe(before);
 	}
 	throw new Error(`${button} sent no request after 3 taps`);
 }
@@ -524,8 +528,8 @@ function isPlaygroundInstalled(deviceId: string): boolean {
 	return apps.some(app => app.packageName === PLAYGROUND_PACKAGE);
 }
 
-async function expectResultToContain(deviceId: string, text: string): Promise<void> {
-	await eventually(() => readNetworkResult(deviceId), `app never showed "${text}"`).toContain(text);
+async function expectResultToContain(deviceId: string, text: string, prefixes = RESULT_PREFIXES): Promise<void> {
+	await eventually(() => readNetworkResult(deviceId, prefixes), `app never showed "${text}"`).toContain(text);
 }
 
 for (const platform of ['android', 'ios'] as const) {
@@ -536,7 +540,7 @@ for (const platform of ['android', 'ios'] as const) {
 		let skipReason = `no ${platform} device`;
 		let isSimulator = false;
 
-		test.beforeAll(async ({deviceType}) => {
+		test.beforeAll(async ({deviceType, playgroundVariant}) => {
 			device = firstDevice(platform, deviceType);
 			isSimulator = deviceType === 'simulator';
 			if (!device) {
@@ -551,7 +555,7 @@ for (const platform of ['android', 'ios'] as const) {
 				}
 				return;
 			}
-			installPlayground(device.id, await downloadPlayground(platform));
+			installPlayground(device.id, await downloadPlayground(platform, playgroundVariant));
 		});
 
 		// skips the test unless a device of this platform has the playground app
@@ -561,6 +565,17 @@ for (const platform of ['android', 'ios'] as const) {
 				throw new Error('unreachable: test.skip throws');
 			}
 			return device.id;
+		}
+
+		// starts the app again and lets ktor send one request before anything attaches, so its
+		// client, and on ios its URLSession, is one that existed already. the app is opened first
+		// because ios cannot terminate one that is not running
+		async function startWithKtor(id: string): Promise<void> {
+			await showNetworkScreen(id, 'Ktor POST');
+			runMobilecli(['apps', 'terminate', PLAYGROUND_PACKAGE, '--device', id]);
+			await showNetworkScreen(id, 'Ktor POST');
+			tapButton(id, 'Ktor POST');
+			await expectResultToContain(id, `${KTOR_POST} 201`, [KTOR_POST]);
 		}
 
 		test('continue/fulfill/abort require a requestId', () => {
@@ -829,6 +844,26 @@ for (const platform of ['android', 'ios'] as const) {
 				});
 			});
 
+			test('ktor requests that are paused together get their own answers', async ({playgroundVariant}) => {
+				const id = deviceOrSkip();
+				test.skip(playgroundVariant === 'okhttp4', 'ktor needs okhttp 5');
+				await startWithKtor(id);
+				await withSession('Ktor GET', async (_, session) => {
+					await tapForRequest(id, 'Ktor GET', session, [KTOR_GET]);
+					const get = await session.nextRequest();
+					await tapForRequest(id, 'Ktor POST', session, [KTOR_POST]);
+					const post = await session.nextRequest();
+					expect([get.method, post.method]).toEqual(['GET', 'POST']);
+					expect(Buffer.from(post.body ?? '', 'base64').toString()).toContain('playground');
+
+					await session.answer(post, 'fulfill', {status: 201, body: base64('for the post')});
+					await expectResultToContain(id, `${KTOR_POST} 201 for the post`, [KTOR_POST]);
+					expect(readNetworkResult(id, [KTOR_GET])).toBe(`${KTOR_GET} pending`);
+					await session.answer(get, 'fulfill', {status: 404, body: base64('for the get')});
+					await expectResultToContain(id, `${KTOR_GET} 404 for the get`, [KTOR_GET]);
+				});
+			});
+
 			test('poll reports that the app was closed', async () => {
 				await withSession(buttons.get, async (id, session) => {
 					runMobilecli(['apps', 'terminate', PLAYGROUND_PACKAGE, '--device', id]);
@@ -902,6 +937,29 @@ for (const platform of ['android', 'ios'] as const) {
 					runMobilecli(['network', 'continue', '--device', id,
 						'--id', event.requestId, '--body', '{"title":"overridden","body":"ok","userId":2}']);
 					await expectResultToContain(id, 'overridden');
+				});
+			});
+
+			// ktor knows its requests by taskIdentifier on ios, and the paused ones were counted
+			// from 1 again. the GET gets 2 or 3, because the app sent a request before, so with four
+			// POSTs paused one of them had the same identifier
+			test('a paused ktor request is not mixed up with one that is not paused', async ({playgroundVariant}) => {
+				const id = deviceOrSkip();
+				test.skip(playgroundVariant === 'okhttp4', 'ktor needs okhttp 5');
+				await startWithKtor(id);
+				await withListener(id, ['POST **/posts'], async listener => {
+					while (listener.events.length < 4) {
+						await pauseByTapping(id, 'Ktor POST', listener);
+					}
+					tapButton(id, 'Ktor GET');
+					await expectResultToContain(id, `${KTOR_GET} 200 { "userId": 1`, [KTOR_GET]);
+					expect(readNetworkResult(id, [KTOR_POST])).toBe(`${KTOR_POST} pending`);
+					// a tap is repeated when its request takes long to show up, so there can be more than four
+					for (const [index, event] of listener.events.entries()) {
+						expect(event.method).toBe('POST');
+						fulfill(id, event, `answer ${index}`);
+						await expectResultToContain(id, `${KTOR_POST} 200 answer ${index}`, [KTOR_POST]);
+					}
 				});
 			});
 

@@ -5,7 +5,7 @@ import * as path from 'path';
 // the playground app is the one app both specs can install and uninstall freely:
 // it is ours, it is not part of any system image, and its bundle id is identical
 // on both platforms. bump this one constant to move every spec to a new build.
-export const PLAYGROUND_VERSION = 'v1.0.10';
+export const PLAYGROUND_VERSION = 'v1.0.11';
 export const PLAYGROUND_PACKAGE = 'com.mobilenext.playground';
 
 // values the release is built with, asserted so a regression that drops a field
@@ -17,31 +17,39 @@ export const PLAYGROUND_APP_VERSION_CODE = '1';
 // android installs an apk; the ios simulator takes a zipped .app bundle
 type PlaygroundPlatform = 'android' | 'ios';
 
+// an app has one version of okhttp. the normal android build has okhttp 5 and ktor, which
+// needs it, and this one has okhttp 4
+export type PlaygroundVariant = 'okhttp4';
+
 const ARTIFACT_EXTENSION: Record<PlaygroundPlatform, string> = {
 	android: 'apk',
 	ios: 'zip',
 };
 
-function artifactUrl(platform: PlaygroundPlatform): string {
+// such as "1.0.11.apk" or "1.0.11-okhttp4.apk"
+function artifactSuffix(platform: PlaygroundPlatform, variant?: PlaygroundVariant): string {
 	const version = PLAYGROUND_VERSION.replace(/^v/, '');
-	const file = `Playground-${version}.${ARTIFACT_EXTENSION[platform]}`;
-	return `https://github.com/mobile-next/playground/releases/download/${PLAYGROUND_VERSION}/${file}`;
+	return `${version}${variant ? `-${variant}` : ''}.${ARTIFACT_EXTENSION[platform]}`;
+}
+
+function artifactUrl(suffix: string): string {
+	return `https://github.com/mobile-next/playground/releases/download/${PLAYGROUND_VERSION}/Playground-${suffix}`;
 }
 
 // cached under the version, so a rerun on the same build skips the download and a
 // version bump can never install a stale artifact left behind by an earlier run
-function artifactPath(platform: PlaygroundPlatform): string {
-	const version = PLAYGROUND_VERSION.replace(/^v/, '');
-	return path.join(os.tmpdir(), `mobilecli-playground-${version}.${ARTIFACT_EXTENSION[platform]}`);
+function artifactPath(suffix: string): string {
+	return path.join(os.tmpdir(), `mobilecli-playground-${suffix}`);
 }
 
-export async function downloadPlayground(platform: PlaygroundPlatform): Promise<string> {
-	const localPath = artifactPath(platform);
+export async function downloadPlayground(platform: PlaygroundPlatform, variant?: PlaygroundVariant): Promise<string> {
+	const suffix = artifactSuffix(platform, variant);
+	const localPath = artifactPath(suffix);
 	if (fs.existsSync(localPath) && fs.statSync(localPath).size > 0) {
 		return localPath;
 	}
 
-	const url = artifactUrl(platform);
+	const url = artifactUrl(suffix);
 	const response = await fetch(url);
 	if (!response.ok) {
 		throw new Error(`failed to download ${url}: ${response.status} ${response.statusText}`);

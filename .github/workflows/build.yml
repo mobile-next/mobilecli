@@ -359,7 +359,7 @@ jobs:
 
   e2e_test:
     runs-on: self-hosted
-    timeout-minutes: 20
+    timeout-minutes: 25
     needs: [build, build_devicekit, build_flutter_demo]
 
     steps:

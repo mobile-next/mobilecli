@@ -285,10 +285,11 @@ and should work, but nobody has checked.
 | Network stack | Status |
 |---|---|
 | OkHttp (`okhttp3`) | **Supported, tested.** |
+| Ktor with the OkHttp engine, which `ktor-client-engine-defaults` has | **Supported, tested.** |
 | Libraries built on OkHttp: Retrofit, Coil, Apollo, Glide's OkHttp integration, React Native `fetch` | Expected to work, not tested. |
 | `HttpURLConnection` (and Volley, which uses it by default) | **Not intercepted.** Requests pass through untouched. |
 | Cronet | Not intercepted. |
-| Ktor with the CIO engine | Not intercepted. Ktor with the OkHttp engine is expected to work. |
+| Ktor with the CIO or Android engine | Not intercepted. |
 | Flutter (`dart:io`, `http`, `dio`) | Not intercepted. Dart does its own networking, outside Java. |
 | WebView page traffic | Not intercepted. |
 
@@ -303,8 +304,8 @@ normally not minified.
 | `URLSession.shared` data tasks | **Supported, tested.** |
 | Data tasks on your own `URLSession` (default or ephemeral configuration) | **Supported, tested.** |
 | Alamofire | **Supported, tested**, HTTP and HTTPS. |
+| Ktor with the Darwin engine, which `ktor-client-engine-defaults` has | **Supported, tested.** |
 | Other libraries built on `URLSession` data tasks, React Native `fetch` | Expected to work, not tested. |
-| Ktor with the Darwin engine | Expected to work, not tested. |
 | Upload tasks, download tasks, background sessions | Not intercepted. |
 | WebSockets | Not intercepted. |
 | `WKWebView` page traffic | Not intercepted. It runs in a separate process. |
@@ -325,15 +326,17 @@ Known limits on iOS:
 ### Versions tested
 
 "Unit tests" run the hook in a real client on a computer, for every change. "Device tests"
-load it into the playground app on an Android emulator.
+load it into the playground app on an Android emulator or an iOS simulator. OkHttp older than
+4.12 may work, but is not tested.
 
 | Library | Version | Unit tests | Device tests |
 |---|---|---|---|
 | OkHttp | 4.12.0 | Yes | Yes |
 | OkHttp | 5.0.0 | Yes | No |
-| OkHttp | 5.5.1 | Yes | No |
+| OkHttp | 5.5.1 | Yes | Yes |
+| Ktor | 3.6.3 | No | Yes |
 
-There is no such list for iOS, where `URLSession` is part of the system.
+There is no version of `URLSession` to list, because it is part of iOS.
 
 ### Devices
 
