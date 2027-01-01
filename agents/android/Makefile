@@ -41,7 +41,7 @@ endif
 JAVA_SRCS := $(wildcard java/*.java)
 OUTPUT_DIR := ../../internal/agentassets/data/android
 
-.PHONY: all clean lint test-network
+.PHONY: all clean lint test-network test-overlays
 
 all: $(OUTPUT_DIR)/mobilecli-arm64-v8a.so $(OUTPUT_DIR)/mobilecli-x86_64.so $(OUTPUT_DIR)/mobilecli.dex
 
@@ -85,6 +85,12 @@ test-network: $(TEST_DIR)/jars.ok
 		test/stubs/android/util/*.java test/NetworkTest.java \
 		java/Network.java java/NetworkGlob.java java/OkHttpHook.java java/JsonRpcSocketServer.java java/RpcException.java
 	$(dir $(JAVAC))java -cp '$(TEST_DIR)/classes:$(TEST_DIR)/jars/*:$(ANDROID_JAR)' com.mobilenext.mobilecli.NetworkTest
+
+# checks which windows a dump leaves out, no device and no Android SDK needed
+test-overlays:
+	mkdir -p $(TEST_DIR)/overlays
+	$(JAVAC) --release 8 -Xlint:all,-options -Werror -d $(TEST_DIR)/overlays test/OverlayWindowsTest.java java/OverlayWindows.java
+	$(dir $(JAVAC))java -cp $(TEST_DIR)/overlays com.mobilenext.mobilecli.OverlayWindowsTest
 
 clean:
 	rm -f $(OUTPUT_DIR)/mobilecli-*.so $(OUTPUT_DIR)/mobilecli.dex
