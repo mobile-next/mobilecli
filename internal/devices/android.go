@@ -465,9 +465,8 @@ func buildLaunchComponent(bundleID, activity string) (string, error) {
 	return bundleID + "/" + activity, nil
 }
 
-// parseResolveActivityOutput extracts the "pkg/activity" component from the
-// output of `cmd package resolve-activity --brief <pkg>`. Returns "" if no
-// launcher activity is present (e.g. unknown package, or output is "{}").
+// parseResolveActivityOutput returns the component in resolve-activity output,
+// or "" if no activity was found.
 func parseResolveActivityOutput(output string) string {
 	for _, line := range strings.Split(output, "\n") {
 		line = strings.TrimSpace(line)
@@ -476,18 +475,6 @@ func parseResolveActivityOutput(output string) string {
 		}
 	}
 	return ""
-}
-
-func (d *AndroidDevice) resolveLauncherActivity(bundleID string) (string, error) {
-	output, err := d.runAdbShell("cmd", "package", "resolve-activity", "--brief", bundleID)
-	if err != nil {
-		return "", fmt.Errorf("failed to resolve launcher activity for %s: %w\nOutput: %s", bundleID, err, string(output))
-	}
-	component := parseResolveActivityOutput(string(output))
-	if component == "" {
-		return "", fmt.Errorf("no launcher activity found for %s (is it installed?)", bundleID)
-	}
-	return component, nil
 }
 
 func (d *AndroidDevice) LaunchApp(bundleID string, opts LaunchOptions) error {
@@ -515,19 +502,81 @@ func (d *AndroidDevice) LaunchApp(bundleID string, opts LaunchOptions) error {
 	var component string
 	if opts.Activity != "" {
 		component, err = buildLaunchComponent(bundleID, opts.Activity)
-	} else {
-		component, err = d.resolveLauncherActivity(bundleID)
+		if err != nil {
+			return err
+		}
 	}
-	if err != nil {
+	return startAndroidActivity(bundleID, component, d.isAppRunning(bundleID), extras, d.runAdbShell)
+}
+
+var launchAccessDenied = regexp.MustCompile(`(?m)Permission Denial: starting Intent.* (?:not exported from uid |requires \w+(?:\.\w+)+\r?$)`)
+
+func startAndroidActivity(bundleID, explicit string, running bool, extras []string, shell func(...string) ([]byte, error)) error {
+	// Use the home screen's intent for cold starts and plain resumes so
+	// Android keeps the current screen. When passing new extras to a running
+	// app, matching the home intent can silently reuse the previous values.
+	intent := extras
+	if explicit == "" && (!running || len(extras) == 0) {
+		intent = append([]string{"-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER"}, extras...)
+	}
+	start := func(component string) (denied bool, err error) {
+		output, err := shell(launchArgs(component, running, intent)...)
+		denied = launchAccessDenied.Match(output)
+		if err != nil {
+			return denied, fmt.Errorf("failed to launch app %s: %w\nOutput: %s", bundleID, err, string(output))
+		}
+		if denied {
+			return true, fmt.Errorf("failed to launch app %s: %s", bundleID, output)
+		}
+		if reason := amStartError(string(output)); reason != "" {
+			return false, fmt.Errorf("failed to launch app %s: %s", bundleID, reason)
+		}
+		return false, nil
+	}
+	if explicit != "" {
+		_, err := start(explicit)
 		return err
 	}
 
-	output, err := d.runAdbShell(launchArgs(component, d.isAppRunning(bundleID), extras)...)
+	output, err := shell("cmd", "package", "resolve-activity", "--brief", bundleID)
 	if err != nil {
-		return fmt.Errorf("failed to launch app %s: %w\nOutput: %s", bundleID, err, string(output))
+		return fmt.Errorf("failed to resolve launcher activity for %s: %w\nOutput: %s", bundleID, err, string(output))
+	}
+	preferred := parseResolveActivityOutput(string(output))
+	if preferred == "" {
+		return fmt.Errorf("no launcher activity found for %s (is it installed?)", bundleID)
+	}
+	var lastErr error
+	if strings.HasPrefix(preferred, bundleID+"/") {
+		denied, err := start(preferred)
+		if !denied {
+			return err
+		}
+		lastErr = err
 	}
 
-	return nil
+	// We got the system chooser or Android denied access to the preferred activity.
+	// Keep Package Manager order and never retry an ambiguous failure.
+	output, err = shell("cmd", "package", "query-activities", "--components",
+		"-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", bundleID)
+	if err != nil {
+		return fmt.Errorf("failed to query launcher activities for %s: %w\nOutput: %s", bundleID, err, string(output))
+	}
+	for line := range strings.Lines(string(output)) {
+		component := strings.TrimSpace(line)
+		if component == preferred || !strings.HasPrefix(component, bundleID+"/") || !resolvedActivityPattern.MatchString(component) {
+			continue
+		}
+		denied, err := start(component)
+		if !denied {
+			return err
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return lastErr
+	}
+	return fmt.Errorf("no launcher activity found for %s (is it installed?)", bundleID)
 }
 
 // launchArgs builds the `am start` command line. force-stop kills an app's process but
@@ -535,12 +584,12 @@ func (d *AndroidDevice) LaunchApp(bundleID string, opts LaunchOptions) error {
 // permission prompt, stays on top: a plain start just resumes it. When the app isn't
 // running, clear the task so the launch shows the app. When it is running, keep the
 // task so launching brings the app to the front as it was.
-func launchArgs(component string, isRunning bool, extras []string) []string {
+func launchArgs(component string, isRunning bool, intent []string) []string {
 	args := []string{"am", "start", "--display", defaultDisplayID}
 	if !isRunning {
 		args = append(args, "--activity-clear-task")
 	}
-	args = append(args, extras...)
+	args = append(args, intent...)
 	return append(args, "-n", component)
 }
 
@@ -559,11 +608,36 @@ func launchExtras(arguments []string) ([]string, error) {
 	return extras, nil
 }
 
-// isAppRunning reports whether the package has a live process. pidof exits non-zero
-// when there is none.
+// isAppRunning checks the user that am start targets. A process belonging to
+// another user must not keep a stopped app's old task (e.g. a permission prompt).
 func (d *AndroidDevice) isAppRunning(bundleID string) bool {
-	output, err := d.runAdbShell("pidof", bundleID)
-	return err == nil && strings.TrimSpace(string(output)) != ""
+	output, err := d.runAdbCommand("shell", "am get-current-user && ps -A -o UID,NAME")
+	return err == nil && hasAppProcess(string(output), bundleID)
+}
+
+func hasAppProcess(output, bundleID string) bool {
+	current, processes, _ := strings.Cut(output, "\n")
+	user, err := strconv.Atoi(strings.TrimSpace(current))
+	if err != nil || user < 0 {
+		return false
+	}
+	// Android's UserHandle.getUserId divides the UID by PER_USER_RANGE.
+	const perUserRange = 100000
+	for line := range strings.Lines(processes) {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		name := fields[1]
+		if name != bundleID && !strings.HasPrefix(name, bundleID+":") {
+			continue
+		}
+		uid, err := strconv.Atoi(fields[0])
+		if err == nil && uid >= 0 && uid/perUserRange == user {
+			return true
+		}
+	}
+	return false
 }
 
 // TerminateApp stops an app. `am force-stop` succeeds for any package name, so a
