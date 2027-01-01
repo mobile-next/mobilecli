@@ -64,27 +64,59 @@ $(OUTPUT_DIR)/mobilecli.dex: $(JAVA_SRCS) | $(OUTPUT_DIR)
 lint:
 	$(JAVAC) --release 8 -Xlint:all,-options -Werror -cp $(ANDROID_JAR) -d $(shell mktemp -d) $(JAVA_SRCS)
 
-# runs the network interceptor in a real OkHttp client on this machine, no device needed.
-# android-json is the org.json of Android itself
+# runs the network interceptor in a real OkHttp client on this machine, no device needed, once
+# for each OkHttp version. The versions share no files but the jars, so -j runs them in parallel.
+# A new version also needs its checksums in test/jars.sha256 and a row in the docs
 TEST_DIR  := build/test
 MAVEN     := https://repo1.maven.org/maven2
-TEST_JARS := com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.jar \
+NETWORK_DOC     := ../../docs/network-interception.md
+OKHTTP_VERSIONS := 4.12.0 5.0.0 5.5.1
+# each with the okio and kotlin that it depends on
+JARS_4.12.0 := com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.jar \
 	com/squareup/okio/okio-jvm/3.6.0/okio-jvm-3.6.0.jar \
-	org/jetbrains/kotlin/kotlin-stdlib/1.9.10/kotlin-stdlib-1.9.10.jar \
-	com/vaadin/external/google/android-json/0.0.20131108.vaadin1/android-json-0.0.20131108.vaadin1.jar
+	org/jetbrains/kotlin/kotlin-stdlib/1.9.10/kotlin-stdlib-1.9.10.jar
+JARS_5.0.0 := com/squareup/okhttp3/okhttp-jvm/5.0.0/okhttp-jvm-5.0.0.jar \
+	com/squareup/okio/okio-jvm/3.15.0/okio-jvm-3.15.0.jar \
+	org/jetbrains/kotlin/kotlin-stdlib/2.2.0/kotlin-stdlib-2.2.0.jar
+JARS_5.5.1 := com/squareup/okhttp3/okhttp-jvm/5.5.1/okhttp-jvm-5.5.1.jar \
+	com/squareup/okio/okio-jvm/3.18.1/okio-jvm-3.18.1.jar \
+	org/jetbrains/kotlin/kotlin-stdlib/2.1.21/kotlin-stdlib-2.1.21.jar
+# the org.json of Android itself
+JSON_JAR  := com/vaadin/external/google/android-json/0.0.20131108.vaadin1/android-json-0.0.20131108.vaadin1.jar
+TEST_JARS := $(foreach version,$(OKHTTP_VERSIONS),$(JARS_$(version))) $(JSON_JAR)
 
-$(TEST_DIR)/jars.ok: test/jars.sha256
+empty :=
+# the classpath of one version, and nothing of the others
+classpath = $(subst $(empty) $(empty),:,$(addprefix $(TEST_DIR)/jars/,$(notdir $(JARS_$(1)) $(JSON_JAR))) $(ANDROID_JAR))
+
+$(TEST_DIR)/jars.ok: test/jars.sha256 Makefile
 	mkdir -p $(TEST_DIR)/jars
 	cd $(TEST_DIR)/jars && curl -sSfL --remote-name-all $(addprefix $(MAVEN)/,$(TEST_JARS))
 	cd $(TEST_DIR)/jars && shasum -a 256 -c $(CURDIR)/test/jars.sha256
 	touch $@
 
-test-network: $(TEST_DIR)/jars.ok
-	mkdir -p $(TEST_DIR)/classes
-	$(JAVAC) -nowarn -cp '$(TEST_DIR)/jars/*:$(ANDROID_JAR)' -d $(TEST_DIR)/classes \
+NETWORK_TESTS := $(addprefix test-network-,$(OKHTTP_VERSIONS))
+.PHONY: $(NETWORK_TESTS) test-network-doc
+
+test-network: $(NETWORK_TESTS) test-network-doc
+
+# the breakpoint of the JVMTI agent is in interceptors(), so a call has to go through it
+$(NETWORK_TESTS): test-network-%: $(TEST_DIR)/jars.ok
+	$(dir $(JAVAC))javap -c -p -cp '$(call classpath,$*)' okhttp3.internal.connection.RealCall | \
+		grep 'Method okhttp3/OkHttpClient.interceptors:()Ljava/util/List;'
+	mkdir -p $(TEST_DIR)/classes-$*
+	$(JAVAC) -nowarn -cp '$(call classpath,$*)' -d $(TEST_DIR)/classes-$* \
 		test/stubs/android/util/*.java test/NetworkTest.java \
 		java/Network.java java/NetworkGlob.java java/OkHttpHook.java java/JsonRpcSocketServer.java java/RpcException.java
-	$(dir $(JAVAC))java -cp '$(TEST_DIR)/classes:$(TEST_DIR)/jars/*:$(ANDROID_JAR)' com.mobilenext.mobilecli.NetworkTest
+	$(dir $(JAVAC))java -cp '$(TEST_DIR)/classes-$*:$(call classpath,$*)' com.mobilenext.mobilecli.NetworkTest $*
+
+# the table of tested versions in the docs has to list the versions tested here
+test-network-doc:
+	@documented=$$(sed -n 's/^| OkHttp | \([0-9.]*\) |.*/\1/p' $(NETWORK_DOC) | xargs); \
+	if [ "$$documented" != "$(OKHTTP_VERSIONS)" ]; then \
+		echo "$(NETWORK_DOC) lists OkHttp $$documented, but the tests run $(OKHTTP_VERSIONS)"; \
+		exit 1; \
+	fi
 
 clean:
 	rm -f $(OUTPUT_DIR)/mobilecli-*.so $(OUTPUT_DIR)/mobilecli.dex

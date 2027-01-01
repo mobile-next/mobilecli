@@ -304,6 +304,7 @@ normally not minified.
 | Data tasks on your own `URLSession` (default or ephemeral configuration) | **Supported, tested.** |
 | Alamofire | **Supported, tested**, HTTP and HTTPS. |
 | Other libraries built on `URLSession` data tasks, React Native `fetch` | Expected to work, not tested. |
+| Ktor with the Darwin engine | Expected to work, not tested. |
 | Upload tasks, download tasks, background sessions | Not intercepted. |
 | WebSockets | Not intercepted. |
 | `WKWebView` page traffic | Not intercepted. It runs in a separate process. |
@@ -318,7 +319,21 @@ Known limits on iOS:
   callbacks, those do not apply to the re-sent request.
 - Only `http` and `https` URLs are considered.
 - Invalidating a `URLSession` (`invalidateAndCancel()`) does not cancel its intercepted
-  requests. Cancelling a request does.
+  requests if the app made the session, or its configuration, before mobilecli attached.
+  Cancelling a request does.
+
+### Versions tested
+
+"Unit tests" run the hook in a real client on a computer, for every change. "Device tests"
+load it into the playground app on an Android emulator.
+
+| Library | Version | Unit tests | Device tests |
+|---|---|---|---|
+| OkHttp | 4.12.0 | Yes | Yes |
+| OkHttp | 5.0.0 | Yes | No |
+| OkHttp | 5.5.1 | Yes | No |
+
+There is no such list for iOS, where `URLSession` is part of the system.
 
 ### Devices
 

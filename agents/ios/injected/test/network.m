@@ -485,12 +485,137 @@ static void testPollerIsLostAfterAFetch(void) {
         [event[@"error"] isEqual:@"interception ended before the request was answered"], @"%@", event);
 }
 
+// ─── Delegates that know their requests by taskIdentifier ─────
+
+// Keeps its requests by taskIdentifier, which is only unique within one session. The Darwin
+// engine of Ktor does this.
+@interface IdentifierDelegate : NSObject <NSURLSessionDataDelegate>
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, AppRequest *> *running; // also the lock
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSMutableData *> *bodies;
+@property (atomic, strong) NSNumber *lastCreated;
+@end
+@implementation IdentifierDelegate
+- (instancetype)init {
+    self = [super init];
+    _running = [NSMutableDictionary dictionary];
+    _bodies = [NSMutableDictionary dictionary];
+    return self;
+}
+
+- (void)URLSession:(NSURLSession *)session didCreateTask:(NSURLSessionTask *)task {
+    self.lastCreated = @(task.taskIdentifier);
+}
+
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
+    @synchronized (_running) {
+        [_bodies[@(task.taskIdentifier)] appendData:data];
+    }
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    @synchronized (_running) {
+        NSNumber *key = @(task.taskIdentifier);
+        AppRequest *app = _running[key];
+        NSCAssert(app, @"request %@ ended twice, or was never started", key);
+        app.status = [(NSHTTPURLResponse *)task.response statusCode];
+        app.body = [[NSString alloc] initWithData:_bodies[key] encoding:NSUTF8StringEncoding];
+        app.error = error;
+        [_running removeObjectForKey:key];
+        [_bodies removeObjectForKey:key];
+        app.isDone = YES;
+    }
+}
+@end
+
+static NSURLSession *identifierSession(void) {
+    return [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.defaultSessionConfiguration
+        delegate:[IdentifierDelegate new] delegateQueue:nil];
+}
+
+static AppRequest *startIn(NSURLSession *session, NSString *path) {
+    IdentifierDelegate *delegate = (IdentifierDelegate *)session.delegate;
+    AppRequest *app = [AppRequest new];
+    app.task = [session dataTaskWithRequest:requestTo(path, nil)];
+    @synchronized (delegate.running) {
+        NSNumber *key = @(app.task.taskIdentifier);
+        if (@available(iOS 16, macOS 13, *)) {
+            NSCAssert([delegate.lastCreated isEqual:key], @"%@ was created as %@, and is now %@", path, delegate.lastCreated, key);
+        }
+        NSCAssert(!delegate.running[key], @"%@ has the identifier of a request that is running: %@", path, key);
+        delegate.running[key] = app;
+        delegate.bodies[key] = [NSMutableData data];
+    }
+    [app.task resume];
+    return app;
+}
+
+static void waitForServer(NSString *path) {
+    waitUntil(path, ^BOOL { return timesServed([@"GET " stringByAppendingString:path]) == 1; });
+}
+
+// Requests that are intercepted run beside ones that are not, in the same session.
+static void testRequestsKeepTheirIdentity(NSURLSession *session, NSString *name) {
+    NSString *(^path)(NSString *) = ^(NSString *kind) { return [NSString stringWithFormat:@"/slow/%@/%@", name, kind]; };
+    perform(@"network.disable", @{});
+    AppRequest *early = startIn(session, path(@"early"));
+    waitForServer(path(@"early"));
+
+    perform(@"network.enable", @{@"routes": @[@{@"url": @"**/matched*"}]});
+    AppRequest *first = startIn(session, path(@"matched1"));
+    first.requestId = nextEvent()[@"requestId"];
+    AppRequest *late = startIn(session, path(@"late"));
+    waitForServer(path(@"late"));
+    AppRequest *second = startIn(session, path(@"matched2"));
+    second.requestId = nextEvent()[@"requestId"];
+    AppRequest *cancelled = startIn(session, path(@"matched3"));
+    cancelled.requestId = nextEvent()[@"requestId"];
+
+    [cancelled.task cancel];
+    waitForApp(cancelled);
+    NSCAssert(cancelled.error.code == NSURLErrorCancelled, @"%@", cancelled.error);
+    waitForRequestToEnd(cancelled.requestId);
+
+    for (AppRequest *app in @[second, first]) {
+        NSData *body = [app.requestId dataUsingEncoding:NSUTF8StringEncoding];
+        answer(app, @"network.fulfill", @{@"status": @201, @"body": [body base64EncodedStringWithOptions:0]});
+        waitForApp(app);
+        NSCAssert(app.status == 201 && [app.body isEqual:app.requestId], @"%ld %@ %@", (long)app.status, app.body, app.error);
+    }
+    NSCAssert(!early.isDone && !late.isDone, @"the others must still run");
+
+    dispatch_semaphore_signal(slowRequests);
+    dispatch_semaphore_signal(slowRequests);
+    for (AppRequest *app in @[early, late]) {
+        waitForApp(app);
+        NSCAssert(app.status == 200 && [app.body isEqual:@"real"], @"%ld %@ %@", (long)app.status, app.body, app.error);
+    }
+    NSCAssert(((IdentifierDelegate *)session.delegate).running.count == 0, @"no request may be left");
+    perform(@"network.enable", @{@"routes": @[]});
+}
+
+// Needs no clone, so the session of the app has the request and can end it.
+static void testInvalidatingASessionMadeAfterTheAgent(void) {
+    NSURLSession *session = identifierSession();
+    AppRequest *app = startIn(session, @"/invalidated");
+    app.requestId = nextEvent()[@"requestId"];
+    [session invalidateAndCancel];
+    waitForApp(app);
+    NSCAssert(app.error.code == NSURLErrorCancelled, @"%@", app.error);
+    waitForRequestToEnd(app.requestId);
+}
+
 int main(void) {
     @autoreleasepool {
+        NSURLSession *before = identifierSession();
         [MobileNetwork install];
+        NSURLSession *after = identifierSession();
         testAnswerSurvivesDisable();
 
         startServer();
+        // before the tests that leave /slow requests behind on the server
+        testRequestsKeepTheirIdentity(before, @"before");
+        testRequestsKeepTheirIdentity(after, @"after");
+        testInvalidatingASessionMadeAfterTheAgent();
         perform(@"network.enable", @{@"routes": @[]});
         testFetchReturnsTheResponseAndKeepsTheRequestPaused();
         testPostBecomesGet();

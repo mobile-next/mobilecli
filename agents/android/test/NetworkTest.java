@@ -7,7 +7,9 @@ import okhttp3.Call;
 import okhttp3.Callback;
 import okhttp3.Dispatcher;
 import okhttp3.Headers;
+import okhttp3.Interceptor;
 import okhttp3.MediaType;
+import okhttp3.OkHttp;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
@@ -18,7 +20,10 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -517,9 +522,39 @@ public final class NetworkTest {
 		Network.enable(new JSONObject().put("routes", new JSONArray()));
 	}
 
+	/**
+	 * The JVMTI agent puts the interceptor in the list that interceptors() returns, also in
+	 * clients that exist already. So OkHttp has to have that getter and field, and read the list
+	 * again for every call.
+	 */
+	private static void testInterceptorCanBeAddedToAnExistingClient() throws Exception {
+		Field field = OkHttpClient.class.getDeclaredField("interceptors");
+		check(field.getType() == List.class, "the type of the field");
+		check(OkHttpClient.class.getMethod("interceptors").getReturnType() == List.class, "the type of the getter");
+
+		OkHttpClient existing = new OkHttpClient();
+		try (Response response = existing.newCall(new Request.Builder().url(base + "/existing").build()).execute()) {
+			equal("real", response.body().string());
+		}
+		Constructor<?> handler = Class.forName("com.mobilenext.mobilecli.OkHttpHook$Handler").getDeclaredConstructor();
+		handler.setAccessible(true);
+		List<Object> interceptors = new ArrayList<>(existing.interceptors());
+		interceptors.add(Proxy.newProxyInstance(Interceptor.class.getClassLoader(),
+			new Class<?>[]{Interceptor.class}, (InvocationHandler) handler.newInstance()));
+		field.setAccessible(true);
+		field.set(existing, interceptors);
+
+		AppRequest app = new AppRequest(existing, "/existing", null);
+		app.fulfill(201);
+		app.body();
+		equal(201, app.status);
+		equal(1, timesServed("GET /existing"));
+	}
+
 	private static void runAll() throws Exception {
 		startServer();
 		enable();
+		testInterceptorCanBeAddedToAnExistingClient();
 		testFetchReturnsTheResponseAndKeepsTheRequestPaused();
 		testOverridesOfMethodAndContentType();
 		testFetchFollowsRedirects();
@@ -535,6 +570,7 @@ public final class NetworkTest {
 	/** Exits either way, because the threads of the server would keep the process alive. */
 	public static void main(String[] args) {
 		try {
+			check(args.length == 0 || args[0].equals(OkHttp.VERSION), "this is OkHttp " + OkHttp.VERSION);
 			runAll();
 		} catch (Throwable e) {
 			e.printStackTrace();
