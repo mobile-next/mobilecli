@@ -1,9 +1,12 @@
 package com.mobilenext.mobilecli;
 
+import android.app.ActivityManager;
 import android.app.UiAutomation;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.KeyEvent;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 
 import android.util.Base64;
@@ -14,6 +17,8 @@ import org.json.JSONObject;
 import java.io.FileInputStream;
 import java.io.InputStream;
 import java.security.MessageDigest;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -143,6 +148,8 @@ public class DeviceServer {
 				return Input.pressKey(automation, JsonRpcSocketServer.requireParam(params, "button"), null);
 			case "device.io.keys":
 				return pressKeys(automation, p.optJSONArray("keys"));
+			case "device.io.paste":
+				return paste(automation, JsonRpcSocketServer.requireParam(params, "text"));
 			case "device.io.fill":
 				// "" is a valid fill: it clears the field
 				return Input.fill(automation, JsonRpcSocketServer.requireStringParam(params, "text"));
@@ -181,6 +188,58 @@ public class DeviceServer {
 				p.optInt("quality", 90), p.optDouble("scale", 1.0), p.optInt("maxSize", 0),
 				clip, p.optInt("screenWidth", 0));
 		return new JSONObject().put("data", Base64.encodeToString(image, Base64.NO_WRAP));
+	}
+
+	private static int currentUser() throws Exception {
+		return (int) ActivityManager.class.getMethod("getCurrentUser").invoke(null);
+	}
+
+	// The server handles one request at a time. Keep the clipboard write,
+	// Ctrl+V and cleanup together so another paste cannot get in between.
+	private static JSONObject paste(UiAutomation automation, String text) throws Exception {
+		// Keep cleanup on the same clipboard if the foreground user changes.
+		int user = currentUser();
+		String pasteId = Clipboard.setPasteText(text, user);
+		try {
+			return pasteAndWaitForTextChange(automation, user);
+		} finally {
+			try {
+				Clipboard.clearPaste(pasteId, user);
+			} catch (Exception e) {
+				// The text may already be in the field. Do not invite a retry.
+				System.err.println("Failed to clear clipboard after paste: " + e.getMessage());
+			}
+		}
+	}
+
+	// WebView can read the clipboard after the key-up event has returned. Give
+	// it time to finish before clearing the clipboard. Some editors
+	// emit no text change event, so bound the wait and never repeat the paste.
+	@SuppressWarnings("deprecation") // recycle() still returns nodes to the pool on API < 33
+	private static JSONObject pasteAndWaitForTextChange(UiAutomation automation, int user) throws Exception {
+		CountDownLatch changed = new CountDownLatch(1);
+		automation.setOnAccessibilityEventListener(event -> {
+			if (event.getEventType() != AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) return;
+			// Another view can update while the editor is still handling the paste.
+			AccessibilityNodeInfo source = event.getSource();
+			if (source == null) return;
+			try {
+				if (source.isFocused()) changed.countDown();
+			} finally {
+				source.recycle();
+			}
+		});
+		try {
+			if (currentUser() != user) {
+				throw new RpcException(RpcException.SERVER_ERROR, "Android user changed before paste");
+			}
+			// Flutter can ignore KEYCODE_PASTE but handles Ctrl+V.
+			JSONObject result = Input.pressKey(automation, "KEYCODE_V", new JSONArray().put("KEYCODE_CTRL_LEFT"));
+			changed.await(500, TimeUnit.MILLISECONDS);
+			return result;
+		} finally {
+			automation.setOnAccessibilityEventListener(null);
+		}
 	}
 
 	// keys: [{keycode: "KEYCODE_A", modifiers: ["KEYCODE_CTRL_LEFT"]}, ...], pressed in order

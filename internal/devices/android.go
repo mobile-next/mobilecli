@@ -1208,17 +1208,9 @@ func (d *AndroidDevice) typeText(text string) error {
 		return err
 	}
 
-	// anything else can't be typed key by key; put it on the clipboard and paste
-	if err := d.SetClipboard(text); err != nil {
-		return fmt.Errorf("failed to set clipboard: %w", err)
-	}
-	defer func() {
-		if err := d.SetClipboard(""); err != nil {
-			utils.Verbose("failed to clear clipboard after paste: %v", err)
-		}
-	}()
-
-	if _, err := d.serverRequest("device.io.button", buttonParams{Button: "KEYCODE_PASTE"}); err != nil {
+	// The device server owns the clipboard for the whole paste, including
+	// the wait for an editor that reads it after key-up.
+	if _, err := d.serverRequest("device.io.paste", textParams{Text: text}); err != nil {
 		return fmt.Errorf("failed to paste: %w", err)
 	}
 	return nil
