@@ -216,6 +216,27 @@ static void addProtocol(NSURLSessionConfiguration *configuration) {
 }
 @end
 
+// More tasks than a session of an app ever has.
+static const NSUInteger kCloneTaskOffset = 1 << 30;
+
+@interface NSURLSessionTask (MobileNetworkIdentifier)
+- (NSUInteger)mobile_taskIdentifier;
+@property (readonly) NSURLSession *session; // not in the public headers
+@end
+
+// A clone (see interceptClone) and the session of the app both count their tasks from 1, and
+// both report to the delegate of the app. A delegate that knows its requests by
+// taskIdentifier, like the one of Ktor, would take one for the other. This is the getter,
+// because the delegate can ask for it before the task is returned, in didCreateTask.
+@implementation NSURLSessionTask (MobileNetworkIdentifier)
+@dynamic session;
+- (NSUInteger)mobile_taskIdentifier {
+    NSUInteger identifier = [self mobile_taskIdentifier];
+    BOOL isInClone = [objc_getAssociatedObject(self.session, kIsDelegateCloneKey) boolValue];
+    return isInClone ? identifier + kCloneTaskOffset : identifier;
+}
+@end
+
 @interface NSURLSession (MobileNetworkTasks)
 - (NSURLSessionDataTask *)mobile_dataTaskWithURL:(NSURL *)url
     completionHandler:(void (^)(NSData *, NSURLResponse *, NSError *))completionHandler;
@@ -228,12 +249,18 @@ static void addProtocol(NSURLSessionConfiguration *configuration) {
 // — preserving its cookie storage, HTTPAdditionalHeaders, credential storage and
 // timeouts — plus MobileURLProtocol, together with the original delegate and
 // delegate queue. It is created once per session and reused. It returns nil when
-// `session` is itself such a clone, so that clone's own tasks run normally (and
-// are intercepted through the protocol already in its configuration). Routing a
+// the configuration of `session` has the protocol already: for a session made after
+// the agent was loaded, and for such a clone itself. Routing a
 // matched request through this clone, rather than a shared ephemeral session,
 // keeps the app's session context (notably cookies) on intercepted requests.
 static NSURLSession *interceptClone(NSURLSession *session) {
-    if ([objc_getAssociatedObject(session, kIsDelegateCloneKey) boolValue]) {
+    if ([objc_getAssociatedObject(session, kIsDelegateCloneKey) boolValue] ||
+        [session.configuration.protocolClasses containsObject:[MobileURLProtocol class]]) {
+        return nil;
+    }
+    if (session.delegate && ![NSURLSessionTask instancesRespondToSelector:@selector(session)]) {
+        // better not intercepted than mixed up with another request, see mobile_taskIdentifier
+        NSLog(@"[mobilecli] cannot intercept a session that was made before the agent was loaded");
         return nil;
     }
     NSURLSession *clone = objc_getAssociatedObject(session, kDelegateCloneKey);
@@ -332,6 +359,11 @@ static BOOL becomesBodyless(NSDictionary *params) {
         method_exchangeImplementations(
             class_getInstanceMethod([NSURLSession class], @selector(dataTaskWithRequest:)),
             class_getInstanceMethod([NSURLSession class], @selector(mobile_dataTaskWithRequest:)));
+        if ([NSURLSessionTask instancesRespondToSelector:@selector(session)]) {
+            method_exchangeImplementations(
+                class_getInstanceMethod([NSURLSessionTask class], @selector(taskIdentifier)),
+                class_getInstanceMethod([NSURLSessionTask class], @selector(mobile_taskIdentifier)));
+        }
         NSLog(@"[mobilecli] URLSession network hook installed");
     });
 }

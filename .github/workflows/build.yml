@@ -45,7 +45,7 @@ jobs:
         ANDROID_HOME: /usr/local/lib/android/sdk
 
     - name: Test the network agent
-      run: make -C agents/android test-network
+      run: make -C agents/android -j3 test-network
       env:
         ANDROID_HOME: /usr/local/lib/android/sdk
 
