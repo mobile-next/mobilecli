@@ -61,12 +61,12 @@ func CheckAgentResignInputs(deviceUDID, profilePath string, opts ResignOptions) 
 func checkResignOptions(profilePath, identityOverride string, opts ResignOptions) error {
 	if useAppleTools {
 		if opts.P12Path != "" {
-			return errors.New("--p12 is not supported on macOS, where the signing certificate comes from the keychain: import the .p12 file into the keychain instead")
+			return errors.New("--p12 (p12 in a server request) is not supported on macOS, where the signing certificate comes from the keychain: import the .p12 file into the keychain instead")
 		}
 		return nil
 	}
 	if identityOverride != "" {
-		return errors.New("--signing-identity only works on macOS, use --p12 to choose the signing certificate")
+		return errors.New("--signing-identity (signingIdentity in a server request) only works on macOS, use --p12 (p12 in a server request) to choose the signing certificate")
 	}
 	if opts.P12Path == "" {
 		return fmt.Errorf("--p12 is required to re-sign on this platform (p12 in a server request): pass a .p12 file with your Apple Development certificate and its private key, and set its password in %s on the command line, or in p12Password in a server request", P12PasswordEnv)
