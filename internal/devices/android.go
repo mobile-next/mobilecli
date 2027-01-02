@@ -33,6 +33,11 @@ import (
 
 const androidDiscoveryGetpropTimeout = 5 * time.Second
 
+// androidLaunchTimeout bounds the launch: `am start -W` waits for the app's first frame, which can take long or never come for an app that does not draw.
+const androidLaunchTimeout = 20 * time.Second
+
+type amStartRunner func(ctx context.Context) ([]byte, error)
+
 // uiAutomatorDumpRunner runs one `uiautomator dump` and returns its raw output
 type uiAutomatorDumpRunner func() ([]byte, error)
 
@@ -522,21 +527,54 @@ func (d *AndroidDevice) LaunchApp(bundleID string, opts LaunchOptions) error {
 		return err
 	}
 
-	output, err := d.runAdbShell(launchArgs(component, d.isAppRunning(bundleID), extras)...)
+	args := launchArgs(component, d.isAppRunning(bundleID), extras)
+	err = runAmStart(func(ctx context.Context) ([]byte, error) {
+		return d.runAdbCommandContext(ctx, adbShellArgs(args...)...)
+	}, androidLaunchTimeout)
 	if err != nil {
-		return fmt.Errorf("failed to launch app %s: %w\nOutput: %s", bundleID, err, string(output))
+		return fmt.Errorf("failed to launch app %s: %w", bundleID, err)
 	}
 
 	return nil
+}
+
+// runAmStart runs `am start` under a deadline. am exits 0 with "Status: timeout" when -W gives up, so that output is a failure too.
+func runAmStart(run amStartRunner, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	output, err := run(ctx)
+	if err != nil && ctx.Err() == context.DeadlineExceeded {
+		return fmt.Errorf("am start did not report a first frame within %s", timeout)
+	}
+	if err != nil {
+		return fmt.Errorf("%w\nOutput: %s", err, string(output))
+	}
+	if reason := amStartError(string(output)); reason != "" {
+		return fmt.Errorf("%s\nOutput: %s", reason, string(output))
+	}
+	if amStartTimedOut(string(output)) {
+		return fmt.Errorf("the activity was started but did not draw its first frame: am start reported Status: timeout\nOutput: %s", string(output))
+	}
+	return nil
+}
+
+func amStartTimedOut(output string) bool {
+	for _, line := range strings.Split(output, "\n") {
+		if strings.TrimSpace(line) == "Status: timeout" {
+			return true
+		}
+	}
+	return false
 }
 
 // launchArgs builds the `am start` command line. force-stop kills an app's process but
 // keeps its task, and an activity the app started in that task, like the runtime
 // permission prompt, stays on top: a plain start just resumes it. When the app isn't
 // running, clear the task so the launch shows the app. When it is running, keep the
-// task so launching brings the app to the front as it was.
+// task so launching brings the app to the front as it was. -W waits for the first frame
+// to be drawn: without it the launch returns before the app has drawn.
 func launchArgs(component string, isRunning bool, extras []string) []string {
-	args := []string{"am", "start", "--display", defaultDisplayID}
+	args := []string{"am", "start", "-W", "--display", defaultDisplayID}
 	if !isRunning {
 		args = append(args, "--activity-clear-task")
 	}
