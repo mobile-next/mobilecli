@@ -37,6 +37,14 @@ func readScreenSizeFromLockdown(udid string) (*ScreenSize, error) {
 	return screenSizeFromLockdownValues(values["ScreenWidth"], values["ScreenHeight"], values["ScreenScaleFactor"])
 }
 
+// downsampledPanels maps the panels that iOS renders at a larger size and scales
+// down to the size it renders at, in pixels. The keys are the panel's width,
+// height and scale as lockdown reports them.
+var downsampledPanels = map[[3]float64][2]float64{
+	{1080, 1920, 3}: {1242, 2208}, // iPhone 6 Plus, 6s Plus, 7 Plus, 8 Plus
+	{1080, 2340, 3}: {1125, 2436}, // iPhone 12 mini, 13 mini
+}
+
 // screenSizeFromLockdownValues converts lockdown's native pixel resolution to points.
 func screenSizeFromLockdownValues(widthPixels, heightPixels, scaleFactor any) (*ScreenSize, error) {
 	width, okWidth := lockdownNumber(widthPixels)
@@ -44,6 +52,10 @@ func screenSizeFromLockdownValues(widthPixels, heightPixels, scaleFactor any) (*
 	scale, okScale := lockdownNumber(scaleFactor)
 	if !okWidth || !okHeight || !okScale || width <= 0 || height <= 0 || scale <= 0 {
 		return nil, fmt.Errorf("unexpected screen values from lockdown: width=%v height=%v scale=%v", widthPixels, heightPixels, scaleFactor)
+	}
+
+	if rendered, ok := downsampledPanels[[3]float64{width, height, scale}]; ok {
+		width, height = rendered[0], rendered[1]
 	}
 
 	return &ScreenSize{
