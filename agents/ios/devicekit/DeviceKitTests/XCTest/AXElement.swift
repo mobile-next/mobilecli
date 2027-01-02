@@ -264,6 +264,17 @@ struct AXElement: Codable {
         return max ?? 1
     }
 
+    // UI another process draws inside this app sits under an element whose window context differs
+    // from its parent's; the app's own windows differ too, so they don't count
+    func hostsAnotherProcess() -> Bool {
+        (children ?? []).contains { child in
+            let isHost = child.elementType != Int(XCUIElement.ElementType.window.rawValue)
+                && child.windowContextID != 0 && windowContextID != 0
+                && child.windowContextID != windowContextID
+            return isHost || child.hostsAnotherProcess()
+        }
+    }
+
     // XCTest reports frames relative to the screen, except when an element is hosted in a
     // nested window (e.g. a WidgetKit extension) - there, frames reset to be relative to that
     // window's own origin. windowContextID marks the boundary: fix it up by re-basing the
