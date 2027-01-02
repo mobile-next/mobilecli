@@ -1261,6 +1261,16 @@
             "type": "boolean",
             "default": false
           }
+        },
+        {
+          "name": "idleWindow",
+          "description": "How many ms the UI must be quiet before it is read, on Android. 0 reads at once. iOS ignores it",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 500
+          }
         }
       ],
       "result": {

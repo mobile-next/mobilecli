@@ -24,7 +24,8 @@ class UiTreeSerializer {
 
 	// The UI must be quiet for this long before waitForIdle returns, bounded by
 	// the caller-supplied global timeout. Mirrors UiDevice.waitForIdle semantics.
-	private static final long IDLE_WINDOW_MS = 500;
+	// A caller that checks the tree itself, and reads again, can ask for less.
+	static final long DEFAULT_IDLE_WINDOW_MS = 500;
 
 	// How a node read prefetches the nodes below it, API 33+. The default is
 	// interruptible: the app stops a batch as soon as its UI thread has other
@@ -41,12 +42,12 @@ class UiTreeSerializer {
 	}
 
 	@SuppressWarnings("deprecation") // recycle() is a no-op on API 33+, still frees pools below
-	static JSONObject dump(UiAutomation automation, long waitUntilIdle, boolean full) throws Exception {
+	static JSONObject dump(UiAutomation automation, long waitUntilIdle, long idleWindow, boolean full) throws Exception {
 		if (waitUntilIdle > 0) {
 			// Best-effort settle: waitForIdle throws when the UI never goes idle
 			// (animations, video, spinners). Dump the current state regardless.
 			try {
-				automation.waitForIdle(IDLE_WINDOW_MS, waitUntilIdle);
+				automation.waitForIdle(idleWindow, waitUntilIdle);
 			} catch (TimeoutException e) {
 				Log.w(TAG, "UI not idle within " + waitUntilIdle + "ms; dumping current state");
 			}
