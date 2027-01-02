@@ -2,8 +2,10 @@ package devicekit
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -620,5 +622,165 @@ func TestDumpUIAsksForTheStatusBarOnlyWhenWanted(t *testing.T) {
 		if sent[i] != want[i] {
 			t.Errorf("request %d: expected %+v, got %+v", i, want[i], sent[i])
 		}
+	}
+}
+
+func sourceNode(elementType, label string, rect sourceTreeElementRect, children ...sourceTreeElement) sourceTreeElement {
+	return sourceTreeElement{Type: "XCUIElementType" + elementType, Label: strPtr(label), Rect: rect, Children: children}
+}
+
+func sourceButton(label string, x, y, width, height float64) sourceTreeElement {
+	return sourceNode("Button", label, visibleRect(x, y, width, height))
+}
+
+// dumpVisibility returns the label of every listed element in document order,
+// followed by ":" and its visible field when the output has one.
+func dumpVisibility(t *testing.T, tree sourceTreeElement) string {
+	t.Helper()
+	result, err := json.Marshal(tree)
+	if err != nil {
+		t.Fatalf("marshal the tree: %v", err)
+	}
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"result":%s}`, result)
+	}))
+	defer agent.Close()
+
+	elements, err := NewDeviceKitClient(agent.URL).GetSourceElements(SourceOptions{})
+	if err != nil {
+		t.Fatalf("GetSourceElements: %v", err)
+	}
+	output, err := json.Marshal(elements)
+	if err != nil {
+		t.Fatalf("marshal the elements: %v", err)
+	}
+
+	type dumpedElement struct {
+		Label    string          `json:"label"`
+		Visible  *bool           `json:"visible"`
+		Children json.RawMessage `json:"children"`
+	}
+	var found []string
+	var walk func(list json.RawMessage)
+	walk = func(list json.RawMessage) {
+		if list == nil {
+			return
+		}
+		var dumped []dumpedElement
+		if err := json.Unmarshal(list, &dumped); err != nil {
+			t.Fatalf("unmarshal the elements: %v", err)
+		}
+		for _, element := range dumped {
+			entry := element.Label
+			if element.Visible != nil {
+				entry += fmt.Sprintf(":%v", *element.Visible)
+			}
+			found = append(found, entry)
+			walk(element.Children)
+		}
+	}
+	walk(output)
+	return strings.Join(found, " ")
+}
+
+var (
+	noRect        = sourceTreeElementRect{}
+	portraitRect  = visibleRect(0, 0, 402, 874)
+	landscapeRect = visibleRect(0, 0, 874, 402)
+	rightHalfRect = visibleRect(374, 0, 320, 874)
+)
+
+var visibilityCases = []struct {
+	name string
+	tree sourceTreeElement
+	want string
+}{
+	{
+		name: "portrait",
+		tree: sourceNode("Any", "", noRect, sourceNode("Application", "App", portraitRect,
+			sourceButton("inside", 16, 62, 44, 44),
+			sourceButton("below", 16, 1081, 370, 44),
+			sourceButton("right", 500, 100, 44, 44),
+			sourceButton("touches-bottom", 16, 874, 370, 44),
+			sourceButton("touches-right", 402, 100, 44, 44),
+			sourceButton("cut-by-bottom", 16, 858.3, 370, 20.3),
+			sourceButton("cut-by-right", 390, 100, 44, 44),
+			sourceButton("sliver", 16, 873.7, 370, 44))),
+		want: "inside below:false right:false touches-bottom:false touches-right:false cut-by-bottom cut-by-right sliver",
+	},
+	{
+		name: "landscape, with the app as the root",
+		tree: sourceNode("Application", "App", landscapeRect,
+			sourceButton("right-half", 700, 100, 100, 44),
+			sourceButton("below", 16, 500, 100, 44)),
+		want: "right-half below:false",
+	},
+	{
+		name: "app that does not start at zero",
+		tree: sourceNode("Any", "", noRect, sourceNode("Application", "App", visibleRect(324, 766, 700, 600),
+			sourceButton("inside", 900, 1000, 80, 44),
+			sourceButton("above", 400, 100, 80, 44),
+			sourceButton("left", 100, 1000, 80, 44),
+			sourceButton("left-sliver", 244.5, 1000, 80, 44),
+			sourceButton("right", 1024, 1000, 80, 44))),
+		want: "inside above:false left:false left-sliver right:false",
+	},
+	{
+		name: "parent and child judged separately",
+		tree: sourceNode("Any", "", noRect, sourceNode("Application", "App", portraitRect,
+			sourceNode("Cell", "outside", visibleRect(0, 900, 402, 60), sourceButton("child-inside", 16, 800, 44, 44)),
+			sourceNode("Table", "inside", portraitRect, sourceButton("child-outside", 16, 900, 44, 44)))),
+		want: "outside:false child-inside inside child-outside:false",
+	},
+	{
+		name: "app and window of different sizes",
+		tree: sourceNode("Any", "", noRect, sourceNode("Application", "App", portraitRect,
+			sourceNode("Window", "", landscapeRect,
+				sourceButton("only-in-window", 700, 100, 100, 44),
+				sourceButton("only-in-app", 16, 500, 100, 44),
+				sourceButton("right-of-both", 900, 100, 100, 44),
+				sourceButton("below-both", 16, 900, 100, 44)))),
+		want: "only-in-window only-in-app right-of-both:false below-both:false",
+	},
+	{
+		name: "several apps and a status bar",
+		tree: sourceNode("Any", "", noRect,
+			sourceNode("Application", "App", rightHalfRect, sourceNode("Window", "", rightHalfRect,
+				sourceButton("app", 600, 100, 80, 44),
+				sourceNode("Application", "Embedded", visibleRect(400, 100, 100, 100), sourceButton("outside-embedded", 600, 300, 80, 44)))),
+			sourceNode("Any", "", noRect, sourceNode("StatusBar", "", visibleRect(0, 0, 694, 24), sourceButton("clock", 20, 0, 60, 24))),
+			sourceNode("Application", "SafariViewService", visibleRect(0, 0, 694, 874),
+				sourceButton("web-inside", 20, 100, 80, 44),
+				sourceButton("web-below", 20, 900, 80, 44))),
+		want: "app outside-embedded:false clock web-inside web-below:false",
+	},
+	{
+		name: "recovered hierarchy with its window and a second copy of the content",
+		tree: sourceNode("Any", "", noRect, sourceNode("Any", "", noRect,
+			sourceNode("Window", "", portraitRect, sourceButton("inside", 16, 62, 44, 44), sourceButton("below", 16, 1081, 370, 44)),
+			sourceNode("Other", "", portraitRect, sourceButton("below-copy", 16, 1081, 370, 44)))),
+		want: "inside below:false below-copy",
+	},
+	{
+		name: "recovered hierarchy without a window",
+		tree: sourceNode("Any", "", noRect,
+			sourceNode("Any", "", noRect, sourceNode("Other", "", portraitRect, sourceButton("below", 16, 1081, 370, 44))),
+			sourceNode("Application", "SafariViewService", portraitRect, sourceButton("web-below", 16, 1081, 370, 44))),
+		want: "below web-below:false",
+	},
+	{
+		name: "app without a size",
+		tree: sourceNode("Any", "", noRect, sourceNode("Application", "App", noRect, sourceButton("below", 16, 1081, 370, 44))),
+		want: "below",
+	},
+}
+
+func TestGetSourceElementsMarksElementsOutsideTheirAppAndWindow(t *testing.T) {
+	for _, tc := range visibilityCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := dumpVisibility(t, tc.tree); got != tc.want {
+				t.Errorf("got  %s\nwant %s", got, tc.want)
+			}
+		})
 	}
 }
