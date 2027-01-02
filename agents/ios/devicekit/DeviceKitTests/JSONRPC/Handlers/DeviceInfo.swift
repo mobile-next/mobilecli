@@ -14,8 +14,7 @@ struct DeviceInfoMethodHandler: RPCMethodHandler {
         let start = Date()
 
         // springboard reports the cover display's frame even when unfolded
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let size = OrientationGeometry.secondaryDisplaySize() ?? mainDisplaySize(of: springboard)
+        let size = OrientationGeometry.secondaryDisplaySize() ?? mainDisplaySize()
         let scale = Int(UIScreen.main.scale)
         let width = Int(size.width)
         let height = Int(size.height)
@@ -35,8 +34,8 @@ struct DeviceInfoMethodHandler: RPCMethodHandler {
 
     // springboard's frame stays portrait while the app on top is drawn in
     // landscape; lay it out the way taps and the ui tree see the screen
-    private func mainDisplaySize(of springboard: XCUIApplication) -> CGSize {
-        let frame = springboard.frame.size
+    private func mainDisplaySize() -> CGSize {
+        let frame = OrientationGeometry.springboardSize()
         let shortSide = min(frame.width, frame.height)
         let longSide = max(frame.width, frame.height)
         if OrientationGeometry.interfaceOrientation().isLandscape {
