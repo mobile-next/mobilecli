@@ -160,23 +160,31 @@ struct Pasteboard {
             }
         }
 
-        return read.text ?? ""
+        guard let text = read.text else {
+            throw RPCMethodError.internalError("Pasteboard has text, but iOS did not allow reading it")
+        }
+        return text
     }
 
     private static func acceptConsentAlert() {
         let springboard = XCUIApplication(bundleIdentifier: RunningApp.springboardBundleId)
-        let alert = springboard.alerts.firstMatch
+        let agentName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? ""
+        let alert = springboard.alerts.matching(NSPredicate(format: "label CONTAINS %@", agentName)).firstMatch
         guard alert.exists else {
             return
         }
 
-        // Picked by position, not label, so this doesn't depend on device language.
+        // Picked by layout, not label: Allow is the last button when stacked, the first when side by side.
         let buttons = alert.buttons
         guard buttons.count > 0 else {
             return
         }
 
+        let first = buttons.element(boundBy: 0)
+        let last = buttons.element(boundBy: buttons.count - 1)
+        let allow = last.frame.minY > first.frame.midY ? last : first
+
         logger.info("Accepting the pasteboard consent alert")
-        buttons.element(boundBy: buttons.count - 1).tap()
+        allow.tap()
     }
 }

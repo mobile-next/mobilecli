@@ -227,6 +227,8 @@ For H264 video and Opus audio, see the ReplayKit broadcast extension in [devicek
 
 Tests run against a live XCUITest server on a booted simulator. You need one simulator running — the test harness picks the first booted device automatically.
 
+The test that reads another app's text covers both layouts of the paste alert only when you run it twice on an iOS 26 or older simulator: in English (stacked buttons) and in Traditional Chinese (side by side).
+
 ```bash
 # Install test dependencies (one-time)
 cd tests && npm install && cd ..
