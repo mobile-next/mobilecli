@@ -360,6 +360,82 @@ func fakeOffset(dx, dy string) map[string]any {
 	}}
 }
 
+func TestReadNodeSemanticsButtonTooltip(t *testing.T) {
+	str := func(s string) vmInstanceRef {
+		return vmInstanceRef{Type: "@Instance", Kind: "String", ValueAsStr: s}
+	}
+	ref := func(id string) vmInstanceRef {
+		return vmInstanceRef{Type: "@Instance", Kind: "PlainInstance", ID: id}
+	}
+	field := func(name string, value any) map[string]any {
+		return map[string]any{"name": name, "value": value}
+	}
+	truncated := str("Add")
+	truncated.ValueAsStrTruncated = true
+	for _, tc := range []struct {
+		name, label, hint, flags string
+		tooltip                  any
+		wantLabel, wantRole      string
+	}{
+		{"tooltip only", "", "", "true", str("Add"), "Add", "Button"},
+		{"existing label", "Create", "", "true", str("Add"), "Create", "Button"},
+		{"whitespace label", "  ", "", "true", str("Add"), "  ", "Button"},
+		{"hint", "", "Creates an item", "true", str("Add"), "Add", "Button"},
+		{"non-button", "", "", "false", str("Add"), "", ""},
+		{"missing", "", "", "true", nil, "", "Button"},
+		{"null", "", "", "true", vmInstanceRef{Kind: "Null", ValueAsStr: "null"}, "", "Button"},
+		{"empty", "", "", "true", str(""), "", "Button"},
+		{"malformed", "", "", "true", vmInstanceRef{Kind: "Int", ValueAsStr: "42"}, "", "Button"},
+		{"truncated", "", "", "true", truncated, "", "Button"},
+		{"flags lookup failed", "", "", "error", str("Add"), "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fields := []any{field("flagsCollection", ref("flags")), field("attributedHint", ref("hint"))}
+			if tc.tooltip != nil {
+				fields = append(fields, field("tooltip", tc.tooltip))
+			}
+			// Each baseline RPC must occur exactly once, regardless of the tooltip.
+			replies := map[string]any{
+				"invoke node get:debugSemantics":                 ref("sem"),
+				"invoke sem get:label":                           str(tc.label),
+				"invoke sem get:value":                           str(""),
+				"invoke sem get:identifier":                      str(""),
+				"invoke sem get:mergeAllDescendantsIntoThisNode": vmInstanceRef{Kind: "Bool", ValueAsStr: "false"},
+				"invoke sem getSemanticsData":                    ref("data"),
+				"getObject data":                                 map[string]any{"fields": fields},
+				"invoke hint get:string":                         str(tc.hint),
+				"getObject flags":                                map[string]any{"fields": []any{field("isButton", vmInstanceRef{Kind: "Bool", ValueAsStr: tc.flags})}},
+			}
+			wantCalls := int32(len(replies))
+			var calls atomic.Int32
+			vm := dialFakeVM(t, func(method string, params map[string]any) (any, *vmRPCError) {
+				key := fmt.Sprintf("%s %v", method, params["objectId"])
+				if method == "invoke" {
+					key = fmt.Sprintf("invoke %v %v", params["targetId"], params["selector"])
+				}
+				reply, ok := replies[key]
+				if !ok {
+					t.Errorf("unexpected RPC %s", key)
+					return nil, &vmRPCError{Code: -32000, Message: "unexpected call"}
+				}
+				delete(replies, key)
+				calls.Add(1)
+				if key == "getObject flags" && tc.flags == "error" {
+					return nil, &vmRPCError{Code: -32000, Message: "flags unavailable"}
+				}
+				return reply, nil
+			})
+			sem := vm.readNodeSemantics("node")
+			if sem.label != tc.wantLabel || sem.hint != tc.hint || sem.role() != tc.wantRole {
+				t.Errorf("label, hint, role = %q, %q, %q; want %q, %q, %q", sem.label, sem.hint, sem.role(), tc.wantLabel, tc.hint, tc.wantRole)
+			}
+			if n := calls.Load(); n != wantCalls {
+				t.Errorf("baseline RPCs = %d, want %d", n, wantCalls)
+			}
+		})
+	}
+}
+
 // dialFakeVM connects a flutterVM to a fake VM service that answers each
 // JSON-RPC call with handle's result or error.
 func dialFakeVM(t *testing.T, handle func(method string, params map[string]any) (any, *vmRPCError)) *flutterVM {
