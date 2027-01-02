@@ -6,6 +6,8 @@ import os
 private enum Constants {
     static let alertTimeout: TimeInterval = 30
     static let alertCheckInterval: TimeInterval = 0.5
+    static let restoreTimeout: TimeInterval = 3
+    static let restoreCheckInterval: TimeInterval = 0.1
 }
 
 private actor SerialGate {
@@ -84,7 +86,7 @@ struct Pasteboard {
 
         let runner = XCUIApplication(bundleIdentifier: runnerBundleId)
         let previousBundleId = RunningApp.getForegroundApp()?.bundleID
-        let needsActivation = runner.state != .runningForeground
+        let needsActivation = UIApplication.shared.applicationState == .background
 
         if needsActivation {
             logger.info("Activating the runner for pasteboard access")
@@ -93,10 +95,10 @@ struct Pasteboard {
 
         do {
             let result = try await body()
-            restore(previousBundleId, runnerBundleId: runnerBundleId, wasActivated: needsActivation)
+            await restore(previousBundleId, runnerBundleId: runnerBundleId, wasActivated: needsActivation)
             return result
         } catch {
-            restore(previousBundleId, runnerBundleId: runnerBundleId, wasActivated: needsActivation)
+            await restore(previousBundleId, runnerBundleId: runnerBundleId, wasActivated: needsActivation)
             throw error
         }
     }
@@ -105,7 +107,7 @@ struct Pasteboard {
         _ previousBundleId: String?,
         runnerBundleId: String,
         wasActivated: Bool
-    ) {
+    ) async {
         guard wasActivated,
               let previousBundleId = previousBundleId,
               previousBundleId != runnerBundleId else {
@@ -114,6 +116,18 @@ struct Pasteboard {
 
         logger.info("Restoring \(previousBundleId) to the foreground")
         XCUIApplication(bundleIdentifier: previousBundleId).activate()
+
+        // activate() returns while the runner is still on screen, where it takes the next touch
+        let deadline = ProcessInfo.processInfo.systemUptime + Constants.restoreTimeout
+        // pause before the first look too: over a windowed iPad app the runner turns inactive up to about 50 ms later
+        repeat {
+            guard ProcessInfo.processInfo.systemUptime < deadline else {
+                logger.warning("The runner is still leaving the screen after \(Constants.restoreTimeout)s")
+                return
+            }
+            // in its own task: a closed WebSocket cancels this one, and a cancelled sleep returns at once
+            await Task { try? await Task.sleep(nanoseconds: UInt64(Constants.restoreCheckInterval * 1_000_000_000)) }.value
+        } while UIApplication.shared.applicationState == .inactive
     }
 
     static func write(_ text: String) throws {
