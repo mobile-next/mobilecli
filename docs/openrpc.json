@@ -547,7 +547,7 @@
         },
         {
           "name": "actions",
-          "description": "List of gesture actions to perform: pointerMove, pointerDown, pointerUp and pause (ms), each with a button (finger index). A pause before a finger's pointerDown delays its touch-down, so a second finger can tap after the first lifts (double tap)",
+          "description": "List of gesture actions to perform: pointerMove, pointerDown, pointerUp and pause (ms), each with a button (finger index). A pause before a finger's pointerDown delays its touch-down, so a second finger can tap after the first lifts (double tap). List each finger's actions together. A pointerMove needs x and y. A pointerDown right after a pointerMove made with no finger down presses there; any other needs x and y",
           "required": true,
           "schema": {
             "type": "array",
@@ -747,7 +747,7 @@
     {
       "name": "device.io.pinch",
       "summary": "Perform two-finger pinch gesture",
-      "description": "Performs a two-finger pinch centered at (x, y) on the device screen. Direction \"out\" spreads the fingers apart to zoom in, \"in\" brings them together to zoom out. Omitting x and y pinches around the center of the screen.",
+      "description": "Performs a two-finger pinch centered at (x, y) on the device screen. Direction \"out\" spreads the fingers apart to zoom in, \"in\" brings them together to zoom out. Omitting x and y pinches around the center of the screen, for example with only {\"deviceId\":\"...\",\"direction\":\"in\"}.",
       "params": [
         {
           "name": "deviceId",
@@ -768,15 +768,16 @@
         },
         {
           "name": "x",
-          "description": "X coordinate of the pinch center, defaults to the screen center",
+          "description": "X coordinate of the pinch center. Give both x and y, or omit both for the screen center",
           "required": false,
           "schema": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 50
           }
         },
         {
           "name": "y",
-          "description": "Y coordinate of the pinch center, defaults to the screen center",
+          "description": "Y coordinate of the pinch center. Give both x and y, or omit both for the screen center",
           "required": false,
           "schema": {
             "type": "integer"
@@ -784,7 +785,7 @@
         },
         {
           "name": "distance",
-          "description": "Pixels each finger travels, defaults to 200",
+          "description": "Pixels each finger travels. If omitted, the distance is calculated from the center x coordinate",
           "required": false,
           "schema": {
             "type": "integer"

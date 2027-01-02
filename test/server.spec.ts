@@ -323,6 +323,8 @@ test.describe('rpc method validation', () => {
 		{name: 'device.io.drag from a point without y', method: 'device.io.drag', params: {from: {x: 10}, to: {ref: '@e2'}}, mentions: "'from'"},
 		{name: 'device.io.pinch without direction', method: 'device.io.pinch', params: {x: 500, y: 500}, mentions: 'direction'},
 		{name: 'device.io.pinch with a direction that is not in or out', method: 'device.io.pinch', params: {x: 500, y: 500, direction: 'sideways'}, mentions: 'direction'},
+		{name: 'device.io.pinch without y', method: 'device.io.pinch', params: {x: 500, direction: 'out'}, mentions: "'y'"},
+		{name: 'device.io.gesture with a pointerMove without y', method: 'device.io.gesture', params: {actions: [{type: 'pointerMove', x: 100}, {type: 'pointerDown'}, {type: 'pointerUp'}]}, mentions: "'y'"},
 		{name: 'device.webview.goto without url', method: 'device.webview.goto', params: {id: 'x'}, mentions: 'url'},
 		{name: 'device.network.enable without bundleId', method: 'device.network.enable', params: {}, mentions: 'bundleId'},
 		{name: 'device.network.poll without sessionId', method: 'device.network.poll', params: {}, mentions: 'sessionId'},

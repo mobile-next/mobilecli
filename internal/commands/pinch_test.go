@@ -1,8 +1,10 @@
 package commands
 
 import (
+	"encoding/json"
 	"testing"
 
+	"github.com/mobile-next/mobilecli/internal/devices"
 	"github.com/mobile-next/mobilecli/internal/devices/devicekit"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -131,4 +133,78 @@ func TestPinchCommandNamesTheDirectionBeforeLookingForADevice(t *testing.T) {
 	require.Equal(t, "error", resp.Status)
 	assert.Contains(t, resp.Error, "direction")
 	assert.NotContains(t, resp.Error, "__nope__")
+}
+
+type pinchDevice struct {
+	devices.ControllableDevice
+	gestures [][]devicekit.TapAction
+}
+
+func (d *pinchDevice) ID() string                                       { return "pinch-device" }
+func (d *pinchDevice) StartAgent(config devices.StartAgentConfig) error { return nil }
+
+func (d *pinchDevice) Info() (*devices.FullDeviceInfo, error) {
+	return &devices.FullDeviceInfo{ScreenSize: &devices.ScreenSize{Width: 400, Height: 800}}, nil
+}
+
+func (d *pinchDevice) Gesture(actions []devicekit.TapAction) error {
+	d.gestures = append(d.gestures, actions)
+	return nil
+}
+
+func withPinchDevice(t *testing.T) *pinchDevice {
+	device := &pinchDevice{}
+	mu.Lock()
+	deviceCache[device.ID()] = device
+	mu.Unlock()
+	t.Cleanup(func() {
+		mu.Lock()
+		delete(deviceCache, device.ID())
+		mu.Unlock()
+	})
+	return device
+}
+
+func TestPinchWithoutCoordinatesIsAroundTheScreenCenter(t *testing.T) {
+	device := withPinchDevice(t)
+	for i, params := range []string{
+		`{"deviceId":"pinch-device","direction":"out"}`,
+		`{"deviceId":"pinch-device","direction":"out","x":null,"y":null}`,
+	} {
+		resp := CLIRegistry()["cli.io.pinch"](json.RawMessage(params))
+		require.Equal(t, "ok", resp.Status, resp.Error)
+		require.Len(t, device.gestures, i+1)
+		first := device.gestures[i][0]
+		assert.Equal(t, [2]int{170, 400}, [2]int{first.X, first.Y}, params)
+	}
+}
+
+func TestPinchIsAroundTheGivenCoordinates(t *testing.T) {
+	device := withPinchDevice(t)
+	resp := CLIRegistry()["cli.io.pinch"](json.RawMessage(`{"deviceId":"pinch-device","direction":"out","x":180,"y":300}`))
+	require.Equal(t, "ok", resp.Status, resp.Error)
+	require.Len(t, device.gestures, 1)
+	first := device.gestures[0][0]
+	assert.Equal(t, [2]int{150, 300}, [2]int{first.X, first.Y})
+}
+
+func TestPinchAtZeroIsNotTheScreenCenter(t *testing.T) {
+	device := withPinchDevice(t)
+	resp := CLIRegistry()["cli.io.pinch"](json.RawMessage(`{"deviceId":"pinch-device","direction":"out","x":0,"y":0}`))
+	assert.Contains(t, resp.Error, "pinch centered at (0,0)")
+	assert.Contains(t, resp.Error, "past the left edge")
+	assert.Empty(t, device.gestures)
+}
+
+func TestPinchRejectsOneCoordinate(t *testing.T) {
+	device := withPinchDevice(t)
+	for params, want := range map[string]string{
+		`{"deviceId":"pinch-device","direction":"out","x":180}`:          "'y' is required",
+		`{"deviceId":"pinch-device","direction":"out","x":180,"y":null}`: "'y' is required",
+		`{"deviceId":"pinch-device","direction":"out","y":300}`:          "'x' is required",
+	} {
+		resp := CLIRegistry()["cli.io.pinch"](json.RawMessage(params))
+		assert.Equal(t, want, resp.Error, params)
+	}
+	assert.Empty(t, device.gestures)
 }

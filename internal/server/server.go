@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/mobile-next/mobilecli/internal/commands"
 	"github.com/mobile-next/mobilecli/internal/devices"
+	"github.com/mobile-next/mobilecli/internal/devices/devicekit"
 	"github.com/mobile-next/mobilecli/internal/types"
 	"github.com/mobile-next/mobilecli/internal/utils"
 )
@@ -453,8 +454,8 @@ type IoDragParams struct {
 
 type IoPinchParams struct {
 	DeviceID  string `json:"deviceId"`
-	X         int    `json:"x"`
-	Y         int    `json:"y"`
+	X         *int   `json:"x"`
+	Y         *int   `json:"y"`
 	Direction string `json:"direction"`
 	Distance  int    `json:"distance"`
 	Duration  int    `json:"duration"`
@@ -1002,6 +1003,44 @@ func handleIoKeyboardHide(params json.RawMessage) (any, error) {
 	return commandResult(commands.KeyboardHideCommand(req))
 }
 
+// Must track ConvertActions' state: a pointerDown takes its position from a pointerMove only while no finger is down.
+func requireGestureXY(actions []any) error {
+	pressed, positioned := false, false
+	for i, action := range actions {
+		data, err := json.Marshal(action)
+		if err != nil {
+			return nil
+		}
+		var pointer struct {
+			devicekit.TapAction
+			X *int `json:"x"`
+			Y *int `json:"y"`
+		}
+		if err := json.Unmarshal(data, &pointer); err != nil {
+			return nil
+		}
+
+		needsXY := false
+		switch pointer.Type {
+		case "pointerMove":
+			needsXY = true
+			positioned = !pressed
+		case "pointerDown":
+			needsXY = !positioned
+			pressed, positioned = true, false
+		case "pointerUp":
+			pressed = false
+		}
+		if !needsXY {
+			continue
+		}
+		if err := requireXY(pointer.X, pointer.Y); err != nil {
+			return fmt.Errorf("action at index %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
 func handleIoGesture(params json.RawMessage) (any, error) {
 	if len(params) == 0 {
 		return nil, fmt.Errorf("'params' is required with fields: deviceId, actions")
@@ -1010,6 +1049,10 @@ func handleIoGesture(params json.RawMessage) (any, error) {
 	var ioGestureParams IoGestureParams
 	if err := json.Unmarshal(params, &ioGestureParams); err != nil {
 		return nil, fmt.Errorf("invalid parameters: %w. Expected fields: deviceId, actions", err)
+	}
+
+	if err := requireGestureXY(ioGestureParams.Actions); err != nil {
+		return nil, err
 	}
 
 	req := commands.GestureRequest{

@@ -363,8 +363,8 @@ var ioPinchCmd = &cobra.Command{
 				return fmt.Errorf("%s", response.Error)
 			}
 
-			req.X = x
-			req.Y = y
+			req.X = &x
+			req.Y = &y
 		}
 
 		return runViaDaemon("cli.io.pinch", req)
