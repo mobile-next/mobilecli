@@ -16,6 +16,8 @@ type DumpUIRequest struct {
 	DeviceID string `json:"deviceId"`
 	Format   string `json:"format"`
 	Full     bool   `json:"full"`
+	// IdleWindow is how many ms the UI must be quiet before it is read (Android); nil is the default.
+	IdleWindow *int `json:"idleWindow,omitempty"`
 }
 
 // lastDumpFull holds, per device id, whether the latest dump with refs was
@@ -35,6 +37,10 @@ type DumpUIResponse struct {
 
 // DumpUICommand starts an agent and dumps the UI tree from the specified device
 func DumpUICommand(req DumpUIRequest) *CommandResponse {
+	if req.IdleWindow != nil && *req.IdleWindow < 0 {
+		return NewErrorResponse(fmt.Errorf("idleWindow must not be negative, got %d", *req.IdleWindow))
+	}
+
 	// Find the target device
 	targetDevice, err := FindDeviceWithAgent(req.DeviceID)
 	if err != nil {
@@ -42,7 +48,7 @@ func DumpUICommand(req DumpUIRequest) *CommandResponse {
 	}
 
 	var response DumpUIResponse
-	opts := devices.DumpOptions{Full: req.Full}
+	opts := devices.DumpOptions{Full: req.Full, IdleWindow: req.IdleWindow}
 
 	// Check if raw format is requested
 	if req.Format == "raw" {

@@ -210,6 +210,9 @@ type DumpOptions struct {
 	// Full includes what is normally left out: the on-screen keyboard and
 	// System UI on Android, the status bar on iOS.
 	Full bool
+	// IdleWindow is how many ms the UI must be quiet before it is read, on
+	// Android. nil is the default of 500, 0 reads at once. iOS ignores it.
+	IdleWindow *int
 }
 
 // values returned by ControllableDevice.Platform, DeviceType and State

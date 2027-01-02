@@ -580,6 +580,7 @@ Dumps the UI hierarchy of the device screen
 | `deviceId` | `string` | ✓ | ID of the target device |
 | `format` | enum: `json, raw` |  | Output format (json or raw) |
 | `full` | `boolean` |  | Include additional elements normally left out, such as the status bar and, on Android, the on-screen keyboard |
+| `idleWindow` | `integer` |  | How many ms the UI must be quiet before it is read, on Android. 0 reads at once. iOS ignores it |
 
 #### Response
 

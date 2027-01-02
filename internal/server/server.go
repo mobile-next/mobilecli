@@ -898,6 +898,8 @@ type DumpUIParams struct {
 	DeviceID string `json:"deviceId"`
 	Format   string `json:"format,omitempty"` // "json" or "raw"
 	Full     bool   `json:"full,omitempty"`   // include the on-screen keyboard, the status bar and other normally hidden windows
+	// ms the UI must be quiet before it is read, Android only: 500 when left out, 0 reads at once
+	IdleWindow *int `json:"idleWindow,omitempty"`
 }
 
 type AppsLaunchParams struct {
@@ -1338,9 +1340,10 @@ func handleDumpUI(params json.RawMessage) (any, error) {
 	}
 
 	req := commands.DumpUIRequest{
-		DeviceID: dumpUIParams.DeviceID,
-		Format:   dumpUIParams.Format,
-		Full:     dumpUIParams.Full,
+		DeviceID:   dumpUIParams.DeviceID,
+		Format:     dumpUIParams.Format,
+		Full:       dumpUIParams.Full,
+		IdleWindow: dumpUIParams.IdleWindow,
 	}
 
 	response := commands.DumpUICommand(req)

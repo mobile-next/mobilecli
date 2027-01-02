@@ -306,10 +306,20 @@ func (r *RemoteDevice) GetForegroundApp() (*ForegroundAppInfo, error) {
 	return rpcCall[*ForegroundAppInfo](r, "device.apps.foreground", params{})
 }
 
+// dumpParams leaves the idle window out unless it was asked for, so the remote
+// side keeps its own default.
+func dumpParams(opts DumpOptions, p params) params {
+	p["full"] = opts.Full
+	if opts.IdleWindow != nil {
+		p["idleWindow"] = *opts.IdleWindow
+	}
+	return p
+}
+
 func (r *RemoteDevice) DumpSource(opts DumpOptions) ([]ScreenElement, error) {
 	resp, err := rpcCall[struct {
 		Elements []ScreenElement `json:"elements"`
-	}](r, "device.dump.ui", params{"full": opts.Full})
+	}](r, "device.dump.ui", dumpParams(opts, params{}))
 	if err != nil {
 		return nil, err
 	}
@@ -319,7 +329,7 @@ func (r *RemoteDevice) DumpSource(opts DumpOptions) ([]ScreenElement, error) {
 func (r *RemoteDevice) DumpSourceRaw(opts DumpOptions) (any, error) {
 	resp, err := rpcCall[struct {
 		RawData any `json:"rawData"`
-	}](r, "device.dump.ui", params{"format": "raw", "full": opts.Full})
+	}](r, "device.dump.ui", dumpParams(opts, params{"format": "raw"}))
 	if err != nil {
 		return nil, err
 	}

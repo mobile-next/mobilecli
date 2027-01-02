@@ -20,6 +20,7 @@ import (
 // dumpUiParams is what DeviceServer's device.dump.ui reads.
 type dumpUiParams struct {
 	WaitUntilIdle int  `json:"waitUntilIdle"`
+	IdleWindow    *int `json:"idleWindow,omitempty"`
 	Full          bool `json:"full"`
 }
 
@@ -371,12 +372,21 @@ func (d *AndroidDevice) foregroundPackage() (foregroundPackage, error) {
 	}, nil
 }
 
+// newDumpUiParams turns an idle window of 0 into no wait at all.
+func newDumpUiParams(opts DumpOptions) dumpUiParams {
+	params := dumpUiParams{WaitUntilIdle: dumpUiWaitUntilIdleMs, IdleWindow: opts.IdleWindow, Full: opts.Full}
+	if opts.IdleWindow != nil && *opts.IdleWindow == 0 {
+		params.WaitUntilIdle = 0
+	}
+	return params
+}
+
 // dumpUiNodes fetches the UI hierarchy from the DeviceServer. Callers fall back
 // to uiautomator when it's unavailable.
 func (d *AndroidDevice) dumpUiNodes(opts DumpOptions) ([]uiNode, error) {
 	startTime := time.Now()
 
-	raw, err := d.serverRequest("device.dump.ui", dumpUiParams{WaitUntilIdle: dumpUiWaitUntilIdleMs, Full: opts.Full})
+	raw, err := d.serverRequest("device.dump.ui", newDumpUiParams(opts))
 	if err != nil {
 		return nil, fmt.Errorf("device server dump.ui: %w", err)
 	}
