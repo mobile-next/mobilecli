@@ -67,6 +67,12 @@ func getDeviceInfoCache() *lru.Cache[string, deviceInfoCacheEntry] {
 	return deviceInfoCache
 }
 
+// runnerSession is one launch of the agent's test runner. A launch can outlive its
+// runner, so callers compare the pointer to act only on the launch they know about.
+type runnerSession struct {
+	cancel context.CancelFunc
+}
+
 type IOSDevice struct {
 	Udid        string `json:"UniqueDeviceID"`
 	DeviceName  string `json:"DeviceName"`
@@ -78,7 +84,7 @@ type IOSDevice struct {
 	tunnelManager               *ios.TunnelManager
 	deviceKitClient             *devicekit.DeviceKitClient
 	mjpegClient                 *mjpeg.DeviceKitMjpegClient
-	deviceKitCancel             context.CancelFunc
+	runnerSession               *runnerSession // the agent launch in progress or running, nil when there is none
 	portForwarderDeviceKitAgent *ios.PortForwarder
 	portForwarderMjpeg          *ios.PortForwarder
 	portForwarderDeviceKit      *ios.PortForwarder                     // devicekit http forwarder
@@ -340,7 +346,7 @@ func (d *IOSDevice) hasResourcesToCleanup() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	hasAgent := d.deviceKitCancel != nil
+	hasAgent := d.runnerSession != nil
 	hasAgentPort := d.portForwarderDeviceKitAgent != nil && d.portForwarderDeviceKitAgent.IsRunning()
 	hasMjpegPort := d.portForwarderMjpeg != nil && d.portForwarderMjpeg.IsRunning()
 	hasHTTPPort := d.portForwarderDeviceKit != nil && d.portForwarderDeviceKit.IsRunning()
@@ -353,16 +359,47 @@ func (d *IOSDevice) hasResourcesToCleanup() bool {
 // cleanupDeviceKit cancels the DeviceKit agent context
 func (d *IOSDevice) cleanupDeviceKit() error {
 	d.mu.Lock()
-	cancel := d.deviceKitCancel
-	d.deviceKitCancel = nil
+	session := d.runnerSession
 	d.mu.Unlock()
 
-	if cancel != nil {
+	if session != nil {
 		utils.Verbose("Canceling DeviceKit agent for device %s", d.Udid)
-		cancel()
+		d.endRunnerSession(session)
 	}
 
 	return nil
+}
+
+// startRunnerSession runs the agent in the background, unless a session exists already.
+// It reports whether it started one.
+func (d *IOSDevice) startRunnerSession(run func(ctx context.Context)) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.runnerSession != nil {
+		return false
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	session := &runnerSession{cancel: cancel}
+	d.runnerSession = session
+
+	go func() {
+		defer d.endRunnerSession(session)
+		run(ctx)
+	}()
+	return true
+}
+
+// endRunnerSession cancels session and lets the next launch start a new runner. It does
+// not wait for the old one to exit, and leaves a newer session alone.
+func (d *IOSDevice) endRunnerSession(session *runnerSession) {
+	session.cancel()
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.runnerSession == session {
+		d.runnerSession = nil
+	}
 }
 
 // cleanupPortForwarders stops the DeviceKit agent, MJPEG, DeviceKit HTTP and AVC port forwarders
@@ -635,10 +672,19 @@ func (d *IOSDevice) launchAgent(agentBundleId string, config StartAgentConfig) e
 		return fmt.Errorf("failed to launch agent: %w", err)
 	}
 
+	d.mu.Lock()
+	session := d.runnerSession
+	d.mu.Unlock()
+
 	config.reportProgress("Waiting for agent to start")
 
 	err = d.deviceKitClient.WaitForAgent()
 	if err != nil {
+		// the runner can be dead or hung while its session stays open, and an open
+		// session keeps the next start from launching a new runner
+		if session != nil {
+			d.endRunnerSession(session)
+		}
 		return fmt.Errorf("failed to wait for agent: %w", err)
 	}
 
@@ -679,21 +725,7 @@ func (d *IOSDevice) LaunchTestRunner(bundleID, testRunnerBundleID, xctestConfig 
 		return fmt.Errorf("failed to get enhanced device connection: %w", err)
 	}
 
-	// check if the agent is already running (thread-safe)
-	d.mu.Lock()
-	if d.deviceKitCancel != nil {
-		d.mu.Unlock()
-		utils.Verbose("DeviceKit agent is already running")
-		return nil
-	}
-
-	// create context and store cancel function
-	ctx, cancel := context.WithCancel(context.Background())
-	d.deviceKitCancel = cancel
-	d.mu.Unlock()
-
-	// start the agent in background using testmanagerd
-	go func() {
+	started := d.startRunnerSession(func(ctx context.Context) {
 		_, err := testmanagerd.RunTestWithConfig(ctx, testmanagerd.TestConfig{
 			BundleId:           bundleID,
 			TestRunnerBundleId: testRunnerBundleID,
@@ -709,12 +741,11 @@ func (d *IOSDevice) LaunchTestRunner(bundleID, testRunnerBundleID, xctestConfig 
 		} else {
 			utils.Verbose("DeviceKit agent process ended")
 		}
-
-		// clear cancel function when done (thread-safe)
-		d.mu.Lock()
-		d.deviceKitCancel = nil
-		d.mu.Unlock()
-	}()
+	})
+	if !started {
+		utils.Verbose("DeviceKit agent is already running")
+		return nil
+	}
 
 	utils.Verbose("DeviceKit agent launched in background")
 	return nil
