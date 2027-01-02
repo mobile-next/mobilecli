@@ -15,6 +15,7 @@ private enum MJPEGConstants {
     static let defaultScale: Int = 100
     static let minScale: Int = 10
     static let maxScale: Int = 100
+    static let maxFailureNanoseconds: UInt64 = 5_000_000_000
     static let serverName = "DeviceKit-iOS"
 }
 
@@ -76,13 +77,11 @@ struct MJPEGByteStream: AsyncBufferedSequence, Sendable {
 }
 
 final class MJPEGByteIterator: AsyncBufferedIteratorProtocol, @unchecked Sendable {
-    private let fps: Int
+    private let frameInterval: UInt64
     private let quality: CGFloat
     private let scale: CGFloat
 
     private let frameProducer: MJPEGFrameProducer
-
-    private var isCancelled: Bool = false
 
     private let logger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "devicekit-ios",
@@ -90,32 +89,38 @@ final class MJPEGByteIterator: AsyncBufferedIteratorProtocol, @unchecked Sendabl
     )
 
     init(fps: Int, quality: CGFloat, scale: CGFloat) {
-        self.fps = fps
+        self.frameInterval = UInt64(1_000_000_000 / max(1, fps))
         self.quality = quality
         self.scale = scale
 
-        self.frameProducer = MJPEGFrameProducer(imageScaler: MJPEGImageScaler(), frameInterval: UInt64(1_000_000_000 / max(1, fps)))
+        self.frameProducer = MJPEGFrameProducer(imageScaler: MJPEGImageScaler(), frameInterval: frameInterval)
     }
 
     func next() async throws -> UInt8? {
-        guard !isCancelled, !Task.isCancelled else { return nil }
+        guard !Task.isCancelled else { return nil }
         let buffer = try await nextBuffer(suggested: 1)
         return buffer?.first
     }
 
     func nextBuffer(suggested count: Int) async throws -> [UInt8]? {
-        guard !isCancelled, !Task.isCancelled else {
-            return nil
-        }
+        var firstFailureTime: UInt64?
 
-        do {
-            let frameData = try await frameProducer.captureFrame(quality: quality, scale: scale)
-            return Array(frameData)
-        } catch {
-            logger.error("Frame capture error: \(error.localizedDescription)")
-            isCancelled = true
-            return nil
+        while !Task.isCancelled {
+            do {
+                let frameData = try await frameProducer.captureFrame(quality: quality, scale: scale)
+                return Array(frameData)
+            } catch {
+                logger.error("Frame capture error: \(error.localizedDescription)")
+                let now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
+                let failingSince = firstFailureTime ?? now
+                firstFailureTime = failingSince
+                if !Task.isCancelled, now - failingSince >= MJPEGConstants.maxFailureNanoseconds {
+                    throw error
+                }
+                try? await Task.sleep(nanoseconds: frameInterval)
+            }
         }
+        return nil
     }
 
 }

@@ -1,5 +1,8 @@
 import { test, expect } from "@playwright/test";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import http from "node:http";
+import { setTimeout as sleep } from "node:timers/promises";
 
 const BASE_URL = "http://localhost:12004";
 const BOUNDARY = "--mjpeg-frame-boundary";
@@ -88,6 +91,52 @@ function parseMjpegFrames(buffer: Buffer): MjpegFrame[] {
   }
 
   return frames;
+}
+
+function run(command: string, ...args: string[]): string {
+  return execFileSync(command, args, { encoding: "utf8" }).trim();
+}
+
+/**
+ * Finds the screenshot service of the simulator that runs the agent under test:
+ * the `testmanagerd` with the same `launchd_sim` parent as the process on our port.
+ */
+function screenshotServicePid(): string {
+  const agent = run("lsof", "-t", "-nP", `-iTCP:${new URL(BASE_URL).port}`, "-sTCP:LISTEN");
+  const simulator = run("ps", "-o", "ppid=", "-p", agent);
+  const udid = process.env.DEVICEKIT_SIMULATOR_UDID ?? "";
+  expect(run("ps", "-o", "command=", "-p", simulator)).toMatch(new RegExp(`^launchd_sim .*/Devices/${udid}`));
+  const pid = run("pgrep", "-P", simulator, "-x", "testmanagerd");
+  expect(pid).toMatch(/^[1-9]\d*$/);
+  return pid;
+}
+
+/** Makes every screenshot miss its deadline for `seconds`. */
+async function pauseScreenshots(seconds: number): Promise<void> {
+  // A detached shell resumes the service even if this test or its worker is killed meanwhile.
+  const script = 'kill -STOP "$1" && sleep "$2"; kill -CONT "$1"';
+  const shell = spawn("sh", ["-c", script, "sh", screenshotServicePid(), String(seconds)], { detached: true });
+  const [code] = await once(shell, "exit");
+  expect(code).toBe(0);
+}
+
+/** Streams for 1 s, lets screenshots fail for `seconds`, then watches the stream for 2 s more. */
+async function streamWhileScreenshotsFail(seconds: number) {
+  const req = http.get(`${BASE_URL}/mjpeg`);
+  const [res] = (await once(req, "response")) as [http.IncomingMessage];
+  let lastDataAt = 0;
+  let closedAt = Infinity;
+  res.on("data", () => (lastDataAt = Date.now()));
+  res.on("close", () => (closedAt = Date.now()));
+  res.on("error", () => {});
+
+  await sleep(1000);
+  await pauseScreenshots(seconds);
+  const resumedAt = Date.now();
+  await sleep(2000);
+  const result = { lastDataAt, closedAt, resumedAt, complete: res.complete };
+  req.destroy();
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -183,6 +232,19 @@ test.describe("GET /mjpeg", () => {
     const avgFull = fullFrames.reduce((sum, f) => sum + f.jpegData.length, 0) / fullFrames.length;
     const avgHalf = halfFrames.reduce((sum, f) => sum + f.jpegData.length, 0) / halfFrames.length;
     expect(avgFull, `expected scale=100 (avg ${avgFull}B) to produce larger frames than scale=50 (avg ${avgHalf}B)`).toBeGreaterThan(avgHalf);
+  });
+
+  test("keeps streaming after screenshots fail for a moment", async () => {
+    const { lastDataAt, resumedAt } = await streamWhileScreenshotsFail(1);
+    expect(lastDataAt, "no frames after screenshots recovered").toBeGreaterThan(resumedAt + 1000);
+  });
+
+  test("ends with an error when screenshots keep failing", async () => {
+    test.setTimeout(30000);
+    const { lastDataAt, closedAt, complete } = await streamWhileScreenshotsFail(7);
+    expect(closedAt - lastDataAt, "gave up too early").toBeGreaterThanOrEqual(5000);
+    expect(closedAt - lastDataAt, "did not give up").toBeLessThan(7000);
+    expect(complete, "the stream ended as if nothing had failed").toBe(false);
   });
 
   test("clamps out-of-range fps values", async () => {
