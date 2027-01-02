@@ -211,6 +211,72 @@ static NSString *const AXLabelAttributeName = @"XC_kAXXCAttributeLabel";
     return label.length > 0 ? label : nil;
 }
 
+#pragma mark - Display
+
+static NSString *const AXParentAttributeName = @"XC_kAXXCAttributeParent";
+static NSString *const AXChildrenAttributeName = @"XC_kAXXCAttributeChildren";
+static NSString *const AXWindowContextIdAttributeName = @"XC_kAXXCAttributeWindowContextId";
+static NSString *const AXWindowDisplayIdAttributeName = @"XC_kAXXCAttributeWindowDisplayId";
+
+- (nullable NSNumber *)activeWindowDisplayIDForProcessIdentifier:(int)pid {
+    id application = [self accessibilityElementForProcessIdentifier:pid];
+    NSNumber *activeWindow = [self attribute:AXWindowContextIdAttributeName ofElement:application];
+    if (0 == activeWindow.unsignedIntValue) {
+        return nil;
+    }
+    // the application element itself has no display, its windows do
+    for (id window in [self attribute:AXChildrenAttributeName ofElement:application]) {
+        if ([[self attribute:AXWindowContextIdAttributeName ofElement:window] isEqual:activeWindow]) {
+            return [self attribute:AXWindowDisplayIdAttributeName ofElement:window];
+        }
+    }
+    return nil;
+}
+
+#pragma mark - Home Screen
+
+- (nullable id<XCUIElementSnapshot>)litHomeScreenPagesForIcon:(id<XCUIElementSnapshot>)icon {
+    id scrollView = [self attribute:AXParentAttributeName ofElement:[self pageOfIcon:icon]];
+    // the scroll view of either display has the lit pages as its children, with a folder open only the folder's
+    NSArray *litPages = [self attribute:AXChildrenAttributeName ofElement:scrollView];
+    return [self snapshotOfElement:[self attribute:AXParentAttributeName ofElement:litPages.firstObject]];
+}
+
+- (nullable id<XCUIElementSnapshot>)homeScreenPageForIcon:(id<XCUIElementSnapshot>)icon {
+    return [self snapshotOfElement:[self pageOfIcon:icon]];
+}
+
+- (nullable id)pageOfIcon:(id<XCUIElementSnapshot>)icon {
+    if (![(id)icon respondsToSelector:NSSelectorFromString(@"accessibilityElement")]) {
+        return nil;
+    }
+    return [self attribute:AXParentAttributeName ofElement:[(id)icon valueForKey:@"accessibilityElement"]];
+}
+
+- (nullable id<XCUIElementSnapshot>)snapshotOfElement:(nullable id)element {
+    if (nil == element) {
+        return nil;
+    }
+    NSError *error = nil;
+    id result = [AXClient requestSnapshotForElement:element
+                                         attributes:nil
+                                         parameters:[AXClient defaultParameters]
+                                              error:&error];
+    if (nil == result) {
+        NSLog(@"Home screen snapshot failed: %@", error);
+        return nil;
+    }
+    return [result valueForKey:@"rootElementSnapshot"];
+}
+
+- (nullable id)attribute:(NSString *)name ofElement:(nullable id)element {
+    if (nil == element) {
+        return nil;
+    }
+    NSError *error = nil;
+    return [AXClient attributesForElement:element attributes:@[ name ] error:&error][name];
+}
+
 #pragma mark - Animations
 
 - (BOOL)notifyWhenAnimationsAreIdleInApplication:(XCUIApplication *)application
