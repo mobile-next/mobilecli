@@ -2,7 +2,7 @@
 
 [English](README.md) | **日本語** | [简体中文](README.zh-CN.md)
 
-[Mobile Next](https://github.com/mobile-next/) が提供する、iOS / Android のデバイス、シミュレーター、エミュレーター、アプリを管理するためのユニバーサルなコマンドラインツールです。
+[Mobile Next](https://github.com/mobile-next/) が提供する、iOS / Android / HarmonyOS のデバイス、シミュレーター、エミュレーター、アプリを管理するためのユニバーサルなコマンドラインツールです。
 
 <p align="left">
   <a href="https://github.com/mobile-next/mobilecli">
@@ -22,17 +22,17 @@
 ## 機能 🚀
 
 - **デバイス管理**: 接続されたモバイルデバイスの一覧表示、管理、操作
-- **クロスプラットフォーム対応**: iOS 実機、iOS シミュレーター、Android 実機、Android エミュレーターで動作
+- **クロスプラットフォーム対応**: iOS 実機、iOS シミュレーター、Android 実機、Android エミュレーター、HarmonyOS 実機、HarmonyOS エミュレーターで動作
 - **エミュレーター / シミュレーター制御**: エミュレーターとシミュレーターの起動・終了をプログラムから実行
 - **スクリーンショット取得**: 接続された任意のデバイスからフォーマットを指定してスクリーンショットを取得
 - **複数の出力形式**: 品質を指定して PNG または JPEG でスクリーンショットを保存
 - **画面キャプチャの動画ストリーミング**: デバイスから mjpeg / avc (H.264) の動画を直接ストリーミング
 - **デバイス制御**: デバイスの再起動、画面座標のタップ、ハードウェアボタンの押下
 - **アプリ管理**: アプリの起動、終了、インストール、アンインストール、データ消去、一覧表示、フォアグラウンドアプリの取得
-- **ファイルシステム**: デバイス上またはアプリコンテナ内でのファイルの push、pull、一覧表示、mkdir、rm（Android、iOS シミュレーター）
+- **ファイルシステム**: デバイス上またはアプリコンテナ内でのファイルの push、pull、一覧表示、mkdir、rm（Android、HarmonyOS、iOS シミュレーター）
 - **位置情報の上書き**: デバイスが報告する GPS 位置情報を偽装
-- **クラッシュレポート**: iOS / Android デバイスからクラッシュレポートを一覧表示・取得
-- **デバイスログ**: iOS / Android デバイスのログをフィルタリングしながらリアルタイムにストリーミング
+- **クラッシュレポート**: iOS / Android / HarmonyOS デバイスからクラッシュレポートを一覧表示・取得
+- **デバイスログ**: iOS / Android / HarmonyOS デバイスのログをフィルタリングしながらリアルタイムにストリーミング
 - **WebView の検査**: 埋め込み WebView の一覧表示、ページ遷移、DOM クエリ、JavaScript の実行
 
 ### 🎯 プラットフォーム対応状況
@@ -43,12 +43,15 @@
 | iOS シミュレーター | ✅ |
 | Android 実機 | ✅ |
 | Android エミュレーター | ✅ |
+| HarmonyOS 実機 | ✅ |
+| HarmonyOS エミュレーター | ✅ |
 
 ## インストール 📦
 
 #### 前提条件 📋
 - **Android SDK**（`adb` が PATH に含まれていること。Android デバイス対応に必要）
 - **Xcode Command Line Tools**（macOS での iOS シミュレーター対応に必要）
+- **HarmonyOS / OpenHarmony SDK**（`hdc` が PATH に含まれているか、`HDC_PATH` / `OHOS_SDK_HOME` が設定されていること。HarmonyOS 実機・エミュレーター対応に必要）
 
 #### npm でグローバルにインストール
 ```bash

@@ -535,17 +535,11 @@ func handleIoLongPress(params json.RawMessage) (any, error) {
 		return nil, err
 	}
 
-	// default duration to 500ms if not provided
-	duration := ioLongPressParams.Duration
-	if duration == 0 {
-		duration = 500
-	}
-
 	req := commands.LongPressRequest{
 		DeviceID: ioLongPressParams.DeviceID,
 		X:        *ioLongPressParams.X,
 		Y:        *ioLongPressParams.Y,
-		Duration: duration,
+		Duration: ioLongPressParams.Duration,
 	}
 
 	response := commands.LongPressCommand(req)

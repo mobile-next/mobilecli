@@ -424,13 +424,22 @@ func LongPressCommand(req LongPressRequest) *CommandResponse {
 		}
 	}
 
-	err = targetDevice.LongPress(x, y, req.Duration)
+	duration := req.Duration
+	if duration == 0 {
+		if targetDevice.Platform() == devices.PlatformHarmonyOS {
+			duration = devices.DefaultHarmonyLongPressMs
+		} else {
+			duration = 500
+		}
+	}
+
+	err = targetDevice.LongPress(x, y, duration)
 	if err != nil {
 		return NewErrorResponse(fmt.Errorf("failed to long press on device %s: %v", targetDevice.ID(), err))
 	}
 
 	return NewSuccessResponse(MessageResult{
-		Message: fmt.Sprintf("Long pressed on device %s at (%d,%d) for %dms", targetDevice.ID(), x, y, req.Duration),
+		Message: fmt.Sprintf("Long pressed on device %s at (%d,%d) for %dms", targetDevice.ID(), x, y, duration),
 	})
 }
 

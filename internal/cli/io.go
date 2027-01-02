@@ -173,13 +173,15 @@ var ioButtonCmd = &cobra.Command{
 	Short: "Press a hardware button on a device",
 	Long: fmt.Sprintf(`Sends a hardware button press event to the specified device. Button names are case-insensitive.
 
-Android: %s
-iOS:     %s
+Android:   %s
+iOS:       %s
+HarmonyOS: %s
 
 POWER and LOCK are the same button.
 VOLUME_UP and VOLUME_DOWN are not available on iOS simulators.`,
 		strings.Join(devices.AndroidButtonNames(), ", "),
-		strings.Join(devicekit.ButtonNames(), ", ")),
+		strings.Join(devicekit.ButtonNames(), ", "),
+		strings.Join(devices.HarmonyButtonNames(), ", ")),
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		req := commands.ButtonRequest{
@@ -421,7 +423,7 @@ func init() {
 	ioTapCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to tap on")
 	ioDoubleTapCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to double tap on")
 	ioLongPressCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to long press on")
-	ioLongPressCmd.Flags().IntVar(&longPressDuration, "duration", 500, "duration of the long press in milliseconds")
+	ioLongPressCmd.Flags().IntVar(&longPressDuration, "duration", 0, "duration of the long press in milliseconds (0 uses the platform default)")
 	ioSwipeCmd.Flags().IntVar(&swipeDuration, "duration", 0, "duration of the swipe in milliseconds (0 uses the platform default)")
 	ioButtonCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to press button on")
 	ioTextCmd.Flags().StringVar(&deviceId, "device", "", "ID of the device to send keys to")

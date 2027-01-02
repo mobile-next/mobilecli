@@ -104,7 +104,7 @@ var (
 var appsInstallCmd = &cobra.Command{
 	Use:   "install [path]",
 	Short: "Install an app on a device",
-	Long:  `Installs an app on the specified device from the given path (.apk for Android, .zip for iOS Simulator, and .ipa for iOS).`,
+	Long:  `Installs an app on the specified device from the given path (.apk for Android, .hap for HarmonyOS, .zip for iOS Simulator, and .ipa for iOS).`,
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		req := commands.InstallAppRequest{

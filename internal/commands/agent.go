@@ -32,10 +32,11 @@ func (r AgentInstallRequest) resignOptions() utils.ResignOptions {
 // release builds rewrite agentVersionIOS, agentReleaseURL and agentChecksums
 // (see .github/workflows/build.yml) to the agent built and published with that tag
 const (
-	agentVersionIOS   = "0.0.38"
-	agentReleaseURL   = "https://github.com/mobile-next/devicekit-ios/releases/download"
-	iosRunnerBundleID = "com.mobilenext.devicekit-iosUITests.xctrunner"
-	noAgentForAndroid = "no agent needed for android devices"
+	agentVersionIOS     = "0.0.38"
+	agentReleaseURL     = "https://github.com/mobile-next/devicekit-ios/releases/download"
+	iosRunnerBundleID   = "com.mobilenext.devicekit-iosUITests.xctrunner"
+	noAgentForAndroid   = "no agent needed for android devices"
+	noAgentForHarmonyOS = "no agent needed for harmonyos devices"
 )
 
 // pinned SHA-256 checksums for agent artifacts, keyed by download filename
@@ -70,9 +71,18 @@ func agentNotInstalledResponse() *CommandResponse {
 }
 
 // noAgentNeededResponse is the reply for platforms whose helpers ship embedded
-// in mobilecli (Android), where there is nothing to install or check.
-func noAgentNeededResponse() *CommandResponse {
-	return NewSuccessResponse(AgentMessageResponse{Message: noAgentForAndroid})
+// in mobilecli (Android) or built into the OS (HarmonyOS), where there is
+// nothing to install or check.
+func noAgentNeededResponse(platform string) *CommandResponse {
+	msg := noAgentForAndroid
+	if platform == devices.PlatformHarmonyOS {
+		msg = noAgentForHarmonyOS
+	}
+	return NewSuccessResponse(AgentMessageResponse{Message: msg})
+}
+
+func platformNeedsNoAgent(platform string) bool {
+	return platform == devices.PlatformAndroid || platform == devices.PlatformHarmonyOS
 }
 
 func agentStatusResponse(message string, agent *devices.InstalledAppInfo) *CommandResponse {
@@ -88,8 +98,8 @@ func AgentStatusCommand(req DeviceIDRequest) *CommandResponse {
 	if err != nil {
 		return NewErrorResponse(err)
 	}
-	if device.Platform() == devices.PlatformAndroid {
-		return noAgentNeededResponse()
+	if platformNeedsNoAgent(device.Platform()) {
+		return noAgentNeededResponse(device.Platform())
 	}
 	agent := findInstalledAgent(device)
 	if agent == nil {
@@ -104,8 +114,8 @@ func AgentInstallCommand(req AgentInstallRequest) *CommandResponse {
 	if err != nil {
 		return NewErrorResponse(err)
 	}
-	if device.Platform() == devices.PlatformAndroid {
-		return noAgentNeededResponse()
+	if platformNeedsNoAgent(device.Platform()) {
+		return noAgentNeededResponse(device.Platform())
 	}
 
 	utils.Verbose("device: %s (%s)", device.Name(), device.ID())
@@ -183,8 +193,8 @@ func AgentUninstallCommand(req DeviceIDRequest) *CommandResponse {
 	if err != nil {
 		return NewErrorResponse(err)
 	}
-	if device.Platform() == devices.PlatformAndroid {
-		return noAgentNeededResponse()
+	if platformNeedsNoAgent(device.Platform()) {
+		return noAgentNeededResponse(device.Platform())
 	}
 
 	agent := findInstalledAgent(device)

@@ -98,13 +98,35 @@ func isRotated(imageWidth, imageHeight, screenWidthPoints, screenHeightPoints in
 	return (imageWidth > imageHeight) != (screenWidthPoints > screenHeightPoints)
 }
 
-// ProcessScreenshot crops, resizes and re-encodes PNG screenshot bytes.
+const (
+	imageFormatJPEG = "jpeg"
+	imageFormatPNG  = "png"
+)
+
+func passthroughScreenshot(imgBytes []byte, srcFormat, targetFormat string, quality int) ([]byte, bool, error) {
+	if targetFormat == imageFormatJPEG {
+		if srcFormat == imageFormatJPEG && quality <= 0 {
+			return imgBytes, true, nil
+		}
+		if srcFormat == imageFormatPNG {
+			out, err := ConvertPngToJpeg(imgBytes, quality)
+			return out, true, err
+		}
+		return nil, false, nil
+	}
+	if srcFormat == imageFormatPNG {
+		return imgBytes, true, nil
+	}
+	return nil, false, nil
+}
+
+// ProcessScreenshot crops, resizes and re-encodes PNG or JPEG screenshot bytes.
 // clip rect (in screen points, mapped to pixels via the screen size) is applied
 // first, then scale/maxSize (see resizeFactor) against the cropped size, then
-// encoding to format ("png" or "jpeg"). When nothing is to be done and PNG is
-// requested, the input is returned unchanged.
-func ProcessScreenshot(pngBytes []byte, format string, quality int, scale float64, maxSize int, rect *types.ScreenElementRect, screenWidthPoints, screenHeightPoints int) ([]byte, error) {
-	cfg, err := png.DecodeConfig(bytes.NewReader(pngBytes))
+// encoding to format ("png" or "jpeg"). When nothing is to be done and the
+// requested format matches the source, the input is returned unchanged.
+func ProcessScreenshot(imgBytes []byte, format string, quality int, scale float64, maxSize int, rect *types.ScreenElementRect, screenWidthPoints, screenHeightPoints int) ([]byte, error) {
+	cfg, srcFormat, err := image.DecodeConfig(bytes.NewReader(imgBytes))
 	if err != nil {
 		return nil, err
 	}
@@ -121,13 +143,12 @@ func ProcessScreenshot(pngBytes []byte, format string, quality int, scale float6
 
 	factor := resizeFactor(width, height, scale, maxSize)
 	if rect == nil && factor == 1.0 {
-		if format == "jpeg" {
-			return ConvertPngToJpeg(pngBytes, quality)
+		if out, handled, passErr := passthroughScreenshot(imgBytes, srcFormat, format, quality); handled {
+			return out, passErr
 		}
-		return pngBytes, nil
 	}
 
-	img, err := png.Decode(bytes.NewReader(pngBytes))
+	img, _, err := image.Decode(bytes.NewReader(imgBytes))
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +169,7 @@ func ProcessScreenshot(pngBytes []byte, format string, quality int, scale float6
 	draw.CatmullRom.Scale(resized, resized.Bounds(), img, img.Bounds(), draw.Src, nil)
 
 	var out bytes.Buffer
-	if format == "jpeg" {
+	if format == imageFormatJPEG {
 		err = jpeg.Encode(&out, resized, &jpeg.Options{Quality: quality})
 	} else {
 		err = png.Encode(&out, resized)

@@ -2,7 +2,7 @@
 
 [English](README.md) | [日本語](README.ja.md) | **简体中文**
 
-由 [Mobile Next](https://github.com/mobile-next/) 出品的通用命令行工具，用于管理 iOS 和 Android 设备、模拟器、仿真器以及应用。
+由 [Mobile Next](https://github.com/mobile-next/) 出品的通用命令行工具，用于管理 iOS、Android 和 HarmonyOS 设备、模拟器、仿真器以及应用。
 
 <p align="left">
   <a href="https://github.com/mobile-next/mobilecli">
@@ -22,17 +22,17 @@
 ## 功能特性 🚀
 
 - **设备管理**：列出、管理并操作已连接的移动设备
-- **跨平台支持**：支持 iOS 真机、iOS 模拟器、Android 真机和 Android 仿真器
+- **跨平台支持**：支持 iOS 真机、iOS 模拟器、Android 真机、Android 仿真器、HarmonyOS 真机和 HarmonyOS 模拟器
 - **仿真器 / 模拟器控制**：通过编程方式启动和关闭仿真器与模拟器
 - **截图**：从任意已连接设备截图，并可选择输出格式
 - **多种输出格式**：以 PNG 或 JPEG 保存截图，并可控制画质
 - **屏幕录制视频流**：直接从设备推送 mjpeg / avc (H.264) 视频流
 - **设备控制**：重启设备、点击屏幕坐标、按下硬件按键
 - **应用管理**：启动、终止、安装、卸载、清除数据、列出应用以及获取前台应用
-- **文件系统**：在设备上或应用容器内 push、pull、列出文件、mkdir 和 rm（Android、iOS 模拟器）
+- **文件系统**：在设备上或应用容器内 push、pull、列出文件、mkdir 和 rm（Android、HarmonyOS、iOS 模拟器）
 - **位置伪装**：伪造设备上报的 GPS 位置
-- **崩溃报告**：列出并获取 iOS 和 Android 设备上的崩溃报告
-- **设备日志**：实时流式输出 iOS 和 Android 设备日志，并支持过滤
+- **崩溃报告**：列出并获取 iOS、Android 和 HarmonyOS 设备上的崩溃报告
+- **设备日志**：实时流式输出 iOS、Android 和 HarmonyOS 设备日志，并支持过滤
 - **WebView 检查**：列出内嵌 WebView、页面跳转、查询 DOM 以及执行 JavaScript
 
 ### 🎯 平台支持
@@ -43,12 +43,15 @@
 | iOS 模拟器 | ✅ |
 | Android 真机 | ✅ |
 | Android 仿真器 | ✅ |
+| HarmonyOS 真机 | ✅ |
+| HarmonyOS 模拟器 | ✅ |
 
 ## 安装 📦
 
 #### 前置条件 📋
 - **Android SDK**，且 `adb` 已加入 PATH（用于支持 Android 设备）
 - **Xcode Command Line Tools**（用于在 macOS 上支持 iOS 模拟器）
+- **HarmonyOS / OpenHarmony SDK**，且 `hdc` 已加入 PATH，或配置了 `HDC_PATH` / `OHOS_SDK_HOME`（用于支持 HarmonyOS 真机与模拟器）
 
 #### 使用 npm 全局安装
 ```bash

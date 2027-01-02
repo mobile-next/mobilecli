@@ -64,6 +64,16 @@ func TestAgentMatchesAppUsesSuffixOnIOSOnly(t *testing.T) {
 	assert.True(t, agentMatchesApp("android", "com.example.app", "com.example.app"))
 }
 
+func TestPlatformNeedsNoAgent(t *testing.T) {
+	assert.True(t, platformNeedsNoAgent(devices.PlatformAndroid))
+	assert.True(t, platformNeedsNoAgent(devices.PlatformHarmonyOS))
+	assert.False(t, platformNeedsNoAgent(devices.PlatformIOS))
+
+	resp := noAgentNeededResponse(devices.PlatformHarmonyOS)
+	assert.Equal(t, "ok", resp.Status)
+	assert.Equal(t, AgentMessageResponse{Message: noAgentForHarmonyOS}, resp.Data)
+}
+
 func TestOldAgentIsRemovedRightBeforeTheNewOneIsInstalled(t *testing.T) {
 	device := &fakeAgentDevice{}
 

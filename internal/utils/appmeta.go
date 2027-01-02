@@ -2,6 +2,7 @@ package utils
 
 import (
 	"archive/zip"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -32,6 +33,8 @@ func ParseAppMetadata(path string) (*AppMetadata, error) {
 	switch {
 	case strings.HasSuffix(lower, ".apk"):
 		return parseApkMetadata(path)
+	case strings.HasSuffix(lower, ".hap"):
+		return parseHapMetadata(path)
 	case strings.HasSuffix(lower, ".ipa"), strings.HasSuffix(lower, ".zip"):
 		return parseIpaMetadata(path)
 	case strings.HasSuffix(lower, ".app"):
@@ -60,6 +63,74 @@ func parseApkMetadata(path string) (*AppMetadata, error) {
 		meta.VersionCode = strconv.FormatInt(int64(versionCode), 10)
 	}
 
+	return meta, nil
+}
+
+const maxHapManifestBytes = 4 << 20 // 4 MiB guard against oversized zip entries
+
+// parseHapMetadata reads bundleName, versionName and versionCode from a
+// HarmonyOS .hap archive's module.json (Stage model) or config.json (FA model).
+func parseHapMetadata(path string) (*AppMetadata, error) {
+	reader, err := zip.OpenReader(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open hap: %w", err)
+	}
+	defer func() { _ = reader.Close() }()
+
+	for _, file := range reader.File {
+		if file.Name != "module.json" && file.Name != "config.json" {
+			continue
+		}
+		rc, err := file.Open()
+		if err != nil {
+			return nil, fmt.Errorf("failed to open %s: %w", file.Name, err)
+		}
+		data, err := io.ReadAll(io.LimitReader(rc, maxHapManifestBytes))
+		_ = rc.Close()
+		if err != nil {
+			return nil, fmt.Errorf("failed to read %s: %w", file.Name, err)
+		}
+		return decodeHapManifest(data)
+	}
+
+	return nil, fmt.Errorf("no module.json or config.json found in %s", path)
+}
+
+func decodeHapManifest(data []byte) (*AppMetadata, error) {
+	var manifest struct {
+		App struct {
+			BundleName  string `json:"bundleName"`
+			VersionName string `json:"versionName"`
+			VersionCode int64  `json:"versionCode"`
+			Version     struct {
+				Name string `json:"name"`
+				Code int64  `json:"code"`
+			} `json:"version"`
+		} `json:"app"`
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return nil, fmt.Errorf("failed to parse hap manifest: %w", err)
+	}
+	if manifest.App.BundleName == "" {
+		return nil, fmt.Errorf("hap manifest missing app.bundleName")
+	}
+
+	versionName := manifest.App.VersionName
+	versionCode := manifest.App.VersionCode
+	if versionName == "" {
+		versionName = manifest.App.Version.Name
+	}
+	if versionCode == 0 {
+		versionCode = manifest.App.Version.Code
+	}
+
+	meta := &AppMetadata{
+		PackageName: manifest.App.BundleName,
+		Version:     versionName,
+	}
+	if versionCode > 0 {
+		meta.VersionCode = strconv.FormatInt(versionCode, 10)
+	}
 	return meta, nil
 }
 
