@@ -1,8 +1,11 @@
 package devices
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func Test_parseResolveActivityOutput(t *testing.T) {
@@ -141,7 +144,7 @@ func Test_adbShellArgs_keepsEveryQueryParameterOfAURL(t *testing.T) {
 
 func Test_launchArgs_clearsTheTaskWhenTheAppIsNotRunning(t *testing.T) {
 	got := strings.Join(launchArgs("com.example/.Main", false, nil), " ")
-	want := "am start --display " + defaultDisplayID + " --activity-clear-task -n com.example/.Main"
+	want := "am start -W --display " + defaultDisplayID + " --activity-clear-task -n com.example/.Main"
 	if got != want {
 		t.Fatalf("launchArgs() = %q, want %q", got, want)
 	}
@@ -149,7 +152,7 @@ func Test_launchArgs_clearsTheTaskWhenTheAppIsNotRunning(t *testing.T) {
 
 func Test_launchArgs_keepsTheTaskWhenTheAppIsRunning(t *testing.T) {
 	got := strings.Join(launchArgs("com.example/.Main", true, nil), " ")
-	want := "am start --display " + defaultDisplayID + " -n com.example/.Main"
+	want := "am start -W --display " + defaultDisplayID + " -n com.example/.Main"
 	if got != want {
 		t.Fatalf("launchArgs() = %q, want %q", got, want)
 	}
@@ -157,9 +160,53 @@ func Test_launchArgs_keepsTheTaskWhenTheAppIsRunning(t *testing.T) {
 
 func Test_launchArgs_passesExtrasBeforeTheComponent(t *testing.T) {
 	got := strings.Join(launchArgs("com.example/.Main", true, []string{"--es", "flag", "on"}), " ")
-	want := "am start --display " + defaultDisplayID + " --es flag on -n com.example/.Main"
+	want := "am start -W --display " + defaultDisplayID + " --es flag on -n com.example/.Main"
 	if got != want {
 		t.Fatalf("launchArgs() = %q, want %q", got, want)
+	}
+}
+
+func Test_runAmStart_reportsAnExpiredDeadlineAsNotDrawn(t *testing.T) {
+	blockUntilKilled := func(ctx context.Context) ([]byte, error) {
+		<-ctx.Done()
+		return nil, errors.New("signal: killed")
+	}
+
+	err := runAmStart(blockUntilKilled, 10*time.Millisecond)
+	want := "am start did not report a first frame within 10ms"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("runAmStart() error = %v, want it to contain %q", err, want)
+	}
+}
+
+func Test_runAmStart_treatsStatusTimeoutAsAFailure(t *testing.T) {
+	run := func(context.Context) ([]byte, error) {
+		return []byte("Starting: Intent { cmp=com.example/.Main }\nStatus: timeout\nActivity: com.example/.Main\n"), nil
+	}
+
+	if err := runAmStart(run, time.Second); err == nil {
+		t.Fatalf("runAmStart() expected error for Status: timeout, got nil")
+	}
+}
+
+func Test_runAmStart_succeedsOnStatusOk(t *testing.T) {
+	run := func(context.Context) ([]byte, error) {
+		return []byte("Starting: Intent { cmp=com.example/.Main }\nStatus: ok\nActivity: com.example/.Main\n"), nil
+	}
+
+	if err := runAmStart(run, time.Second); err != nil {
+		t.Fatalf("runAmStart() unexpected error: %v", err)
+	}
+}
+
+func Test_runAmStart_treatsAnErrorLineAsAFailure(t *testing.T) {
+	run := func(context.Context) ([]byte, error) {
+		return []byte("Starting: Intent { cmp=com.example/.Missing }\nError: Activity class {com.example/com.example.Missing} does not exist.\n"), nil
+	}
+
+	err := runAmStart(run, time.Second)
+	if err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("runAmStart() error = %v, want the Error: reason", err)
 	}
 }
 
