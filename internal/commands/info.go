@@ -17,6 +17,10 @@ func InfoCommand(deviceID string) *CommandResponse {
 		return NewErrorResponse(err)
 	}
 
+	if android, ok := targetDevice.(*devices.AndroidDevice); ok {
+		android.RefreshUnknownVersion()
+	}
+
 	info, err := targetDevice.Info()
 	if err != nil {
 		return NewErrorResponse(fmt.Errorf("error getting device info: %v", err))
